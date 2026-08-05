@@ -114,6 +114,30 @@ class TestProfileTupleOutputModel:
         assert len(report.formatted_output) > 0
 
 
+class TestActivationMode:
+    """Peak activation mode is lower than cumulative mode for sequential models."""
+
+    def test_peak_mode_lower_than_cumulative_on_simple_model(self, simple_model_batch_schema: BatchSchema) -> None:
+        peak_config = ProfileConfig(
+            model_factory="tests._fixtures:build_simple_model",
+            batch_schema=simple_model_batch_schema,
+            optimizer="adamw",
+            output_format="markdown",
+            activation_mode="peak",
+        )
+        cumulative_config = ProfileConfig(
+            model_factory="tests._fixtures:build_simple_model",
+            batch_schema=simple_model_batch_schema,
+            optimizer="adamw",
+            output_format="markdown",
+            activation_mode="cumulative",
+        )
+        peak_report: Report = profile(peak_config)
+        cumulative_report: Report = profile(cumulative_config)
+        assert peak_report.breakdown.activations > 0
+        assert peak_report.breakdown.activations < cumulative_report.breakdown.activations
+
+
 # ------------------------------------------------------------------
 # Error paths
 # ------------------------------------------------------------------
