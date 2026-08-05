@@ -1,0 +1,110 @@
+# vram_guard
+
+PyTorch VRAM profiler. Estimate training memory on CPU via the meta device.
+
+Profile any `nn.Module` without a GPU. The profiler builds your model on `torch.device("meta")`, runs a simulated forward pass with activation tracking, and computes the full training memory footprint: parameters, gradients, optimizer states, and peak activations.
+
+## Install
+
+```bash
+uv pip install -e .
+```
+
+Requires Python 3.10+ and PyTorch 2.0+.
+
+## Quick start
+
+```bash
+vguard profile \
+  --factory mymodule:build_model \
+  --input batch_schema.json
+```
+
+Output:
+
+```
+| Component        | VRAM              |
+|------------------|-------------------|
+| Parameters       | 964 B (964.00 B)  |
+| Gradients        | 964 B (964.00 B)  |
+| Optimizer States | 1,928 B (1.88 KiB)|
+| Activations      | 328 B (328.00 B)  |
+| **Total**        | 4,184 B (4.09 KiB)|
+```
+
+JSON output:
+
+```bash
+vguard profile \
+  --factory mymodule:build_model \
+  --input batch_schema.json \
+  --format json
+```
+
+## Python API
+
+```python
+from vram_guard import profile, ProfileConfig
+
+config = ProfileConfig(
+    model_factory="mymodule:build_model",
+    batch_schema={"shape": [2, 10], "dtype": "torch.float32"},
+    optimizer="adamw",
+    output_format="markdown",
+)
+report = profile(config)
+print(report.formatted_output)
+print(f"Total: {report.breakdown.total} bytes")
+```
+
+The profiler uses `torch.device("meta")` so that all tensor allocations are shape-only — a model with billions of parameters uses near-zero real RAM. The profiler walks the module graph, tracks activation sizes via forward hooks, and computes the analytical memory requirements for the backward pass.
+
+See [docs/vram-computation.md](docs/vram-computation.md) for how the memory math works.
+
+## Docker
+
+Quick start with the base image (builds from anywhere via `docker/build_base.sh`):
+
+```bash
+docker/build_base.sh
+docker run --rm vram_guard:base python -m vram_guard --help
+```
+
+For interactive development with the dev image (maps your host UID/GID into the `dev` user):
+
+```bash
+docker/build_dev.sh
+docker run --rm -it -v "$(pwd):/workspace" -u dev vram_guard:dev bash
+```
+
+See [docs/docker.md](docs/docker.md) for the two-image design: a runtime-only base image that owns the shared `/opt/venv`, and a dev image with your user mapped in.
+
+## Development
+
+```bash
+# Run tests
+uv run pytest tests/unit tests/integration tests/cli
+
+# Lint
+uv run ruff check .
+
+# Format check
+uv run ruff format --check .
+
+# Type check
+uv run pyright
+```
+
+## Examples
+
+See the [examples/](examples/) folder for Jupyter notebooks that walk through profiling a model with a batch schema and with a sample input.
+
+## What's not in MVP
+
+- Automatic Mixed Precision (AMP / bfloat16) support
+- ZeRO / FSDP distributed sharding math
+- Gradient checkpointing simulation
+- Model Context Protocol (MCP) server
+- GitHub Action for CI gating
+- Inference-only mode (no gradients or optimizer states)
+- Coverage enforcement in CI

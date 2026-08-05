@@ -1,0 +1,66 @@
+"""Shared test fixtures for the vram_guard test suite.
+
+Pure-PyTorch model factory functions matching the canonical builder signature::
+
+    def factory(config_path: str | None = None) -> nn.Module:
+        ...
+
+These factories are used by unit tests (builder), integration tests, and CLI
+tests.  No test logic lives in this module.
+"""
+
+from __future__ import annotations
+
+import torch
+import torch.nn as nn
+
+
+class _TupleOutputModel(nn.Module):
+    """A tiny module whose forward returns a tuple of two tensors."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.head_a = nn.Linear(10, 3)
+        self.head_b = nn.Linear(10, 5)
+
+    def forward(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        return self.head_a(x), self.head_b(x)
+
+
+def build_simple_model(config_path: str | None = None) -> nn.Module:
+    """Return a small ``nn.Sequential`` (Linear -> ReLU -> Linear).
+
+    The *config_path* argument is accepted for signature compatibility with
+    :func:`vram_guard.builder.build_model` but is ignored.
+    """
+    del config_path  # unused
+    return nn.Sequential(
+        nn.Linear(10, 20),
+        nn.ReLU(),
+        nn.Linear(20, 1),
+    )
+
+
+def build_conv_model(config_path: str | None = None) -> nn.Module:
+    """Return a small CNN (Conv2d -> ReLU -> Flatten -> Linear).
+
+    The *config_path* argument is accepted for signature compatibility with
+    :func:`vram_guard.builder.build_model` but is ignored.
+    """
+    del config_path  # unused
+    return nn.Sequential(
+        nn.Conv2d(in_channels=3, out_channels=8, kernel_size=3, padding=1),
+        nn.ReLU(),
+        nn.Flatten(),
+        nn.Linear(8 * 8 * 8, 10),
+    )
+
+
+def build_tuple_output_model(config_path: str | None = None) -> nn.Module:
+    """Return a module whose forward returns a tuple of two tensors.
+
+    The *config_path* argument is accepted for signature compatibility with
+    :func:`vram_guard.builder.build_model` but is ignored.
+    """
+    del config_path  # unused
+    return _TupleOutputModel()

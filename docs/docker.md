@@ -1,0 +1,86 @@
+# Docker
+
+Two images: a slim runtime **base** image that owns a shared `/opt/venv`, and a **dev** image that maps the host user into the container and can use that venv without any `chmod`. Two build scripts build either image from any directory.
+
+## Overview
+
+| Image | Tag | Build with | Purpose |
+|---|---|---|---|
+| `docker/base.Dockerfile` | `vram_guard:base` | `docker/build_base.sh` | Runtime-only profiler image; owns the shared venv |
+| `docker/dev.Dockerfile` | `vram_guard:dev` | `docker/build_dev.sh` | Interactive dev image; host UID/GID mapped to user `dev` |
+
+## Base image
+
+The base image is the runtime-only profiler image. It owns the shared venv at `/opt/venv`.
+
+- `FROM python:3.13-slim-bookworm`, with `uv` copied from `ghcr.io/astral-sh/uv:latest`.
+- Creates group `base` (GID 1000) and user `user` (UID 1000).
+- Creates `/opt/venv` and `/workspace` owned `user:base`, chmod 775 plus the setgid bit on the directories. Group `base` gets read/write; `setfacl` is applied as belt-and-suspenders.
+- Sets `UV_PROJECT_ENVIRONMENT=/opt/venv` and `PATH="/opt/venv/bin:$PATH"`. The venv lives at `/opt/venv`, NOT `/workspace/.venv`, so a host bind-mount of `/workspace` never shadows container tools.
+- Installs runtime deps only: `uv sync --locked --no-dev`. `CMD ["bash"]`.
+- Build with `docker/build_base.sh` (works from any directory; base UID/GID are fixed constants).
+
+```bash
+docker/build_base.sh
+```
+
+Run the profiler:
+
+```bash
+docker run --rm vram_guard:base python -m vram_guard --help
+```
+
+## Dev image
+
+The dev image extends the base image and adds interactive tooling.
+
+- `FROM vram_guard:base`; build args `USER_UID`/`USER_GID` (default 1000).
+- Installs dev tools: git, vim, curl, htop, sudo, gnupg, ca-certificates, unzip, GitHub CLI (`gh`), Node.js 20.x LTS, Bun, and the OpenCode CLI (`opencode-ai`).
+- **User mapping logic**:
+  - If host UID/GID == 1000/1000: renames the base `user` account to `dev` (home stays `/home/user`).
+  - Otherwise: creates a new `dev` user/group with the host IDs and hands over the base user's home.
+- Adds `dev` to the `base` group (this is what grants venv access).
+- Hands ownership of `/opt/venv` to `dev:base` so the dev user can install packages without runtime `chmod`.
+- Installs dev dependencies as the dev user: `uv sync --locked`.
+- Passwordless sudo for `dev` (sudoers.d entry).
+- The venv auto-activates in interactive bash (`.bashrc` sources `/opt/venv/bin/activate`); `.inputrc` adds arrow-up/down history search.
+- `WORKDIR /workspace`; **no ENTRYPOINT** (a deliberate design decision — the base image's `CMD ["bash"]` and the dev image's own `CMD ["bash"]` give you an interactive shell directly).
+
+Build with `docker/build_dev.sh` (reads host `id -u`/`id -g` automatically; overridable via `USER_UID`/`USER_GID` env):
+
+```bash
+docker/build_dev.sh
+```
+
+Run an interactive shell with the project mounted:
+
+```bash
+docker run --rm -it -v "$(pwd):/workspace" -u dev vram_guard:dev bash
+```
+
+## Shared venv & permissions
+
+This is the core design: no runtime `chmod` is needed.
+
+- `/opt/venv` and `/workspace` are owned `user:base` with mode 775 and the setgid bit. Every new file or directory inherits group `base`.
+- Any user who is a member of group `base` (the base `user` and any dev `dev`) gets full read/write access automatically.
+- Verified behavior: a dev user with a completely different UID (e.g. 1005) can run `uv pip install <pkg>` into `/opt/venv` with no permission changes.
+- Note: Docker does not preserve POSIX ACL xattrs in image layers (an overlayfs limitation), so the `setfacl` lines in the Dockerfile are intentional belt-and-suspenders for filesystems that do preserve them. Group membership plus the setgid bit is the actual mechanism.
+
+## Devcontainer
+
+`.devcontainer/devcontainer.json` builds the dev image, sets `remoteUser: dev`, and `updateRemoteUserUID: true` so file ownership matches the host.
+
+- Only `~/.netrc` is mounted (into `/home/user/.netrc`) — deliberately NOT `~/.ssh` (container isolation) and not `~/.gitconfig`.
+- The host `~/.cache/uv` directory is **not** mounted because devcontainer mounts cannot be made conditional; if the directory does not exist on the host the bind mount fails. The dev image uses a build-time `uv` cache mount instead.
+- Extensions: Ruff (`charliermarsh.ruff`), Even Better TOML (`tamasfe.even-better-toml`), Python (`ms-python.python`).
+- `postStartCommand` sets `core.hooksPath` to `.githooks` so the shared `uv run pre-commit` wrapper is used instead of a hardcoded-binary install.
+- Open in VS Code via **Dev Containers: Reopen in Container**.
+
+### OpenCode and OMO
+
+The dev image ships with the OpenCode CLI (`opencode-ai`), Bun, and the two plugins declared in `opencode.jsonc` (`opencode-gemini-auth` and `oh-my-openagent`). Plugin packages are pre-cached under `/home/user/.cache/opencode/packages/`, so the first container launch does not need to download them.
+
+- **Authentication is in-container only.** No host `~/.config/opencode/`, `~/.local/share/opencode/auth.json`, or `~/.omo/` config is mounted. Run `opencode auth` inside the container to authenticate (API-key providers; OAuth providers may need device-code or env-var auth instead).
+- **Only project-level OMO config is used.** The repo's `.omo/omo.jsonc` overrides any host `~/.omo/omo.jsonc`.
+- **`~/.netrc` is created on demand.** The devcontainer `initializeCommand` pre-creates the host `~/.netrc` file so the bind mount never fails on a fresh machine. The file content is never modified by the devcontainer setup.

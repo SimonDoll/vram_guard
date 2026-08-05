@@ -1,0 +1,70 @@
+"""Unit tests for :mod:`vram_guard.report`."""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from vram_guard._types import MemoryBreakdown, Report
+from vram_guard.report import format_report
+
+
+@pytest.fixture
+def base_breakdown() -> MemoryBreakdown:
+    return MemoryBreakdown(
+        parameters=100,
+        gradients=100,
+        optimizer_states=200,
+        activations=50,
+    )
+
+
+def test_markdown_includes_flops_row_when_available() -> None:
+    breakdown = MemoryBreakdown(
+        parameters=100,
+        gradients=100,
+        optimizer_states=200,
+        activations=50,
+        flops=1_234_567,
+    )
+    report = Report(breakdown=breakdown)
+    output = format_report(report, format="markdown")
+    assert "| FLOPs |" in output
+    assert "1,234,567" in output
+    assert "1.23 MFLOPs" in output
+
+
+def test_markdown_omits_flops_row_when_unavailable(base_breakdown: MemoryBreakdown) -> None:
+    report = Report(breakdown=base_breakdown)
+    output = format_report(report, format="markdown")
+    assert "| FLOPs |" not in output
+
+
+def test_json_includes_flops_when_available() -> None:
+    breakdown = MemoryBreakdown(
+        parameters=100,
+        gradients=100,
+        optimizer_states=200,
+        activations=50,
+        flops=1_234_567,
+    )
+    report = Report(breakdown=breakdown)
+    output = format_report(report, format="json")
+    parsed = json.loads(output)
+    assert parsed["breakdown"]["flops"] == 1_234_567
+    assert parsed["human_readable"]["flops"] == "1.23 MFLOPs"
+
+
+def test_json_omits_flops_when_unavailable(base_breakdown: MemoryBreakdown) -> None:
+    report = Report(breakdown=base_breakdown)
+    output = format_report(report, format="json")
+    parsed = json.loads(output)
+    assert "flops" not in parsed["breakdown"]
+    assert "flops" not in parsed["human_readable"]
+
+
+def test_format_report_rejects_invalid_format() -> None:
+    report = Report(breakdown=MemoryBreakdown())
+    with pytest.raises(ValueError, match="Unsupported format"):
+        format_report(report, format="csv")

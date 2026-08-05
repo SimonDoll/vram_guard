@@ -1,0 +1,231 @@
+"""Integration tests for :func:`vram_guard.core.profiler.profile`.
+
+Exercises the full profiling pipeline — model building on the meta device,
+input reconstruction, activation tracking, memory computation, and report
+formatting — against small real ``nn.Module`` models from ``tests._fixtures``.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+import torch
+
+from vram_guard._types import BatchSchema, ProfileConfig, Report
+from vram_guard.capture import capture_batch_schema, save_sample_input
+from vram_guard.core.profiler import profile
+
+
+def _assert_flops_or_note(report: Report) -> None:
+    flops = report.breakdown.flops
+    if flops is None:
+        assert report.notes
+    else:
+        assert isinstance(flops, int)
+        assert flops >= 0
+
+
+# ------------------------------------------------------------------
+# Simple MLP (markdown output)
+# ------------------------------------------------------------------
+
+
+class TestProfileSimpleModelMarkdown:
+    """End-to-end profiling of ``build_simple_model`` with markdown output."""
+
+    def test_total_exceeds_parameters(self, simple_profile_config: ProfileConfig) -> None:
+        report: Report = profile(simple_profile_config)
+        assert report.breakdown.total > report.breakdown.parameters
+
+    def test_activations_are_positive(self, simple_profile_config: ProfileConfig) -> None:
+        report: Report = profile(simple_profile_config)
+        assert report.breakdown.activations > 0
+
+    def test_formatted_output_is_markdown_table(self, simple_profile_config: ProfileConfig) -> None:
+        report: Report = profile(simple_profile_config)
+        output = report.formatted_output
+        assert isinstance(output, str)
+        assert len(output) > 0
+        # Markdown table markers
+        assert "| Component | VRAM |" in output
+        assert "|---|---|" in output
+        assert "**Total**" in output
+
+
+# ------------------------------------------------------------------
+# Simple MLP (JSON output)
+# ------------------------------------------------------------------
+
+
+class TestProfileSimpleModelJson:
+    """End-to-end profiling of ``build_simple_model`` with JSON output."""
+
+    @pytest.fixture
+    def json_config(self, simple_model_batch_schema: BatchSchema) -> ProfileConfig:
+        return ProfileConfig(
+            model_factory="tests._fixtures:build_simple_model",
+            batch_schema=simple_model_batch_schema,
+            optimizer="adamw",
+            output_format="json",
+        )
+
+    def test_formatted_output_is_valid_json(self, json_config: ProfileConfig) -> None:
+        report: Report = profile(json_config)
+        parsed = json.loads(report.formatted_output)  # type: ignore[arg-type]
+        assert isinstance(parsed, dict)
+
+    def test_json_contains_breakdown_keys(self, json_config: ProfileConfig) -> None:
+        report: Report = profile(json_config)
+        parsed = json.loads(report.formatted_output)  # type: ignore[arg-type]
+        breakdown = parsed["breakdown"]
+        for key in ("parameters", "gradients", "optimizer_states", "activations", "total"):
+            assert key in breakdown
+            assert isinstance(breakdown[key], int)
+
+    def test_json_total_matches_sum(self, json_config: ProfileConfig) -> None:
+        report: Report = profile(json_config)
+        parsed = json.loads(report.formatted_output)  # type: ignore[arg-type]
+        b = parsed["breakdown"]
+        assert b["total"] == b["parameters"] + b["gradients"] + b["optimizer_states"] + b["activations"]
+
+
+# ------------------------------------------------------------------
+# Tuple-output model
+# ------------------------------------------------------------------
+
+
+class TestProfileTupleOutputModel:
+    """Profiling a model whose forward returns a tuple of tensors."""
+
+    def test_tuple_output_model_profiles_successfully(self, tuple_output_model_batch_schema: BatchSchema) -> None:
+        config = ProfileConfig(
+            model_factory="tests._fixtures:build_tuple_output_model",
+            batch_schema=tuple_output_model_batch_schema,
+            optimizer="adamw",
+            output_format="markdown",
+        )
+        report: Report = profile(config)
+        assert report.breakdown.total > 0
+        assert report.breakdown.parameters > 0
+        assert report.breakdown.activations > 0
+        assert report.formatted_output is not None
+        assert len(report.formatted_output) > 0
+
+
+# ------------------------------------------------------------------
+# Error paths
+# ------------------------------------------------------------------
+
+
+class TestProfileErrorPaths:
+    """Verify that invalid inputs raise clear errors."""
+
+    def test_unsupported_optimizer_raises_value_error(self, simple_model_batch_schema: BatchSchema) -> None:
+        config = ProfileConfig(
+            model_factory="tests._fixtures:build_simple_model",
+            batch_schema=simple_model_batch_schema,
+            optimizer="sgd_momentum",
+            output_format="markdown",
+        )
+        with pytest.raises(ValueError, match="Unsupported optimizer"):
+            profile(config)
+
+    def test_invalid_batch_schema_raises_type_error(self) -> None:
+        """A schema element that is neither a tensor descriptor nor a dict/list
+        should raise a ``TypeError`` during reconstruction."""
+        config = ProfileConfig(
+            model_factory="tests._fixtures:build_simple_model",
+            batch_schema="not_a_valid_schema",  # type: ignore[arg-type]
+            optimizer="adamw",
+            output_format="markdown",
+        )
+        with pytest.raises(TypeError, match="Unsupported schema element"):
+            profile(config)
+
+    def test_unsupported_output_format_raises_value_error(self, simple_model_batch_schema: BatchSchema) -> None:
+        config = ProfileConfig(
+            model_factory="tests._fixtures:build_simple_model",
+            batch_schema=simple_model_batch_schema,
+            optimizer="adamw",
+            output_format="csv",
+        )
+        with pytest.raises(ValueError, match="Unsupported output format"):
+            profile(config)
+
+    def test_schema_mode_requires_batch_schema(self) -> None:
+        config = ProfileConfig(
+            model_factory="tests._fixtures:build_simple_model",
+            input_mode="schema",
+            batch_schema=None,
+            optimizer="adamw",
+            output_format="markdown",
+        )
+        with pytest.raises(ValueError, match="batch_schema is required"):
+            profile(config)
+
+
+class TestProfileSampleMode:
+    def test_sample_mode_profiles_successfully(self, tmp_path: Path) -> None:
+        sample_path = tmp_path / "sample.pkl"
+        save_sample_input(torch.randn(2, 10), sample_path)
+        config = ProfileConfig(
+            model_factory="tests._fixtures:build_simple_model",
+            input_mode="sample",
+            input_path=sample_path,
+            optimizer="adamw",
+            output_format="markdown",
+        )
+        report: Report = profile(config)
+        assert report.breakdown.total > 0
+        assert report.breakdown.activations > 0
+        assert report.formatted_output is not None
+        assert len(report.formatted_output) > 0
+        _assert_flops_or_note(report)
+
+
+class TestProfileSchemaWithPrimitives:
+    def test_model_with_non_tensor_string_label(self) -> None:
+        with pytest.warns(UserWarning, match="Non-tensor primitive 'str'"):
+            schema = capture_batch_schema({"x": torch.empty(2, 10), "label": "positive"})
+        config = ProfileConfig(
+            model_factory="examples.model_non_tensor_input:build_model_non_tensor_input",
+            input_mode="schema",
+            batch_schema=schema,
+            optimizer="adamw",
+            output_format="markdown",
+        )
+        report: Report = profile(config)
+        assert report.breakdown.total > 0
+        assert report.breakdown.activations > 0
+        assert report.formatted_output is not None
+        _assert_flops_or_note(report)
+
+
+class TestMetaDeviceForward:
+    def test_meta_device_forward_in_schema_mode(self, simple_model_batch_schema: BatchSchema) -> None:
+        config = ProfileConfig(
+            model_factory="tests._fixtures:build_simple_model",
+            input_mode="schema",
+            batch_schema=simple_model_batch_schema,
+            optimizer="adamw",
+            output_format="markdown",
+        )
+        report: Report = profile(config)
+        assert report.breakdown.total > 0
+        assert report.formatted_output is not None
+
+    def test_meta_device_forward_in_sample_mode(self, tmp_path: Path) -> None:
+        sample_path = tmp_path / "sample.pkl"
+        save_sample_input(torch.randn(2, 10), sample_path)
+        config = ProfileConfig(
+            model_factory="tests._fixtures:build_simple_model",
+            input_mode="sample",
+            input_path=sample_path,
+            optimizer="adamw",
+            output_format="markdown",
+        )
+        report: Report = profile(config)
+        assert report.breakdown.total > 0
+        assert report.formatted_output is not None

@@ -1,0 +1,70 @@
+"""Core data types for vram_guard.
+
+This module defines the dataclasses used throughout the package.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+# BatchSchema is a recursive, JSON-serializable dict structure.
+# Each key maps to either:
+#   - {"shape": [...], "dtype": str} for a tensor
+#   - A primitive marker dict produced by :func:`vram_guard.capture.primitive_marker`
+#   - A nested BatchSchema dict for nested structures
+BatchSchema = dict[str, Any]
+
+
+# Primitive marker keys for serializing non-tensor leaves in schema mode.
+_PRIMITIVE_MARKER_KEY = "__vram_guard_primitive__"
+_PRIMITIVE_VALUE_KEY = "value"
+
+
+def primitive_marker(value: int | float | str | bool | None) -> dict[str, Any]:
+    """Return a JSON-serializable marker for a non-tensor primitive leaf.
+
+    :param value: A primitive value (``int``, ``float``, ``str``, ``bool``,
+        or ``None``).
+    :returns: A dict of the form ``{"__vram_guard_primitive__": {"value": 0}}``.
+    """
+    return {_PRIMITIVE_MARKER_KEY: {_PRIMITIVE_VALUE_KEY: value}}
+
+
+@dataclass(frozen=True)
+class ProfileConfig:
+    """Configuration for a profiling run."""
+
+    model_factory: str
+    batch_schema: BatchSchema | None = None
+    input_mode: str = "schema"
+    input_path: str | Path | None = None
+    input_sample: Any | None = None
+    config_path: str | None = None
+    optimizer: str = "adamw"
+    output_format: str = "markdown"
+
+
+@dataclass(frozen=True)
+class MemoryBreakdown:
+    """Memory usage breakdown in bytes."""
+
+    parameters: int = 0
+    gradients: int = 0
+    optimizer_states: int = 0
+    activations: int = 0
+    flops: int | None = None
+
+    @property
+    def total(self) -> int:
+        return self.parameters + self.gradients + self.optimizer_states + self.activations
+
+
+@dataclass(frozen=True)
+class Report:
+    """Profiling report for a model + batch configuration."""
+
+    breakdown: MemoryBreakdown = field(default_factory=MemoryBreakdown)
+    formatted_output: str | None = None
+    notes: list[str] = field(default_factory=list)

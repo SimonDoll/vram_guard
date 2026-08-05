@@ -1,0 +1,33 @@
+"""vram_guard — PyTorch VRAM profiler.
+
+Estimate training memory on CPU via meta device.
+"""
+
+from __future__ import annotations
+
+from vram_guard._types import BatchSchema, MemoryBreakdown, ProfileConfig, Report
+from vram_guard.builder import build_model
+from vram_guard.capture import (
+    capture_batch_schema,
+    load_batch_schema,
+    load_sample_input,
+    save_batch_schema,
+    save_sample_input,
+)
+from vram_guard.core.profiler import profile
+from vram_guard.report import format_report
+
+__all__ = [
+    "BatchSchema",
+    "MemoryBreakdown",
+    "ProfileConfig",
+    "Report",
+    "build_model",
+    "capture_batch_schema",
+    "format_report",
+    "load_batch_schema",
+    "load_sample_input",
+    "profile",
+    "save_batch_schema",
+    "save_sample_input",
+]

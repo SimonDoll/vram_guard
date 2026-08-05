@@ -1,0 +1,77 @@
+# VRAM computation
+
+How vram_guard estimates the training memory footprint of an `nn.Module`.
+
+## Meta-device approach
+
+The model is built inside `init_meta_weights()` on `torch.device("meta")`, so every parameter and intermediate tensor is shape-only. A model with billions of parameters uses near-zero real RAM. The memory figures are computed analytically, not by allocation.
+
+The profiler walks the module graph, tracks activation sizes via forward hooks, and computes the analytical memory requirements for the backward pass.
+
+## The four components
+
+`MemoryBreakdown` carries four byte counts: `parameters`, `gradients`, `optimizer_states`, and `activations`.
+
+### Parameters
+
+```python
+sum(p.numel() * p.element_size() for p in model.parameters())
+```
+
+Every parameter is counted with its dtype size (4 B for float32).
+
+### Gradients
+
+```python
+sum(p.numel() * p.element_size() for p in model.parameters() if p.requires_grad)
+```
+
+Same sum, but only for parameters with `requires_grad=True`. Frozen params are excluded.
+
+### Optimizer states
+
+AdamW only; any other optimizer raises `ValueError`.
+
+```python
+8 * sum(p.numel() for p in model.parameters() if p.requires_grad)
+```
+
+8 bytes per trainable element: 4 bytes first moment (momentum) + 4 bytes second moment (variance). This is a fixed 8 B/element, NOT dtype-scaled.
+
+### Activations
+
+Measured by `ActivationTracker`, which registers forward hooks on every leaf module (a module with no children, found via `named_modules()` + `len(list(module.children())) == 0`) and accumulates `numel() * element_size()` of each output tensor. It handles single tensors, tuple/list of tensors, and nested dict outputs via the recursive `_extract_tensors`. A per-layer breakdown is available through `per_layer_memory()`.
+
+### Total
+
+```python
+parameters + gradients + optimizer_states + activations
+```
+
+This is the `MemoryBreakdown.total` property.
+
+## FLOPs
+
+FLOPs are a bonus metric, not memory. They are counted during the forward pass via `FlopCounterMode` and stored in `MemoryBreakdown.flops`. If FLOP counting fails, a note is attached to the report and counting is skipped (the forward pass still runs).
+
+## Worked example
+
+A model with 964 B of float32 parameters that are all trainable:
+
+| Component        | Bytes | Derivation |
+|------------------|-------|------------|
+| Parameters       | 964   | 241 elements × 4 B |
+| Gradients        | 964   | same, all trainable |
+| Optimizer States | 1,928 | 8 B × 241 elements |
+| Activations      | 328   | measured by hooks |
+| **Total**        | 4,184 | sum of the above |
+
+## Limitations
+
+- No AMP / bfloat16 simulation
+- No ZeRO / FSDP sharding math
+- No gradient checkpointing simulation
+- No inference-only mode
+- No per-tensor quantization accounting
+
+Activations are a peak-ish accumulation of leaf-module output sizes — a forward-pass approximation, not a full autograd graph peak.

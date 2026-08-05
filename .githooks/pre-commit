@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Run pre-commit through uv so it works both locally (.venv) and in the
+# container (/opt/venv). The standard pre-commit install hardcodes the
+# absolute path to the pre-commit binary, which breaks when switching between
+# the two environments.
+exec uv run pre-commit run --show-diff-on-failure --color=always

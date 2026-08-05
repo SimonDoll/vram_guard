@@ -1,0 +1,84 @@
+[project]
+name = "vram_guard"
+version = "0.1.0"
+description = "PyTorch VRAM profiler — estimate training memory on CPU via meta device"
+requires-python = ">=3.10"
+dependencies = [
+    "torch>=2.0",
+    "numpy>=1.22",
+    "omegaconf>=2.3",
+    "hydra-core>=1.3",
+    "click>=8.0",
+]
+
+[project.scripts]
+vguard = "vram_guard.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/vram_guard"]
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "ruff>=0.8",
+    "pyright>=1.1",
+    "pre-commit>=4",
+    "pytest-console-scripts>=1",
+    "jupyterlab>=4",
+]
+
+# ─────────────────────────────────────────────────────────────────
+# uv
+# ─────────────────────────────────────────────────────────────────
+[tool.uv]
+python-preference = "managed"
+
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+# ─────────────────────────────────────────────────────────────────
+# ruff
+# ─────────────────────────────────────────────────────────────────
+[tool.ruff]
+target-version = "py310"
+line-length = 120
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "W"]
+fixable = ["ALL"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["vram_guard"]
+extra-standard-library = []
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+
+# ─────────────────────────────────────────────────────────────────
+# pyright — not a CI gate in the first phase
+# ─────────────────────────────────────────────────────────────────
+[tool.pyright]
+typeCheckingMode = "standard"
+pythonVersion = "3.10"
+pythonPlatform = "Linux"
+venvPath = "."
+venv = ".venv"
+include = ["src", "tests"]
+exclude = ["**/__pycache__", "**/.venv", "**/build", "**/dist"]
+
+# ─────────────────────────────────────────────────────────────────
+# pytest
+# ─────────────────────────────────────────────────────────────────
+[tool.pytest.ini_options]
+testpaths = ["tests"]

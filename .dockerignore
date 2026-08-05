@@ -1,0 +1,12 @@
+# Ignore everything by default
+*
+
+# Allow only what's needed for the build
+!pyproject.toml
+!uv.lock
+!src/
+!tests/
+!README.md
+!docs/
+!examples/
+!docker/

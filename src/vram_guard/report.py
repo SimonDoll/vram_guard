@@ -1,0 +1,145 @@
+"""Report formatting utilities.
+
+Formats a :class:`~vram_guard._types.Report` as Markdown or JSON
+with human-readable byte sizes using binary units (GiB / MiB / KiB)
+and scaled FLOP counts (MFLOPs / GFLOPs / TFLOPs).
+"""
+
+from __future__ import annotations
+
+import json
+import math
+from typing import Any
+
+from vram_guard._types import Report
+
+_BINARY_UNITS = ("B", "KiB", "MiB", "GiB", "TiB")
+_FLOP_UNITS = ("FLOPs", "KFLOPs", "MFLOPs", "GFLOPs", "TFLOPs")
+
+
+def human_readable_bytes(n: int) -> str:
+    """Convert an integer byte count to a human-readable binary-unit string.
+
+    Args:
+        n: Number of bytes (non-negative integer).
+
+    Returns:
+        A string like ``"1.50 GiB"``, ``"80.00 MiB"``, or ``"1024.00 B"``.
+
+    Raises:
+        ValueError: If *n* is negative.
+    """
+    if n < 0:
+        raise ValueError(f"Byte count must be non-negative, got {n}")
+    if n == 0:
+        return "0.00 B"
+
+    unit_idx = min(int(math.log2(n) // 10), len(_BINARY_UNITS) - 1)
+    divisor = 1 << (unit_idx * 10)
+    value = n / divisor
+    return f"{value:.2f} {_BINARY_UNITS[unit_idx]}"
+
+
+def human_readable_flops(n: int) -> str:
+    """Convert an integer FLOP count to a scaled, human-readable string.
+
+    Args:
+        n: Number of floating-point operations (non-negative integer).
+
+    Returns:
+        A string like ``"1.23 GFLOPs"`` or ``"0 FLOPs"``.
+
+    Raises:
+        ValueError: If *n* is negative.
+    """
+    if n < 0:
+        raise ValueError(f"FLOP count must be non-negative, got {n}")
+    if n == 0:
+        return "0 FLOPs"
+
+    unit_idx = min(int(math.log10(n) // 3), len(_FLOP_UNITS) - 1)
+    divisor = 10 ** (unit_idx * 3)
+    value = n / divisor
+    return f"{value:.2f} {_FLOP_UNITS[unit_idx]}"
+
+
+def format_report(report: Report, format: str = "markdown") -> str:
+    """Format a profiling report for display.
+
+    Args:
+        report: The report to format.
+        format: Output format — ``"markdown"`` or ``"json"``.
+
+    Returns:
+        Formatted report string.  When *format* is ``"json"`` the result is
+        valid JSON; when ``"markdown"`` it is a GH-flavoured Markdown table.
+
+    Raises:
+        ValueError: If *format* is not one of the supported values.
+    """
+    if format not in ("markdown", "json"):
+        raise ValueError(f"Unsupported format {format!r}; expected 'markdown' or 'json'")
+
+    if format == "json":
+        return _format_json(report)
+    return _format_markdown(report)
+
+
+def _format_markdown(report: Report) -> str:
+    b = report.breakdown
+    rows: list[tuple[str, str]] = [
+        ("Parameters", _format_memory_cell(b.parameters)),
+        ("Gradients", _format_memory_cell(b.gradients)),
+        ("Optimizer States", _format_memory_cell(b.optimizer_states)),
+        ("Activations", _format_memory_cell(b.activations)),
+    ]
+    if b.flops is not None:
+        rows.append(("FLOPs", _format_flops_cell(b.flops)))
+    rows.append(("**Total**", _format_memory_cell(b.total)))
+    lines = ["| Component | VRAM |", "|---|---|"]
+    for label, value in rows:
+        lines.append(f"| {label} | {value} |")
+
+    if report.notes:
+        lines.append("")
+        lines.append("### Notes")
+        for note in report.notes:
+            lines.append(f"- {note}")
+
+    return "\n".join(lines)
+
+
+def _format_json(report: Report) -> str:
+    b = report.breakdown
+    breakdown: dict[str, Any] = {
+        "parameters": b.parameters,
+        "gradients": b.gradients,
+        "optimizer_states": b.optimizer_states,
+        "activations": b.activations,
+        "total": b.total,
+    }
+    human_readable: dict[str, Any] = {
+        "parameters": human_readable_bytes(b.parameters),
+        "gradients": human_readable_bytes(b.gradients),
+        "optimizer_states": human_readable_bytes(b.optimizer_states),
+        "activations": human_readable_bytes(b.activations),
+        "total": human_readable_bytes(b.total),
+    }
+    if b.flops is not None:
+        breakdown["flops"] = b.flops
+        human_readable["flops"] = human_readable_flops(b.flops)
+
+    payload = {
+        "breakdown": breakdown,
+        "human_readable": human_readable,
+        "notes": report.notes,
+    }
+    return json.dumps(payload, indent=2)
+
+
+def _format_memory_cell(n: int) -> str:
+    return f"{n:,} B ({human_readable_bytes(n)})"
+
+
+def _format_flops_cell(n: int) -> str:
+    return f"{n:,} ({human_readable_flops(n)})"

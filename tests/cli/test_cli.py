@@ -1,0 +1,149 @@
+"""CLI tests for ``vguard profile``."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import torch
+from pytest_console_scripts import ScriptRunner
+
+from vram_guard.capture import save_sample_input
+
+_FIXTURES_DIR = Path(__file__).resolve().parent.parent
+_BATCH_JSON = _FIXTURES_DIR / "_fixtures" / "batch.json"
+_FACTORY = "tests._fixtures:build_simple_model"
+
+
+def _run_profile(
+    script_runner: ScriptRunner,
+    mode: str | None = "schema",
+    input_path: Path | None = None,
+    *extra_args: str,
+) -> object:
+    args = ["vguard", "profile", "--factory", _FACTORY]
+    if mode is not None:
+        args.extend(["--mode", mode])
+    args.extend(["--input", str(input_path or _BATCH_JSON)])
+    args.extend(extra_args)
+    return script_runner.run(args)
+
+
+class TestProfileMarkdown:
+    def test_exit_code_zero(self, script_runner: ScriptRunner) -> None:
+        result = _run_profile(script_runner, "schema", _BATCH_JSON)
+        assert result.returncode == 0  # type: ignore[union-attr]
+
+    def test_stdout_contains_markdown_table(self, script_runner: ScriptRunner) -> None:
+        result = _run_profile(script_runner, "schema", _BATCH_JSON)
+        assert "Parameters" in result.stdout  # type: ignore[union-attr]
+        assert "Total" in result.stdout  # type: ignore[union-attr]
+        assert "|" in result.stdout  # type: ignore[union-attr]
+
+    def test_default_mode_is_schema(self, script_runner: ScriptRunner) -> None:
+        result = _run_profile(script_runner, None, _BATCH_JSON)
+        assert result.returncode == 0  # type: ignore[union-attr]
+        assert "Parameters" in result.stdout  # type: ignore[union-attr]
+
+
+class TestProfileJson:
+    def test_exit_code_zero(self, script_runner: ScriptRunner) -> None:
+        result = _run_profile(script_runner, "schema", _BATCH_JSON, "--format", "json")
+        assert result.returncode == 0  # type: ignore[union-attr]
+
+    def test_valid_json_with_breakdown(self, script_runner: ScriptRunner) -> None:
+        result = _run_profile(script_runner, "schema", _BATCH_JSON, "--format", "json")
+        data = json.loads(result.stdout)  # type: ignore[union-attr]
+        assert "breakdown" in data
+        breakdown = data["breakdown"]
+        for key in ("parameters", "gradients", "optimizer_states", "activations", "total"):
+            assert key in breakdown
+
+    def test_json_contains_flops_or_note(self, script_runner: ScriptRunner) -> None:
+        result = _run_profile(script_runner, "schema", _BATCH_JSON, "--format", "json")
+        data = json.loads(result.stdout)  # type: ignore[union-attr]
+        breakdown = data["breakdown"]
+        if "flops" not in breakdown:
+            assert data["notes"]
+
+
+class TestProfileOutputFile:
+    def test_output_written_to_file(self, script_runner: ScriptRunner, tmp_path: Path) -> None:
+        out_file = tmp_path / "report.md"
+        result = _run_profile(script_runner, "schema", _BATCH_JSON, "--output", str(out_file))
+        assert result.returncode == 0  # type: ignore[union-attr]
+        assert out_file.exists()
+        content = out_file.read_text()
+        assert "Parameters" in content
+        assert "Total" in content
+
+
+class TestProfileSampleMode:
+    def test_sample_mode_exit_code_zero(self, script_runner: ScriptRunner, tmp_path: Path) -> None:
+        sample_path = tmp_path / "sample.pkl"
+        save_sample_input(torch.randn(2, 10), sample_path)
+        result = _run_profile(script_runner, mode="sample", input_path=sample_path)
+        assert result.returncode == 0  # type: ignore[union-attr]
+
+    def test_sample_mode_stdout_contains_markdown(self, script_runner: ScriptRunner, tmp_path: Path) -> None:
+        sample_path = tmp_path / "sample.pkl"
+        save_sample_input(torch.randn(2, 10), sample_path)
+        result = _run_profile(script_runner, mode="sample", input_path=sample_path)
+        assert "Parameters" in result.stdout  # type: ignore[union-attr]
+        assert "Total" in result.stdout  # type: ignore[union-attr]
+
+
+class TestMissingArguments:
+    def test_missing_factory(self, script_runner: ScriptRunner) -> None:
+        result = script_runner.run(["vguard", "profile", "--input", str(_BATCH_JSON)])
+        assert result.returncode != 0
+        assert "factory" in result.stderr.lower() or "required" in result.stderr.lower()
+
+    def test_missing_input(self, script_runner: ScriptRunner) -> None:
+        result = script_runner.run(["vguard", "profile", "--factory", _FACTORY])
+        assert result.returncode != 0
+        assert "input" in result.stderr.lower() or "required" in result.stderr.lower()
+
+
+class TestInvalidInputs:
+    def test_invalid_factory_path(self, script_runner: ScriptRunner) -> None:
+        result = script_runner.run(
+            [
+                "vguard",
+                "profile",
+                "--factory",
+                "nonexistent.module:build_model",
+                "--input",
+                str(_BATCH_JSON),
+            ]
+        )
+        assert result.returncode != 0
+        assert result.stderr
+
+    def test_invalid_input_file(self, script_runner: ScriptRunner) -> None:
+        result = script_runner.run(
+            [
+                "vguard",
+                "profile",
+                "--factory",
+                _FACTORY,
+                "--input",
+                "/nonexistent/path/batch.json",
+            ]
+        )
+        assert result.returncode != 0
+        assert result.stderr
+
+    def test_shapes_flag_is_rejected(self, script_runner: ScriptRunner) -> None:
+        result = script_runner.run(
+            [
+                "vguard",
+                "profile",
+                "--factory",
+                _FACTORY,
+                "--shapes",
+                str(_BATCH_JSON),
+            ]
+        )
+        assert result.returncode != 0
+        assert "unrecognized" in result.stderr.lower() or "error" in result.stderr.lower()
