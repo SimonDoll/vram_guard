@@ -52,6 +52,13 @@ def cli() -> None:
     help="Optimizer name (default: 'adamw').",
 )
 @click.option(
+    "--activation-mode",
+    default="peak",
+    type=click.Choice(["cumulative", "peak"]),
+    metavar="MODE",
+    help="Activation tracking mode: 'peak' (liveness-based) or 'cumulative' (legacy sum). Default: 'peak'.",
+)
+@click.option(
     "--format",
     "output_format",
     default="markdown",
@@ -71,6 +78,7 @@ def profile_command(
     mode: str,
     input_path: str,
     optimizer: str,
+    activation_mode: str,
     output_format: str,
     output: str | None,
 ) -> None:
@@ -110,6 +118,7 @@ def profile_command(
             config_path=config,
             optimizer=optimizer,
             output_format=fmt,
+            activation_mode=activation_mode,
         )
     else:
         config_obj = ProfileConfig(
@@ -120,6 +129,7 @@ def profile_command(
             config_path=config,
             optimizer=optimizer,
             output_format=fmt,
+            activation_mode=activation_mode,
         )
 
     try:
