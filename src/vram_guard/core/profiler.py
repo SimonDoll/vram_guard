@@ -57,7 +57,7 @@ def profile(config: ProfileConfig) -> Report:
     with init_meta_weights():
         model = build_model(config.model_factory, config.config_path)
 
-        tracker = ActivationTracker()
+        tracker = ActivationTracker(mode=config.activation_mode)
         tracker.attach(model)
         try:
             _run_forward(model, inputs)
