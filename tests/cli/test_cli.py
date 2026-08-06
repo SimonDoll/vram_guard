@@ -147,3 +147,36 @@ class TestInvalidInputs:
         )
         assert result.returncode != 0
         assert "unrecognized" in result.stderr.lower() or "error" in result.stderr.lower()
+
+
+class TestProfileMixedPrecision:
+    def test_mixed_precision_bf16_exit_code_zero(self, script_runner: ScriptRunner) -> None:
+        result = _run_profile(script_runner, "schema", _BATCH_JSON, "--mixed-precision", "bf16")
+        assert result.returncode == 0  # type: ignore[union-attr]
+
+    def test_mixed_precision_bf16_halves_parameter_memory(self, script_runner: ScriptRunner) -> None:
+        fp32_result = _run_profile(script_runner, "schema", _BATCH_JSON, "--format", "json")
+        bf16_result = _run_profile(
+            script_runner, "schema", _BATCH_JSON, "--format", "json", "--mixed-precision", "bf16"
+        )
+        fp32_data = json.loads(fp32_result.stdout)  # type: ignore[union-attr]
+        bf16_data = json.loads(bf16_result.stdout)  # type: ignore[union-attr]
+        assert bf16_data["breakdown"]["parameters"] == fp32_data["breakdown"]["parameters"] // 2
+
+    def test_master_weights_adds_memory(self, script_runner: ScriptRunner) -> None:
+        result = _run_profile(
+            script_runner,
+            "schema",
+            _BATCH_JSON,
+            "--format",
+            "json",
+            "--mixed-precision",
+            "bf16",
+            "--master-weights",
+        )
+        data = json.loads(result.stdout)  # type: ignore[union-attr]
+        assert data["breakdown"]["master_weights"] > 0
+
+    def test_invalid_mixed_precision_is_rejected(self, script_runner: ScriptRunner) -> None:
+        result = _run_profile(script_runner, "schema", _BATCH_JSON, "--mixed-precision", "int8")
+        assert result.returncode != 0  # type: ignore[union-attr]

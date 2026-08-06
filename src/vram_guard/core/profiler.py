@@ -49,7 +49,8 @@ def profile(config: ProfileConfig) -> Report:
     """
     # 1. Validate output format and input mode consistency.
     validate_output_format(config.output_format)
-    inputs = _resolve_inputs(config)
+    mp_dtype = _parse_mixed_precision(config.mixed_precision)
+    inputs = _resolve_inputs(config, dtype=mp_dtype)
 
     # 2. Build the model and run the forward pass inside the meta-device
     #    context so every parameter and intermediate activation lands on
@@ -60,7 +61,7 @@ def profile(config: ProfileConfig) -> Report:
         tracker = ActivationTracker()
         tracker.attach(model)
         try:
-            _run_forward(model, inputs)
+            _run_forward(model, inputs, dtype=mp_dtype)
         finally:
             tracker.detach()
         activation_mem = tracker.get_activation_memory()
@@ -69,14 +70,19 @@ def profile(config: ProfileConfig) -> Report:
         flops_note: str | None = None
         try:
             with FlopCounterMode(display=False) as flop_counter:
-                _run_forward(model, inputs)
+                _run_forward(model, inputs, dtype=mp_dtype)
             flops = flop_counter.get_total_flops()
         except Exception as exc:
             flops_note = f"FLOPs counting unavailable: {exc}"
 
     # 3. Compute parameter / gradient / optimizer memory and splice
     #    in the activation count.
-    breakdown = memory_breakdown(model, optimizer=config.optimizer)
+    breakdown = memory_breakdown(
+        model,
+        optimizer=config.optimizer,
+        dtype=mp_dtype,
+        master_weights=config.master_weights,
+    )
     breakdown = dataclasses.replace(breakdown, activations=activation_mem, flops=flops)
 
     # 4. Format and return the report.
@@ -91,10 +97,12 @@ def profile(config: ProfileConfig) -> Report:
 # ------------------------------------------------------------------
 
 
-def _resolve_inputs(config: ProfileConfig) -> Any:
+def _resolve_inputs(config: ProfileConfig, dtype: torch.dtype | None = None) -> Any:
     """Resolve and validate the profiling inputs based on *config.input_mode*.
 
     :param config: A frozen :class:`ProfileConfig`.
+    :param dtype: Optional mixed-precision dtype. When provided, schema inputs
+        are reconstructed with this dtype and sample inputs are cast to it.
     :returns: The reconstructed inputs (meta tensors for schema mode, or
         a sample with tensors moved to the meta device for sample mode).
     :raises ValueError: If the input mode is unknown or required fields
@@ -103,7 +111,7 @@ def _resolve_inputs(config: ProfileConfig) -> Any:
     if config.input_mode == "schema":
         if config.batch_schema is None:
             raise ValueError("batch_schema is required when input_mode='schema'.")
-        return _reconstruct_inputs(config.batch_schema)
+        return _reconstruct_inputs(config.batch_schema, dtype=dtype)
 
     if config.input_mode == "sample":
         if config.input_path is None:
@@ -113,14 +121,18 @@ def _resolve_inputs(config: ProfileConfig) -> Any:
             sample = load_sample_input(Path(config.input_path))
         return tree_map_only(
             torch.Tensor,
-            lambda t: t.to(torch.device("meta")),
+            lambda t: t.to(torch.device("meta"), dtype=dtype),
             sample,
         )
 
     raise ValueError(f"Unsupported input_mode {config.input_mode!r}. Must be 'schema' or 'sample'.")
 
 
-def _run_forward(model: torch.nn.Module, inputs: Any) -> None:
+def _run_forward(model: torch.nn.Module, inputs: Any, dtype: torch.dtype | None = None) -> None:
+    if dtype is not None:
+        with torch.autocast(device_type="cpu", dtype=dtype):
+            _run_forward(model, inputs, dtype=None)
+        return
     if isinstance(inputs, torch.Tensor):
         model(inputs)
     elif isinstance(inputs, list | tuple):
@@ -139,7 +151,7 @@ def _run_forward(model: torch.nn.Module, inputs: Any) -> None:
 _PRIMITIVE_MARKER_KEY = "__vram_guard_primitive__"
 
 
-def _reconstruct_inputs(schema: Any) -> Any:
+def _reconstruct_inputs(schema: Any, dtype: torch.dtype | None = None) -> Any:
     """Recursively reconstruct meta-device tensors and primitives from a schema.
 
     Mirrors :func:`vram_guard.capture.capture_batch_schema`: each
@@ -151,6 +163,8 @@ def _reconstruct_inputs(schema: Any) -> Any:
     Args:
         schema: A :class:`BatchSchema` — a recursive dict / list of
             tensor descriptors and primitive markers.
+        dtype: Optional mixed-precision dtype. When provided, it overrides the
+            schema descriptor dtype for tensor leaves.
 
     Returns:
         A structure isomorphic to *schema* with tensor descriptors
@@ -165,15 +179,17 @@ def _reconstruct_inputs(schema: Any) -> Any:
         # Leaf: tensor descriptor — {"shape": [...], "dtype": "torch.float32"}
         shape: list[int] = schema["shape"]
         dtype_str: str = schema["dtype"]
-        dtype = _parse_dtype(dtype_str)
-        return torch.empty(*shape, dtype=dtype, device="meta")
+        leaf_dtype = _parse_dtype(dtype_str)
+        if dtype is not None:
+            leaf_dtype = dtype
+        return torch.empty(*shape, dtype=leaf_dtype, device="meta")
     if isinstance(schema, dict) and _PRIMITIVE_MARKER_KEY in schema:
         # Leaf: primitive marker — {"__vram_guard_primitive__": {"value": 0}}
         return schema[_PRIMITIVE_MARKER_KEY]["value"]
     if isinstance(schema, dict):
-        return {key: _reconstruct_inputs(value) for key, value in schema.items()}
+        return {key: _reconstruct_inputs(value, dtype=dtype) for key, value in schema.items()}
     if isinstance(schema, list | tuple):
-        return type(schema)(_reconstruct_inputs(item) for item in schema)
+        return type(schema)(_reconstruct_inputs(item, dtype=dtype) for item in schema)
     raise TypeError(
         f"Unsupported schema element type: {type(schema).__name__}. "
         f"Expected tensor descriptor dict, primitive marker, nested dict, or list."
@@ -198,3 +214,39 @@ def _parse_dtype(dtype_str: str) -> torch.dtype:
     """
     name = dtype_str.removeprefix("torch.") if isinstance(dtype_str, str) else dtype_str
     return getattr(torch, name)
+
+
+_MIXED_PRECISION_DTYPES: dict[str, torch.dtype] = {
+    "bf16": torch.bfloat16,
+    "bfloat16": torch.bfloat16,
+    "fp16": torch.float16,
+    "float16": torch.float16,
+    "fp32": torch.float32,
+    "float32": torch.float32,
+}
+
+
+def _parse_mixed_precision(value: str | None) -> torch.dtype | None:
+    """Normalize a mixed-precision string to a :class:`torch.dtype`.
+
+    Accepts bf16/bfloat16, fp16/float16, fp32/float32, and ``None``.
+
+    Args:
+        value: The mixed-precision option from :class:`ProfileConfig`.
+
+    Returns:
+        The corresponding dtype, or ``None`` when mixed precision is disabled.
+
+    Raises:
+        ValueError: If *value* is not a recognised mixed-precision string.
+    """
+    if value is None:
+        return None
+    normalized = value.lower()
+    if normalized not in _MIXED_PRECISION_DTYPES:
+        valid = ", ".join(sorted(_MIXED_PRECISION_DTYPES))
+        raise ValueError(f"Unsupported mixed_precision {value!r}. Must be one of: {valid}")
+    dtype = _MIXED_PRECISION_DTYPES[normalized]
+    if dtype == torch.float32:
+        return None
+    return dtype
