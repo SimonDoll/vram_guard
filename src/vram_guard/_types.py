@@ -48,6 +48,7 @@ class ProfileConfig:
     master_weights: bool = False
     distributed_strategy: str | None = None
     world_size: int = 1
+    gradient_checkpointing: bool = False
 
 
 @dataclass(frozen=True)

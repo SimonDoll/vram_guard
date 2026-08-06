@@ -80,6 +80,8 @@ class ActivationTracker:
         self._per_layer: dict[str, int] = {}
         self._handles: list[RemovableHandle] = []
         self._module_name_map: dict[int, str] = {}
+        self._all_module_names: dict[int, str] = {}
+        self._checkpointed_names: set[str] = set()
 
     # ------------------------------------------------------------------
     #  Public API
@@ -100,6 +102,7 @@ class ActivationTracker:
         self.reset()
 
         for name, module in model.named_modules():
+            self._all_module_names[id(module)] = name
             if len(list(module.children())) == 0:
                 self._module_name_map[id(module)] = name
                 self._handles.append(module.register_forward_pre_hook(self._peak_pre_hook))
@@ -131,6 +134,7 @@ class ActivationTracker:
         self._live.clear()
         self._pending_inputs.clear()
         self._per_layer.clear()
+        self._checkpointed_names.clear()
 
     def per_layer_memory(self) -> dict[str, int]:
         """Return a mapping from module name to accumulated output bytes.
@@ -141,6 +145,26 @@ class ActivationTracker:
             output bytes produced by each module across all forward passes.
         """
         return dict(self._per_layer)
+
+    def mark_checkpointed(self, module: nn.Module) -> None:
+        """Mark *module* and its descendants as gradient-checkpointed.
+
+        Checkpointed leaf modules do not contribute their output activations
+        to the live set, because those activations are recomputed during the
+        backward pass instead of being retained.
+        """
+        name = self._all_module_names.get(id(module))
+        if name is not None:
+            self._checkpointed_names.add(name)
+
+    def add_live_tensors(self, obj: object) -> None:
+        """Add tensors from *obj* to the live set and update the peak."""
+        tensors = _extract_tensors(obj)
+        for t in tensors:
+            self._live[id(t)] = _tensor_bytes(t)
+        peak = sum(self._live.values())
+        if peak > self._peak_bytes:
+            self._peak_bytes = peak
 
     # ------------------------------------------------------------------
     #  Internal
@@ -153,8 +177,13 @@ class ActivationTracker:
     def _peak_hook(self, module: nn.Module, _input: object, output: object) -> None:
         """Forward hook callback — updates live set and peak."""
         output_tensors = _extract_tensors(output)
-        output_ids = {id(t) for t in output_tensors}
         output_bytes_all = sum(_tensor_bytes(t) for t in output_tensors)
+
+        if self._is_checkpointed(module):
+            self._update_per_layer(module, output_bytes_all)
+            return
+
+        output_ids = {id(t) for t in output_tensors}
         output_bytes_new = sum(_tensor_bytes(t) for t in output_tensors if id(t) not in self._live)
 
         peak_during = sum(self._live.values()) + output_bytes_new
@@ -170,6 +199,16 @@ class ActivationTracker:
                 del self._live[input_id]
 
         self._update_per_layer(module, output_bytes_all)
+
+    def _is_checkpointed(self, module: nn.Module) -> bool:
+        """Return whether *module* sits inside a gradient-checkpointed block."""
+        name = self._module_name_map.get(id(module))
+        if name is None:
+            return False
+        for checkpointed_name in self._checkpointed_names:
+            if name == checkpointed_name or name.startswith(f"{checkpointed_name}."):
+                return True
+        return False
 
     def _update_per_layer(self, module: nn.Module, layer_bytes: int) -> None:
         """Add *layer_bytes* to the running total for *module*."""

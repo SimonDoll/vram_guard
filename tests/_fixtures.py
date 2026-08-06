@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import torch
 import torch.nn as nn
+import torch.utils.checkpoint
 
 
 class _TupleOutputModel(nn.Module):
@@ -64,3 +65,30 @@ def build_tuple_output_model(config_path: str | None = None) -> nn.Module:
     """
     del config_path  # unused
     return _TupleOutputModel()
+
+
+class _CheckpointedModel(nn.Module):
+    """A tiny model with one checkpointed block."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.block = nn.Sequential(
+            nn.Linear(10, 20),
+            nn.ReLU(),
+            nn.Linear(20, 20),
+        )
+        self.head = nn.Linear(20, 1)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        x = torch.utils.checkpoint.checkpoint(self.block, x)
+        return self.head(x)
+
+
+def build_checkpointed_model(config_path: str | None = None) -> nn.Module:
+    """Return a small model with a gradient-checkpointed block.
+
+    The *config_path* argument is accepted for signature compatibility with
+    :func:`vram_guard.builder.build_model` but is ignored.
+    """
+    del config_path  # unused
+    return _CheckpointedModel()
