@@ -114,28 +114,33 @@ class TestProfileTupleOutputModel:
         assert len(report.formatted_output) > 0
 
 
-class TestActivationMode:
-    """Peak activation mode is lower than cumulative mode for sequential models."""
+class TestActivationPeakVsCumulative:
+    """Peak activation memory is lower than the test-only cumulative sum."""
 
-    def test_peak_mode_lower_than_cumulative_on_simple_model(self, simple_model_batch_schema: BatchSchema) -> None:
-        peak_config = ProfileConfig(
+    def test_peak_is_lower_than_cumulative_on_simple_model(self, simple_model_batch_schema: BatchSchema) -> None:
+        from tests._tracker_helpers import CumulativeTracker
+        from vram_guard.builder import build_model
+        from vram_guard.core.devices import init_meta_weights
+        from vram_guard.core.profiler import _reconstruct_inputs
+
+        config = ProfileConfig(
             model_factory="tests._fixtures:build_simple_model",
             batch_schema=simple_model_batch_schema,
             optimizer="adamw",
             output_format="markdown",
-            activation_mode="peak",
         )
-        cumulative_config = ProfileConfig(
-            model_factory="tests._fixtures:build_simple_model",
-            batch_schema=simple_model_batch_schema,
-            optimizer="adamw",
-            output_format="markdown",
-            activation_mode="cumulative",
-        )
-        peak_report: Report = profile(peak_config)
-        cumulative_report: Report = profile(cumulative_config)
+        peak_report: Report = profile(config)
+
+        with init_meta_weights():
+            model = build_model(config.model_factory)
+            inputs = _reconstruct_inputs(simple_model_batch_schema)
+            cumulative_tracker = CumulativeTracker()
+            cumulative_tracker.attach(model)
+            model(inputs)
+            cumulative_tracker.detach()
+
         assert peak_report.breakdown.activations > 0
-        assert peak_report.breakdown.activations < cumulative_report.breakdown.activations
+        assert peak_report.breakdown.activations < cumulative_tracker.get_activation_memory()
 
 
 # ------------------------------------------------------------------

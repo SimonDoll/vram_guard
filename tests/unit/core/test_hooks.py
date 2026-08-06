@@ -6,6 +6,7 @@ import torch
 import torch.nn as nn
 
 from tests._fixtures import build_tuple_output_model
+from tests._tracker_helpers import CumulativeTracker
 from vram_guard.core.hooks import ActivationTracker
 
 # ------------------------------------------------------------------
@@ -37,11 +38,6 @@ class _MixedOutputModel(nn.Module):
         return self.linear(x), self.non_tensor(x)
 
 
-# ------------------------------------------------------------------
-#  Helpers — deeper models for peak-vs-cumulative tests
-# ------------------------------------------------------------------
-
-
 def _build_deep_sequential() -> nn.Sequential:
     """Return a 4-layer sequential model (Linear, ReLU, Linear, ReLU)."""
     return nn.Sequential(
@@ -71,9 +67,9 @@ class _ResidualModel(nn.Module):
 
 
 def test_activation_memory_linear_relu() -> None:
-    """Linear(10→20) + ReLU on input (2, 10) → 320 bytes cumulative."""
+    """Linear(10→20) + ReLU on input (2, 10) → 320 bytes peak."""
     model = _build_linear_relu()
-    tracker = ActivationTracker(mode="cumulative")
+    tracker = ActivationTracker()
     tracker.attach(model)
 
     x = torch.randn(2, 10)
@@ -88,7 +84,7 @@ def test_activation_memory_linear_relu() -> None:
 def test_per_layer_memory_linear_relu() -> None:
     """Per-layer breakdown for Linear → ReLU."""
     model = _build_linear_relu()
-    tracker = ActivationTracker(mode="cumulative")
+    tracker = ActivationTracker()
     tracker.attach(model)
 
     model(torch.randn(2, 10))
@@ -99,15 +95,10 @@ def test_per_layer_memory_linear_relu() -> None:
     tracker.detach()
 
 
-# ------------------------------------------------------------------
-#  Tests — cumulative mode characterization
-# ------------------------------------------------------------------
-
-
-def test_cumulative_mode_matches_legacy_sum() -> None:
-    """Cumulative mode continues to sum every leaf output."""
+def test_cumulative_tracker_matches_legacy_sum() -> None:
+    """The test-only cumulative tracker continues to sum every leaf output."""
     model = _build_deep_sequential()
-    tracker = ActivationTracker(mode="cumulative")
+    tracker = CumulativeTracker()
     tracker.attach(model)
 
     x = torch.randn(2, 10)
@@ -121,22 +112,17 @@ def test_cumulative_mode_matches_legacy_sum() -> None:
     tracker.detach()
 
 
-# ------------------------------------------------------------------
-#  Tests — peak mode (liveness-based)
-# ------------------------------------------------------------------
-
-
-def test_peak_mode_is_lower_than_cumulative_on_deep_sequential() -> None:
+def test_peak_is_lower_than_cumulative_on_deep_sequential() -> None:
     """A deep sequential model frees intermediates, so peak < cumulative."""
     model = _build_deep_sequential()
-    cumulative_tracker = ActivationTracker(mode="cumulative")
+    cumulative_tracker = CumulativeTracker()
     cumulative_tracker.attach(model)
     x = torch.randn(2, 10)
     model(x)
     cumulative = cumulative_tracker.get_activation_memory()
     cumulative_tracker.detach()
 
-    peak_tracker = ActivationTracker(mode="peak")
+    peak_tracker = ActivationTracker()
     peak_tracker.attach(model)
     model(x)
     peak = peak_tracker.get_activation_memory()
@@ -145,17 +131,17 @@ def test_peak_mode_is_lower_than_cumulative_on_deep_sequential() -> None:
     assert peak < cumulative
 
 
-def test_peak_mode_equals_cumulative_on_tuple_output_model() -> None:
+def test_peak_equals_cumulative_on_tuple_output_model() -> None:
     """Parallel heads both keep their outputs alive, so peak equals cumulative."""
     model = build_tuple_output_model()
-    cumulative_tracker = ActivationTracker(mode="cumulative")
+    cumulative_tracker = CumulativeTracker()
     cumulative_tracker.attach(model)
     x = torch.randn(4, 10)
     model(x)
     cumulative = cumulative_tracker.get_activation_memory()
     cumulative_tracker.detach()
 
-    peak_tracker = ActivationTracker(mode="peak")
+    peak_tracker = ActivationTracker()
     peak_tracker.attach(model)
     model(x)
     peak = peak_tracker.get_activation_memory()
@@ -164,17 +150,17 @@ def test_peak_mode_equals_cumulative_on_tuple_output_model() -> None:
     assert peak == cumulative
 
 
-def test_peak_mode_is_lower_than_cumulative_on_residual_model() -> None:
+def test_peak_is_lower_than_cumulative_on_residual_model() -> None:
     """A residual block frees intermediate linear outputs, so peak < cumulative."""
     model = _ResidualModel()
-    cumulative_tracker = ActivationTracker(mode="cumulative")
+    cumulative_tracker = CumulativeTracker()
     cumulative_tracker.attach(model)
     x = torch.randn(2, 10)
     model(x)
     cumulative = cumulative_tracker.get_activation_memory()
     cumulative_tracker.detach()
 
-    peak_tracker = ActivationTracker(mode="peak")
+    peak_tracker = ActivationTracker()
     peak_tracker.attach(model)
     model(x)
     peak = peak_tracker.get_activation_memory()

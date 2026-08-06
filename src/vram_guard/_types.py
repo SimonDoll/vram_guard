@@ -44,7 +44,6 @@ class ProfileConfig:
     config_path: str | None = None
     optimizer: str = "adamw"
     output_format: str = "markdown"
-    activation_mode: str = "peak"
 
 
 @dataclass(frozen=True)

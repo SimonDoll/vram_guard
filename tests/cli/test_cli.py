@@ -67,19 +67,6 @@ class TestProfileJson:
             assert data["notes"]
 
 
-class TestProfileActivationMode:
-    def test_cumulative_mode_reports_different_activations(self, script_runner: ScriptRunner) -> None:
-        peak_result = _run_profile(script_runner, "schema", _BATCH_JSON, "--format", "json")
-        cumulative_result = _run_profile(
-            script_runner, "schema", _BATCH_JSON, "--format", "json", "--activation-mode", "cumulative"
-        )
-        assert peak_result.returncode == 0  # type: ignore[union-attr]
-        assert cumulative_result.returncode == 0  # type: ignore[union-attr]
-        peak_data = json.loads(peak_result.stdout)  # type: ignore[union-attr]
-        cumulative_data = json.loads(cumulative_result.stdout)  # type: ignore[union-attr]
-        assert peak_data["breakdown"]["activations"] < cumulative_data["breakdown"]["activations"]
-
-
 class TestProfileOutputFile:
     def test_output_written_to_file(self, script_runner: ScriptRunner, tmp_path: Path) -> None:
         out_file = tmp_path / "report.md"
