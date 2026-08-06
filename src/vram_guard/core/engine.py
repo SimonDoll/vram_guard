@@ -10,6 +10,7 @@ import torch
 from torch import nn
 
 from vram_guard._types import MemoryBreakdown
+from vram_guard.core.distributed import apply_sharding
 from vram_guard.core.optimizers import optimizer_memory
 
 
@@ -73,11 +74,29 @@ def master_weights_memory(model: nn.Module) -> int:
     return sum(p.numel() * 4 for p in model.parameters() if p.requires_grad)
 
 
+def _max_layer_parameter_bytes(model: nn.Module, dtype: torch.dtype | None = None) -> int:
+    """Return the largest leaf module's parameter memory in bytes.
+
+    This is used by FSDP sharding to estimate the transient unsharded
+    parameter chunk that is materialized during forward/backward.
+    """
+    return max(
+        (
+            sum(p.numel() * (p.element_size() if dtype is None else _dtype_bytes(dtype)) for p in module.parameters())
+            for module in model.modules()
+            if len(list(module.children())) == 0 and len(list(module.parameters())) > 0
+        ),
+        default=0,
+    )
+
+
 def memory_breakdown(
     model: nn.Module,
     optimizer: str = "adamw",
     dtype: torch.dtype | None = None,
     master_weights: bool = False,
+    distributed_strategy: str | None = None,
+    world_size: int = 1,
 ) -> MemoryBreakdown:
     """Compute a full memory breakdown for a model.
 
@@ -88,20 +107,34 @@ def memory_breakdown(
         dtype: Optional dtype to assume for parameter and gradient memory.
         master_weights: Whether to include a float32 master-weight copy
             for every trainable parameter.
+        distributed_strategy: Optional distributed strategy name (e.g.,
+            ``"deepspeed_zero_3"``). When provided, the returned breakdown
+            represents per-device memory.
+        world_size: Number of data-parallel ranks. Ignored when no strategy
+            is specified.
 
     Returns:
         A :class:`MemoryBreakdown` with parameter, gradient, optimizer-state,
         master-weight, and activation (always ``0``) byte counts, plus their
-        sum via ``.total``.
+        sum via ``.total``. When a distributed strategy is requested, the
+        values are per-device estimates.
     """
     params = parameter_memory(model, dtype=dtype)
     grads = gradient_memory(model, dtype=dtype)
     opt = optimizer_memory(model, optimizer=optimizer)
     mw = master_weights_memory(model) if master_weights else 0
-    return MemoryBreakdown(
+    breakdown = MemoryBreakdown(
         parameters=params,
         gradients=grads,
         optimizer_states=opt,
         master_weights=mw,
         activations=0,
+    )
+    if distributed_strategy is None or world_size <= 1:
+        return breakdown
+    return apply_sharding(
+        breakdown,
+        distributed_strategy,
+        world_size,
+        max_layer_parameter_bytes=_max_layer_parameter_bytes(model, dtype=dtype),
     )

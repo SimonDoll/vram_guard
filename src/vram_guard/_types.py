@@ -46,11 +46,18 @@ class ProfileConfig:
     output_format: str = "markdown"
     mixed_precision: str | None = None
     master_weights: bool = False
+    distributed_strategy: str | None = None
+    world_size: int = 1
 
 
 @dataclass(frozen=True)
 class MemoryBreakdown:
-    """Memory usage breakdown in bytes."""
+    """Memory usage breakdown in bytes.
+
+    When ``world_size`` is greater than 1, the component values are per-device
+    (per-rank) estimates. Use :attr:`cluster_total` for the aggregate memory
+    across all ranks.
+    """
 
     parameters: int = 0
     gradients: int = 0
@@ -58,10 +65,16 @@ class MemoryBreakdown:
     activations: int = 0
     master_weights: int = 0
     flops: int | None = None
+    world_size: int = 1
 
     @property
     def total(self) -> int:
         return self.parameters + self.gradients + self.optimizer_states + self.activations + self.master_weights
+
+    @property
+    def cluster_total(self) -> int:
+        """Aggregate memory across all ranks in bytes."""
+        return self.total * self.world_size
 
 
 @dataclass(frozen=True)

@@ -10,6 +10,7 @@ import click
 from vram_guard._types import ProfileConfig
 from vram_guard.capture import load_batch_schema, load_sample_input
 from vram_guard.core.config import validate_output_format
+from vram_guard.core.distributed import SUPPORTED_DISTRIBUTED_STRATEGIES
 from vram_guard.core.optimizers import SUPPORTED_OPTIMIZERS, parse_optimizer
 from vram_guard.core.profiler import profile
 
@@ -67,6 +68,20 @@ def cli() -> None:
     help="Include a float32 master-weight copy (4 bytes per trainable parameter).",
 )
 @click.option(
+    "--distributed-strategy",
+    default=None,
+    type=click.Choice(SUPPORTED_DISTRIBUTED_STRATEGIES, case_sensitive=False),
+    metavar="STRATEGY",
+    help="Distributed strategy: deepspeed_zero_1/2/3, fsdp_full_shard, fsdp_shard_grad_op.",
+)
+@click.option(
+    "--world-size",
+    default=1,
+    type=int,
+    metavar="N",
+    help="Number of data-parallel ranks (default: 1).",
+)
+@click.option(
     "--format",
     "output_format",
     default="markdown",
@@ -88,6 +103,8 @@ def profile_command(
     optimizer: str,
     mixed_precision: str | None,
     master_weights: bool,
+    distributed_strategy: str | None,
+    world_size: int,
     output_format: str,
     output: str | None,
 ) -> None:
@@ -129,6 +146,8 @@ def profile_command(
             optimizer=parsed_optimizer,
             mixed_precision=mixed_precision,
             master_weights=master_weights,
+            distributed_strategy=distributed_strategy,
+            world_size=world_size,
             output_format=fmt,
         )
     else:
@@ -141,6 +160,8 @@ def profile_command(
             optimizer=parsed_optimizer,
             mixed_precision=mixed_precision,
             master_weights=master_weights,
+            distributed_strategy=distributed_strategy,
+            world_size=world_size,
             output_format=fmt,
         )
 

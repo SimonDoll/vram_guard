@@ -82,6 +82,8 @@ def profile(config: ProfileConfig) -> Report:
         optimizer=config.optimizer,
         dtype=mp_dtype,
         master_weights=config.master_weights,
+        distributed_strategy=config.distributed_strategy,
+        world_size=config.world_size,
     )
     breakdown = dataclasses.replace(breakdown, activations=activation_mem, flops=flops)
 
