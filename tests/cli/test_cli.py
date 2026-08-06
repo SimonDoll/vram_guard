@@ -198,3 +198,47 @@ class TestProfileMixedPrecision:
     def test_invalid_mixed_precision_is_rejected(self, script_runner: ScriptRunner) -> None:
         result = _run_profile(script_runner, "schema", _BATCH_JSON, "--mixed-precision", "int8")
         assert result.returncode != 0  # type: ignore[union-attr]
+
+
+class TestProfileDistributed:
+    def test_deepspeed_zero_3_halves_parameters_with_world_size_2(self, script_runner: ScriptRunner) -> None:
+        single_result = _run_profile(script_runner, "schema", _BATCH_JSON, "--format", "json")
+        zero_result = _run_profile(
+            script_runner,
+            "schema",
+            _BATCH_JSON,
+            "--format",
+            "json",
+            "--distributed-strategy",
+            "deepspeed_zero_3",
+            "--world-size",
+            "2",
+        )
+        single_data = json.loads(single_result.stdout)  # type: ignore[union-attr]
+        zero_data = json.loads(zero_result.stdout)  # type: ignore[union-attr]
+        assert zero_data["breakdown"]["parameters"] == single_data["breakdown"]["parameters"] // 2
+        assert zero_data["breakdown"]["world_size"] == 2
+
+    def test_distributed_markdown_contains_cluster_total(self, script_runner: ScriptRunner) -> None:
+        result = _run_profile(
+            script_runner,
+            "schema",
+            _BATCH_JSON,
+            "--distributed-strategy",
+            "deepspeed_zero_3",
+            "--world-size",
+            "2",
+        )
+        assert result.returncode == 0  # type: ignore[union-attr]
+        assert "Per-Device VRAM" in result.stdout  # type: ignore[union-attr]
+        assert "Cluster Total" in result.stdout  # type: ignore[union-attr]
+
+    def test_invalid_distributed_strategy_is_rejected(self, script_runner: ScriptRunner) -> None:
+        result = _run_profile(
+            script_runner,
+            "schema",
+            _BATCH_JSON,
+            "--distributed-strategy",
+            "megatron",
+        )
+        assert result.returncode != 0  # type: ignore[union-attr]

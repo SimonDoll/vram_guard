@@ -1,0 +1,174 @@
+"""Unit tests for vram_guard.core.distributed sharding models."""
+
+from __future__ import annotations
+
+import pytest
+import torch.nn as nn
+
+from vram_guard._types import MemoryBreakdown
+from vram_guard.core.devices import init_meta_weights
+from vram_guard.core.distributed import (
+    SUPPORTED_DISTRIBUTED_STRATEGIES,
+    DistributedStrategy,
+    UnsupportedDistributedStrategyError,
+    apply_sharding,
+    parse_distributed_strategy,
+)
+
+# ---------------------------------------------------------------------------
+# Parsing
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("raw", ["none", "None", "NONE", "deepspeed_zero_3", "fsdp-full-shard"])
+def test_parse_distributed_strategy_valid(raw: str) -> None:
+    strategy = parse_distributed_strategy(raw)
+    assert isinstance(strategy, DistributedStrategy)
+    assert strategy in SUPPORTED_DISTRIBUTED_STRATEGIES
+
+
+def test_parse_distributed_strategy_none_maps_to_none() -> None:
+    assert parse_distributed_strategy(None) == DistributedStrategy.NONE
+
+
+def test_parse_distributed_strategy_invalid_raises() -> None:
+    with pytest.raises(UnsupportedDistributedStrategyError, match="Unsupported distributed strategy"):
+        parse_distributed_strategy("megatron")
+
+
+# ---------------------------------------------------------------------------
+# Sharding
+# ---------------------------------------------------------------------------
+
+
+def _simple_breakdown() -> MemoryBreakdown:
+    """Return a 1000/800/600/200/0 breakdown with no FLOPs."""
+    return MemoryBreakdown(
+        parameters=1000,
+        gradients=800,
+        optimizer_states=600,
+        activations=200,
+        master_weights=0,
+    )
+
+
+def test_apply_sharding_none_unchanged() -> None:
+    bd = _simple_breakdown()
+    result = apply_sharding(bd, DistributedStrategy.NONE, world_size=4)
+    assert result == bd
+
+
+def test_apply_sharding_zero_1_shards_only_optimizer_states() -> None:
+    bd = _simple_breakdown()
+    result = apply_sharding(bd, DistributedStrategy.DEEPSPEED_ZERO_1, world_size=4)
+    assert result.parameters == 1000
+    assert result.gradients == 800
+    assert result.optimizer_states == 600 // 4 + 16 * 1024 * 1024
+    assert result.activations == 200
+    assert result.world_size == 4
+
+
+def test_apply_sharding_zero_2_shards_gradients_and_optimizer_states() -> None:
+    bd = _simple_breakdown()
+    result = apply_sharding(bd, DistributedStrategy.DEEPSPEED_ZERO_2, world_size=4)
+    assert result.parameters == 1000
+    assert result.gradients == 800 // 4
+    assert result.optimizer_states == 600 // 4 + 16 * 1024 * 1024
+
+
+def test_apply_sharding_zero_3_shards_all_trainable_states() -> None:
+    bd = _simple_breakdown()
+    result = apply_sharding(bd, DistributedStrategy.DEEPSPEED_ZERO_3, world_size=4)
+    assert result.parameters == 1000 // 4
+    assert result.gradients == 800 // 4
+    assert result.optimizer_states == 600 // 4 + 16 * 1024 * 1024
+
+
+def test_apply_sharding_master_weights_follow_optimizer_state_sharding() -> None:
+    bd = MemoryBreakdown(
+        parameters=1000,
+        gradients=800,
+        optimizer_states=600,
+        activations=200,
+        master_weights=400,
+    )
+    result = apply_sharding(bd, DistributedStrategy.DEEPSPEED_ZERO_2, world_size=4)
+    # master_weights are sharded whenever optimizer_states are sharded.
+    assert result.master_weights == 400 // 4
+
+
+def test_apply_sharding_activations_not_sharded() -> None:
+    bd = _simple_breakdown()
+    result = apply_sharding(bd, DistributedStrategy.DEEPSPEED_ZERO_3, world_size=4)
+    assert result.activations == 200
+
+
+def test_apply_sharding_fsdp_full_shard_adds_transient_overhead() -> None:
+    bd = _simple_breakdown()
+    result = apply_sharding(bd, DistributedStrategy.FSDP_FULL_SHARD, world_size=4, max_layer_parameter_bytes=300)
+    assert result.parameters == 1000 // 4 + 300 + 16 * 1024 * 1024
+    assert result.gradients == 800 // 4
+    assert result.optimizer_states == 600 // 4
+
+
+def test_apply_sharding_fsdp_shard_grad_op_parameters_replicated() -> None:
+    bd = _simple_breakdown()
+    result = apply_sharding(bd, DistributedStrategy.FSDP_SHARD_GRAD_OP, world_size=4)
+    assert result.parameters == 1000  # replicated
+    assert result.gradients == 800 // 4 + 16 * 1024 * 1024
+    assert result.optimizer_states == 600 // 4
+
+
+def test_apply_sharding_world_size_one_returns_unchanged() -> None:
+    bd = _simple_breakdown()
+    result = apply_sharding(bd, DistributedStrategy.DEEPSPEED_ZERO_3, world_size=1)
+    assert result == bd
+
+
+def test_apply_sharding_invalid_world_size_raises() -> None:
+    with pytest.raises(ValueError, match="world_size must be >= 1"):
+        apply_sharding(_simple_breakdown(), DistributedStrategy.DEEPSPEED_ZERO_3, world_size=0)
+
+
+def test_apply_sharding_unsupported_strategy_raises() -> None:
+    with pytest.raises(UnsupportedDistributedStrategyError):
+        apply_sharding(_simple_breakdown(), "unsupported", world_size=4)
+
+
+# ---------------------------------------------------------------------------
+# Cluster total
+# ---------------------------------------------------------------------------
+
+
+def test_cluster_total_multiplies_per_device_total() -> None:
+    bd = _simple_breakdown()
+    result = apply_sharding(bd, DistributedStrategy.DEEPSPEED_ZERO_3, world_size=4)
+    assert result.cluster_total == result.total * 4
+
+
+# ---------------------------------------------------------------------------
+# Engine integration
+# ---------------------------------------------------------------------------
+
+
+def test_memory_breakdown_zero_3_parameter_memory_scaled() -> None:
+    from vram_guard.core.engine import memory_breakdown
+
+    with init_meta_weights():
+        model = nn.Linear(10, 20)
+    # Total params: 220 floats * 4 = 880 bytes.
+    bd = memory_breakdown(model, distributed_strategy="deepspeed_zero_3", world_size=4)
+    assert bd.parameters == 880 // 4
+    assert bd.gradients == 880 // 4
+    assert bd.optimizer_states >= 1760 // 4  # sharded (plus communication buffer)
+    assert bd.world_size == 4
+
+
+def test_memory_breakdown_none_strategy_ignores_world_size() -> None:
+    from vram_guard.core.engine import memory_breakdown
+
+    with init_meta_weights():
+        model = nn.Linear(10, 20)
+    bd = memory_breakdown(model, distributed_strategy="none", world_size=4)
+    assert bd.parameters == 880
+    assert bd.world_size == 1

@@ -87,6 +87,7 @@ def format_report(report: Report, format: str = "markdown") -> str:
 
 def _format_markdown(report: Report) -> str:
     b = report.breakdown
+    distributed = b.world_size > 1
     rows: list[tuple[str, str]] = [
         ("Parameters", _format_memory_cell(b.parameters)),
         ("Gradients", _format_memory_cell(b.gradients)),
@@ -98,9 +99,15 @@ def _format_markdown(report: Report) -> str:
     if b.flops is not None:
         rows.append(("FLOPs", _format_flops_cell(b.flops)))
     rows.append(("**Total**", _format_memory_cell(b.total)))
-    lines = ["| Component | VRAM |", "|---|---|"]
+
+    vram_header = "Per-Device VRAM" if distributed else "VRAM"
+    lines = [f"| Component | {vram_header} |", "|---|---|"]
     for label, value in rows:
         lines.append(f"| {label} | {value} |")
+
+    if distributed:
+        lines.append(f"| World Size | {b.world_size} |")
+        lines.append(f"| **Cluster Total** | {_format_memory_cell(b.cluster_total)} |")
 
     if report.notes:
         lines.append("")
@@ -132,6 +139,11 @@ def _format_json(report: Report) -> str:
     if b.flops is not None:
         breakdown["flops"] = b.flops
         human_readable["flops"] = human_readable_flops(b.flops)
+
+    if b.world_size > 1:
+        breakdown["world_size"] = b.world_size
+        breakdown["cluster_total"] = b.cluster_total
+        human_readable["cluster_total"] = human_readable_bytes(b.cluster_total)
 
     payload = {
         "breakdown": breakdown,
