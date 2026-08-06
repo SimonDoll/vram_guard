@@ -30,13 +30,45 @@ Same sum, but only for parameters with `requires_grad=True`. Frozen params are e
 
 ### Optimizer states
 
-AdamW only; any other optimizer raises `ValueError`.
+The profiler supports a small set of common optimizers. Each has a documented,
+analytical state model:
+
+| Optimizer | State model | Bytes per trainable element (typical) |
+|-----------|-------------|----------------------------------------|
+| `adamw` / `adam` | Two float32 moment buffers | `8` |
+| `sgd` | One float32 momentum buffer | `4` |
+| `adafactor` | Factored second-moment vectors | depends on tensor shape |
+| `adamw_8bit` | Two 8-bit quantized states + float32 block scales | `~2 + 8/2048` |
+
+For `adamw` and `adam`:
 
 ```python
 8 * sum(p.numel() for p in model.parameters() if p.requires_grad)
 ```
 
-8 bytes per trainable element: 4 bytes first moment (momentum) + 4 bytes second moment (variance). This is a fixed 8 B/element, NOT dtype-scaled.
+For `sgd` (with momentum):
+
+```python
+4 * sum(p.numel() for p in model.parameters() if p.requires_grad)
+```
+
+For `adafactor`, an ``n``-dimensional parameter with ``shape = (d_0, ..., d_{n-1})``
+uses a factored second moment:
+
+```python
+4 * (d_0 * ... * d_{n-2} + d_{n-1})   # when n >= 2
+4 * numel                               # when n == 1
+```
+
+For `adamw_8bit`, each trainable parameter contributes two 8-bit states plus one
+float32 scale per 2048-element block per state:
+
+```python
+2 * numel + 8 * ceil(numel / 2048)
+```
+
+These are fixed byte counts, not dtype-scaled, because optimizer states are
+stored in their own representation regardless of the parameter dtype.
 
 ### Activations
 

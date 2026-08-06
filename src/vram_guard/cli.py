@@ -10,6 +10,7 @@ import click
 from vram_guard._types import ProfileConfig
 from vram_guard.capture import load_batch_schema, load_sample_input
 from vram_guard.core.config import validate_output_format
+from vram_guard.core.optimizers import SUPPORTED_OPTIMIZERS, parse_optimizer
 from vram_guard.core.profiler import profile
 
 
@@ -48,6 +49,7 @@ def cli() -> None:
 @click.option(
     "--optimizer",
     default="adamw",
+    type=click.Choice(SUPPORTED_OPTIMIZERS, case_sensitive=False),
     metavar="NAME",
     help="Optimizer name (default: 'adamw').",
 )
@@ -114,6 +116,7 @@ def profile_command(
 
     try:
         fmt = validate_output_format(output_format)
+        parsed_optimizer = parse_optimizer(optimizer).value
     except ValueError as exc:
         click.echo(f"Error: {exc}", err=True)
         raise click.exceptions.Exit(1)
@@ -123,7 +126,7 @@ def profile_command(
             model_factory=factory,
             batch_schema=batch_schema,
             config_path=config,
-            optimizer=optimizer,
+            optimizer=parsed_optimizer,
             mixed_precision=mixed_precision,
             master_weights=master_weights,
             output_format=fmt,
@@ -135,7 +138,7 @@ def profile_command(
             input_path=input_path,
             input_sample=input_sample,
             config_path=config,
-            optimizer=optimizer,
+            optimizer=parsed_optimizer,
             mixed_precision=mixed_precision,
             master_weights=master_weights,
             output_format=fmt,

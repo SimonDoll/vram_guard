@@ -11,9 +11,9 @@ from vram_guard.core.devices import init_meta_weights
 from vram_guard.core.engine import (
     gradient_memory,
     memory_breakdown,
-    optimizer_memory,
     parameter_memory,
 )
+from vram_guard.core.optimizers import optimizer_memory
 
 # ---------------------------------------------------------------------------
 # nn.Linear(10, 20) — float32
@@ -110,16 +110,61 @@ def test_optimizer_memory_sequential() -> None:
     assert optimizer_memory(model, optimizer="adamw") == 1928
 
 
+def test_optimizer_memory_sequential_adafactor() -> None:
+    # Adafactor factored second moment:
+    # Linear(10,20): 4 * (10 + 20) + 4 * 20 = 200
+    # Linear(20,1):  4 * (20 + 1)  + 4 * 1  = 88
+    # ReLU has no trainable parameters.
+    with init_meta_weights():
+        model = nn.Sequential(
+            nn.Linear(10, 20),
+            nn.ReLU(),
+            nn.Linear(20, 1),
+        )
+    assert optimizer_memory(model, optimizer="adafactor") == 288
+
+
 # ---------------------------------------------------------------------------
 # Error handling
 # ---------------------------------------------------------------------------
+
+
+def test_optimizer_memory_sgd_linear() -> None:
+    with init_meta_weights():
+        model = nn.Linear(10, 20)
+    assert optimizer_memory(model, optimizer="sgd") == 880
+
+
+def test_optimizer_memory_adam_linear() -> None:
+    with init_meta_weights():
+        model = nn.Linear(10, 20)
+    assert optimizer_memory(model, optimizer="adam") == 1760
+
+
+def test_optimizer_memory_adafactor_linear() -> None:
+    # Adafactor stores a factored second moment:
+    # weight (10, 20) -> 4 * (10 + 20) = 120
+    # bias (20,) -> 4 * 20 = 80
+    with init_meta_weights():
+        model = nn.Linear(10, 20)
+    assert optimizer_memory(model, optimizer="adafactor") == 200
+
+
+def test_optimizer_memory_adamw_8bit_linear() -> None:
+    # Per trainable parameter: 2 bytes per element + 8 bytes of block scales
+    # (one scale per 2048-element block per state).
+    # weight (20,10): 2*200 + 8 = 408
+    # bias (20,):    2*20  + 8 = 48
+    with init_meta_weights():
+        model = nn.Linear(10, 20)
+    assert optimizer_memory(model, optimizer="adamw_8bit") == 456
 
 
 def test_optimizer_memory_unsupported_raises() -> None:
     with init_meta_weights():
         model = nn.Linear(10, 20)
     with pytest.raises(ValueError, match="Unsupported optimizer"):
-        optimizer_memory(model, optimizer="sgd")
+        optimizer_memory(model, optimizer="rmsprop")
 
 
 # ---------------------------------------------------------------------------

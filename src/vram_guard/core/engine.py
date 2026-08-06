@@ -10,6 +10,7 @@ import torch
 from torch import nn
 
 from vram_guard._types import MemoryBreakdown
+from vram_guard.core.optimizers import optimizer_memory
 
 
 def _dtype_bytes(dtype: torch.dtype) -> int:
@@ -72,32 +73,6 @@ def master_weights_memory(model: nn.Module) -> int:
     return sum(p.numel() * 4 for p in model.parameters() if p.requires_grad)
 
 
-def optimizer_memory(model: nn.Module, optimizer: str = "adamw") -> int:
-    """Compute memory required for optimizer states in bytes.
-
-    For AdamW, the optimizer maintains:
-
-    - First moment (momentum): 4 bytes per trainable parameter element
-    - Second moment (variance): 4 bytes per trainable parameter element
-
-    Total: 8 bytes per trainable parameter element.
-
-    Args:
-        model: A PyTorch module (typically on the ``meta`` device).
-        optimizer: Optimizer name. Only ``"adamw"`` is supported.
-
-    Returns:
-        Total optimizer-state memory in bytes.
-
-    Raises:
-        ValueError: If *optimizer* is anything other than ``"adamw"``.
-    """
-    if optimizer != "adamw":
-        raise ValueError(f"Unsupported optimizer: {optimizer!r}. Only 'adamw' is supported.")
-    num_trainable = sum(p.numel() for p in model.parameters() if p.requires_grad)
-    return 8 * num_trainable
-
-
 def memory_breakdown(
     model: nn.Module,
     optimizer: str = "adamw",
@@ -108,7 +83,8 @@ def memory_breakdown(
 
     Args:
         model: A PyTorch module (typically on the ``meta`` device).
-        optimizer: Optimizer name. Only ``"adamw"`` is supported.
+        optimizer: Optimizer name. Supported names are defined in
+            :data:`vram_guard.core.optimizers.SUPPORTED_OPTIMIZERS`.
         dtype: Optional dtype to assume for parameter and gradient memory.
         master_weights: Whether to include a float32 master-weight copy
             for every trainable parameter.
