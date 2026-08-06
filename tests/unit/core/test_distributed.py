@@ -106,7 +106,7 @@ def test_apply_sharding_activations_not_sharded() -> None:
 def test_apply_sharding_fsdp_full_shard_adds_transient_overhead() -> None:
     bd = _simple_breakdown()
     result = apply_sharding(bd, DistributedStrategy.FSDP_FULL_SHARD, world_size=4, max_layer_parameter_bytes=300)
-    assert result.parameters == 1000 // 4 + 300 + 16 * 1024 * 1024
+    assert result.parameters == 1000 // 4 + 300
     assert result.gradients == 800 // 4
     assert result.optimizer_states == 600 // 4
 
@@ -115,8 +115,22 @@ def test_apply_sharding_fsdp_shard_grad_op_parameters_replicated() -> None:
     bd = _simple_breakdown()
     result = apply_sharding(bd, DistributedStrategy.FSDP_SHARD_GRAD_OP, world_size=4)
     assert result.parameters == 1000  # replicated
-    assert result.gradients == 800 // 4 + 16 * 1024 * 1024
+    assert result.gradients == 800 // 4
     assert result.optimizer_states == 600 // 4
+
+
+def test_apply_sharding_fsdp_full_shard_between_total_and_total_over_world_size() -> None:
+    bd = _simple_breakdown()
+    result = apply_sharding(bd, DistributedStrategy.FSDP_FULL_SHARD, world_size=4, max_layer_parameter_bytes=300)
+    total = bd.parameters + bd.gradients + bd.optimizer_states + bd.activations
+    per_device = result.parameters + result.gradients + result.optimizer_states + result.activations
+    assert total // 4 < per_device < total
+
+
+def test_apply_sharding_fsdp_full_shard_per_device_less_than_total() -> None:
+    bd = _simple_breakdown()
+    result = apply_sharding(bd, DistributedStrategy.FSDP_FULL_SHARD, world_size=4, max_layer_parameter_bytes=10)
+    assert result.total < bd.total
 
 
 def test_apply_sharding_world_size_one_returns_unchanged() -> None:

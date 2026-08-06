@@ -113,14 +113,12 @@ def apply_sharding(
     if parsed == DistributedStrategy.FSDP_FULL_SHARD:
         # FSDP materializes full unsharded parameters for the current sharding
         # unit during forward/backward. Use the largest layer as a conservative
-        # estimate, plus a small communication buffer.
-        per_device["parameters"] = per_device["parameters"] + max_layer_parameter_bytes + _COMMUNICATION_BUFFER_BYTES
+        # estimate of the transient overhead.
+        per_device["parameters"] = per_device["parameters"] + max_layer_parameter_bytes
     elif parsed in _DEEPSPEED_STRATEGIES:
         # DeepSpeed allocates small communication buffers for optimizer-state
         # and gradient aggregation.
         per_device["optimizer_states"] = per_device["optimizer_states"] + _COMMUNICATION_BUFFER_BYTES
-    elif parsed == DistributedStrategy.FSDP_SHARD_GRAD_OP:
-        per_device["gradients"] = per_device["gradients"] + _COMMUNICATION_BUFFER_BYTES
 
     import dataclasses
 

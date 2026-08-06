@@ -242,3 +242,24 @@ class TestProfileDistributed:
             "megatron",
         )
         assert result.returncode != 0  # type: ignore[union-attr]
+
+    def test_fsdp_full_shard_per_device_between_total_and_total_over_world_size(
+        self, script_runner: ScriptRunner
+    ) -> None:
+        single_result = _run_profile(script_runner, "schema", _BATCH_JSON, "--format", "json")
+        fsdp_result = _run_profile(
+            script_runner,
+            "schema",
+            _BATCH_JSON,
+            "--format",
+            "json",
+            "--distributed-strategy",
+            "fsdp_full_shard",
+            "--world-size",
+            "2",
+        )
+        single_data = json.loads(single_result.stdout)  # type: ignore[union-attr]
+        fsdp_data = json.loads(fsdp_result.stdout)  # type: ignore[union-attr]
+        total = single_data["breakdown"]["total"]
+        per_device = fsdp_data["breakdown"]["total"]
+        assert total // 2 < per_device < total
