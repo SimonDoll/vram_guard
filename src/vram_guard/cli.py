@@ -52,6 +52,19 @@ def cli() -> None:
     help="Optimizer name (default: 'adamw').",
 )
 @click.option(
+    "--mixed-precision",
+    default=None,
+    type=click.Choice(["bf16", "bfloat16", "fp16", "float16", "fp32", "float32"]),
+    metavar="DTYPE",
+    help="Mixed-precision dtype: bf16/bfloat16, fp16/float16, or fp32/float32.",
+)
+@click.option(
+    "--master-weights",
+    is_flag=True,
+    default=False,
+    help="Include a float32 master-weight copy (4 bytes per trainable parameter).",
+)
+@click.option(
     "--format",
     "output_format",
     default="markdown",
@@ -71,6 +84,8 @@ def profile_command(
     mode: str,
     input_path: str,
     optimizer: str,
+    mixed_precision: str | None,
+    master_weights: bool,
     output_format: str,
     output: str | None,
 ) -> None:
@@ -109,6 +124,8 @@ def profile_command(
             batch_schema=batch_schema,
             config_path=config,
             optimizer=optimizer,
+            mixed_precision=mixed_precision,
+            master_weights=master_weights,
             output_format=fmt,
         )
     else:
@@ -119,6 +136,8 @@ def profile_command(
             input_sample=input_sample,
             config_path=config,
             optimizer=optimizer,
+            mixed_precision=mixed_precision,
+            master_weights=master_weights,
             output_format=fmt,
         )
 

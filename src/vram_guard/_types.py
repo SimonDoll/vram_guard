@@ -44,6 +44,8 @@ class ProfileConfig:
     config_path: str | None = None
     optimizer: str = "adamw"
     output_format: str = "markdown"
+    mixed_precision: str | None = None
+    master_weights: bool = False
 
 
 @dataclass(frozen=True)
@@ -54,11 +56,12 @@ class MemoryBreakdown:
     gradients: int = 0
     optimizer_states: int = 0
     activations: int = 0
+    master_weights: int = 0
     flops: int | None = None
 
     @property
     def total(self) -> int:
-        return self.parameters + self.gradients + self.optimizer_states + self.activations
+        return self.parameters + self.gradients + self.optimizer_states + self.activations + self.master_weights
 
 
 @dataclass(frozen=True)

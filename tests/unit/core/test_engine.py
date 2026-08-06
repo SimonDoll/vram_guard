@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pytest
+import torch
 import torch.nn as nn
 
 from vram_guard._types import MemoryBreakdown
@@ -143,3 +144,47 @@ def test_memory_breakdown_exact_values() -> None:
     assert bd.optimizer_states == 1760
     assert bd.activations == 0
     assert bd.total == 880 + 880 + 1760 + 0
+
+
+def test_parameter_memory_bf16_is_half_fp32() -> None:
+    with init_meta_weights():
+        model = nn.Linear(10, 20)
+    assert parameter_memory(model, dtype=torch.bfloat16) == 440
+
+
+def test_parameter_memory_fp16_is_half_fp32() -> None:
+    with init_meta_weights():
+        model = nn.Linear(10, 20)
+    assert parameter_memory(model, dtype=torch.float16) == 440
+
+
+def test_gradient_memory_bf16_is_half_fp32() -> None:
+    with init_meta_weights():
+        model = nn.Linear(10, 20)
+    assert gradient_memory(model, dtype=torch.bfloat16) == 440
+
+
+def test_memory_breakdown_bf16_halves_parameters_and_gradients() -> None:
+    with init_meta_weights():
+        model = nn.Linear(10, 20)
+    bd = memory_breakdown(model, dtype=torch.bfloat16)
+    assert bd.parameters == 440
+    assert bd.gradients == 440
+    assert bd.optimizer_states == 1760
+
+
+def test_memory_breakdown_master_weights_adds_fp32_copy() -> None:
+    with init_meta_weights():
+        model = nn.Linear(10, 20)
+    bd = memory_breakdown(model, dtype=torch.bfloat16, master_weights=True)
+    assert bd.master_weights == 880
+    assert bd.total == 440 + 440 + 1760 + 880
+
+
+def test_memory_breakdown_fp32_dtype_same_as_no_dtype() -> None:
+    with init_meta_weights():
+        model = nn.Linear(10, 20)
+    default_bd = memory_breakdown(model)
+    fp32_bd = memory_breakdown(model, dtype=torch.float32)
+    assert fp32_bd.parameters == default_bd.parameters
+    assert fp32_bd.gradients == default_bd.gradients

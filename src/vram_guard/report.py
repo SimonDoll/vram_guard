@@ -93,6 +93,8 @@ def _format_markdown(report: Report) -> str:
         ("Optimizer States", _format_memory_cell(b.optimizer_states)),
         ("Activations", _format_memory_cell(b.activations)),
     ]
+    if b.master_weights > 0:
+        rows.append(("Master Weights", _format_memory_cell(b.master_weights)))
     if b.flops is not None:
         rows.append(("FLOPs", _format_flops_cell(b.flops)))
     rows.append(("**Total**", _format_memory_cell(b.total)))
@@ -116,6 +118,7 @@ def _format_json(report: Report) -> str:
         "gradients": b.gradients,
         "optimizer_states": b.optimizer_states,
         "activations": b.activations,
+        "master_weights": b.master_weights,
         "total": b.total,
     }
     human_readable: dict[str, Any] = {
@@ -123,6 +126,7 @@ def _format_json(report: Report) -> str:
         "gradients": human_readable_bytes(b.gradients),
         "optimizer_states": human_readable_bytes(b.optimizer_states),
         "activations": human_readable_bytes(b.activations),
+        "master_weights": human_readable_bytes(b.master_weights),
         "total": human_readable_bytes(b.total),
     }
     if b.flops is not None:

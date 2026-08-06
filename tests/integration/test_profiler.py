@@ -194,6 +194,54 @@ class TestProfileErrorPaths:
         with pytest.raises(ValueError, match="batch_schema is required"):
             profile(config)
 
+    def test_unsupported_mixed_precision_raises_value_error(self, simple_model_batch_schema: BatchSchema) -> None:
+        config = ProfileConfig(
+            model_factory="tests._fixtures:build_simple_model",
+            batch_schema=simple_model_batch_schema,
+            optimizer="adamw",
+            mixed_precision="int8",
+            output_format="markdown",
+        )
+        with pytest.raises(ValueError, match="Unsupported mixed_precision"):
+            profile(config)
+
+
+class TestProfileMixedPrecision:
+    """End-to-end mixed-precision profiling."""
+
+    def test_bf16_parameter_memory_is_half_fp32(self, simple_model_batch_schema: BatchSchema) -> None:
+        fp32_config = ProfileConfig(
+            model_factory="tests._fixtures:build_simple_model",
+            batch_schema=simple_model_batch_schema,
+            optimizer="adamw",
+            output_format="markdown",
+        )
+        bf16_config = ProfileConfig(
+            model_factory="tests._fixtures:build_simple_model",
+            batch_schema=simple_model_batch_schema,
+            optimizer="adamw",
+            mixed_precision="bf16",
+            output_format="markdown",
+        )
+        fp32_report = profile(fp32_config)
+        bf16_report = profile(bf16_config)
+        assert bf16_report.breakdown.parameters == fp32_report.breakdown.parameters // 2
+        assert bf16_report.breakdown.gradients == fp32_report.breakdown.gradients // 2
+
+    def test_bf16_with_master_weights_adds_fp32_copy(self, simple_model_batch_schema: BatchSchema) -> None:
+        config = ProfileConfig(
+            model_factory="tests._fixtures:build_simple_model",
+            batch_schema=simple_model_batch_schema,
+            optimizer="adamw",
+            mixed_precision="bf16",
+            master_weights=True,
+            output_format="markdown",
+        )
+        report = profile(config)
+        assert report.breakdown.master_weights > 0
+        assert report.formatted_output is not None
+        assert "Master Weights" in report.formatted_output
+
 
 class TestProfileSampleMode:
     def test_sample_mode_profiles_successfully(self, tmp_path: Path) -> None:
