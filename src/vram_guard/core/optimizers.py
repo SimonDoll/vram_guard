@@ -1,0 +1,177 @@
+"""Optimizer-state memory formulas for vram_guard.
+
+Each supported optimizer has a documented byte-per-parameter model. The models
+are analytical estimates, not measured allocations, and assume float32 states
+unless the optimizer is explicitly quantized.
+"""
+
+from __future__ import annotations
+
+import math
+from enum import Enum
+from typing import TYPE_CHECKING, NoReturn
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
+
+    from torch import nn
+
+
+class Optimizer(str, Enum):
+    """Supported optimizer names for memory estimation."""
+
+    ADAMW = "adamw"
+    ADAM = "adam"
+    SGD = "sgd"
+    ADAFACTOR = "adafactor"
+    ADAMW_8BIT = "adamw_8bit"
+
+
+SUPPORTED_OPTIMIZERS: tuple[str, ...] = tuple(Optimizer)
+"""Canonical string names accepted for the ``--optimizer`` option."""
+
+
+class UnsupportedOptimizerError(ValueError):
+    """Raised when a requested optimizer is not supported.
+
+    Inherits from :class:`ValueError` so existing callers that catch
+    ``ValueError`` continue to work.
+    """
+
+    def __init__(self, optimizer: str, supported: Iterable[str]) -> None:
+        self.optimizer = optimizer
+        self.supported = tuple(supported)
+        super().__init__(
+            f"Unsupported optimizer: {optimizer!r}. Supported optimizers are: {', '.join(sorted(self.supported))}.",
+        )
+
+
+# ---------------------------------------------------------------------------
+# Public API
+# ---------------------------------------------------------------------------
+
+
+def parse_optimizer(raw: str) -> Optimizer:
+    """Parse and normalize an optimizer name string.
+
+    The comparison is case-insensitive and treats ``-`` and ``_`` as
+    equivalent. A small set of common aliases is also accepted.
+
+    Args:
+        raw: The raw optimizer name (e.g., ``"adamw"``, ``"AdamW"``,
+            ``"adamw-8bit"``).
+
+    Returns:
+        The canonical :class:`Optimizer` enum member.
+
+    Raises:
+        UnsupportedOptimizerError: If *raw* does not match a supported
+            optimizer.
+    """
+    normalized = raw.strip().lower().replace("-", "_")
+
+    aliases: dict[str, str] = {
+        "adamw8bit": Optimizer.ADAMW_8BIT.value,
+        "8bit_adamw": Optimizer.ADAMW_8BIT.value,
+        "8bitadamw": Optimizer.ADAMW_8BIT.value,
+    }
+    canonical = aliases.get(normalized, normalized)
+
+    try:
+        return Optimizer(canonical)
+    except ValueError as exc:
+        raise UnsupportedOptimizerError(raw, SUPPORTED_OPTIMIZERS) from exc
+
+
+def optimizer_memory(model: nn.Module, optimizer: str | Optimizer = Optimizer.ADAMW) -> int:
+    """Compute memory required for optimizer states in bytes.
+
+    Supported optimizers and their state models:
+
+    - ``adamw`` / ``adam``: 8 bytes per trainable element
+      (first moment + second moment, both float32).
+    - ``sgd``: 4 bytes per trainable element (momentum buffer, float32).
+    - ``adafactor``: factored second moment. For an ``n``-dimensional parameter
+      with ``shape = (d_0, ..., d_{n-1})``:
+
+        - If ``n >= 2``: ``4 * (product(d_0..d_{n-2}) + d_{n-1})`` bytes.
+        - If ``n == 1``: ``4 * numel`` bytes (fall back to a full vector).
+    - ``adamw_8bit``: approximately 2 bytes per element for the two 8-bit
+      states plus one float32 scale per 2048-element block per state.
+
+    Args:
+        model: A PyTorch module (typically on the ``meta`` device).
+        optimizer: Optimizer name or enum member. Defaults to ``adamw``.
+
+    Returns:
+        Total optimizer-state memory in bytes.
+
+    Raises:
+        UnsupportedOptimizerError: If *optimizer* is not supported.
+    """
+    parsed = optimizer if isinstance(optimizer, Optimizer) else parse_optimizer(optimizer)
+
+    match parsed:
+        case Optimizer.ADAMW | Optimizer.ADAM:
+            return _adam_or_adamw_memory(model)
+        case Optimizer.SGD:
+            return _sgd_memory(model)
+        case Optimizer.ADAFACTOR:
+            return _adafactor_memory(model)
+        case Optimizer.ADAMW_8BIT:
+            return _adamw_8bit_memory(model)
+        case unreachable:
+            assert_never(unreachable)
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+
+def _num_trainable_elements(model: nn.Module) -> int:
+    return sum(p.numel() for p in model.parameters() if p.requires_grad)
+
+
+def _adam_or_adamw_memory(model: nn.Module) -> int:
+    # Adam and AdamW both store two float32 states per trainable element.
+    return 8 * _num_trainable_elements(model)
+
+
+def _sgd_memory(model: nn.Module) -> int:
+    # SGD with momentum stores one float32 momentum buffer per trainable element.
+    return 4 * _num_trainable_elements(model)
+
+
+def _adafactor_memory(model: nn.Module) -> int:
+    total = 0
+    for p in model.parameters():
+        if not p.requires_grad:
+            continue
+        shape = tuple(p.shape)
+        if len(shape) < 2:
+            # Adafactor falls back to a full second-moment vector for 1-D params.
+            total += 4 * p.numel()
+        else:
+            rows = p.numel() // shape[-1]
+            cols = shape[-1]
+            total += 4 * (rows + cols)
+    return total
+
+
+def _adamw_8bit_memory(model: nn.Module) -> int:
+    block_size = 2048
+    total = 0
+    for p in model.parameters():
+        if not p.requires_grad:
+            continue
+        numel = p.numel()
+        blocks = math.ceil(numel / block_size)
+        # Two 8-bit states plus one float32 scale per block per state.
+        total += 2 * numel + 8 * blocks
+    return total
+
+
+def assert_never(value: Optimizer) -> NoReturn:
+    """Exhaustiveness guard for :class:`Optimizer` matches."""
+    raise AssertionError(f"Expected code to be unreachable, got: {value!r}")

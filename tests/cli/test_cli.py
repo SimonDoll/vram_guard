@@ -93,6 +93,24 @@ class TestProfileSampleMode:
         assert "Total" in result.stdout  # type: ignore[union-attr]
 
 
+class TestProfileOptimizer:
+    def test_sgd_optimizer_is_accepted(self, script_runner: ScriptRunner) -> None:
+        result = _run_profile(script_runner, "schema", _BATCH_JSON, "--optimizer", "sgd")
+        assert result.returncode == 0  # type: ignore[union-attr]
+
+    def test_optimizer_states_scale_with_optimizer(self, script_runner: ScriptRunner) -> None:
+        adamw_result = _run_profile(script_runner, "schema", _BATCH_JSON, "--format", "json", "--optimizer", "adamw")
+        sgd_result = _run_profile(script_runner, "schema", _BATCH_JSON, "--format", "json", "--optimizer", "sgd")
+        adamw_data = json.loads(adamw_result.stdout)  # type: ignore[union-attr]
+        sgd_data = json.loads(sgd_result.stdout)  # type: ignore[union-attr]
+        assert adamw_data["breakdown"]["optimizer_states"] == 2 * sgd_data["breakdown"]["optimizer_states"]
+
+    def test_unsupported_optimizer_is_rejected(self, script_runner: ScriptRunner) -> None:
+        result = _run_profile(script_runner, "schema", _BATCH_JSON, "--optimizer", "rmsprop")
+        assert result.returncode != 0  # type: ignore[union-attr]
+        assert "invalid" in result.stderr.lower()  # type: ignore[union-attr]
+
+
 class TestMissingArguments:
     def test_missing_factory(self, script_runner: ScriptRunner) -> None:
         result = script_runner.run(["vguard", "profile", "--input", str(_BATCH_JSON)])
