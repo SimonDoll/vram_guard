@@ -82,6 +82,12 @@ def cli() -> None:
     help="Number of data-parallel ranks (default: 1).",
 )
 @click.option(
+    "--gradient-checkpointing",
+    is_flag=True,
+    default=False,
+    help="Simulate gradient checkpointing (drop checkpointed segment outputs from activation peak).",
+)
+@click.option(
     "--format",
     "output_format",
     default="markdown",
@@ -105,6 +111,7 @@ def profile_command(
     master_weights: bool,
     distributed_strategy: str | None,
     world_size: int,
+    gradient_checkpointing: bool,
     output_format: str,
     output: str | None,
 ) -> None:
@@ -148,6 +155,7 @@ def profile_command(
             master_weights=master_weights,
             distributed_strategy=distributed_strategy,
             world_size=world_size,
+            gradient_checkpointing=gradient_checkpointing,
             output_format=fmt,
         )
     else:
@@ -162,6 +170,7 @@ def profile_command(
             master_weights=master_weights,
             distributed_strategy=distributed_strategy,
             world_size=world_size,
+            gradient_checkpointing=gradient_checkpointing,
             output_format=fmt,
         )
 

@@ -5,8 +5,9 @@ from __future__ import annotations
 import torch
 import torch.nn as nn
 
-from tests._fixtures import build_tuple_output_model
+from tests._fixtures import build_checkpointed_model, build_tuple_output_model
 from tests._tracker_helpers import CumulativeTracker
+from vram_guard.core.checkpointing import GradientCheckpointingContext
 from vram_guard.core.hooks import ActivationTracker
 
 # ------------------------------------------------------------------
@@ -271,4 +272,46 @@ def test_non_tensor_output_skipped_gracefully() -> None:
     per_layer = tracker.per_layer_memory()
     assert per_layer.get("non_tensor", 0) == 0
     assert per_layer["linear"] == 60
+    tracker.detach()
+
+
+# ------------------------------------------------------------------
+#  Tests — gradient checkpointing
+# ------------------------------------------------------------------
+
+
+def test_checkpointing_reduces_peak_activation_memory() -> None:
+    """A checkpointed block retains only its boundary activations."""
+    model = build_checkpointed_model()
+    tracker = ActivationTracker()
+    tracker.attach(model)
+
+    with GradientCheckpointingContext(tracker):
+        model(torch.randn(2, 10))
+
+    checkpointed_peak = tracker.get_activation_memory()
+    tracker.detach()
+
+    tracker = ActivationTracker()
+    tracker.attach(model)
+    model(torch.randn(2, 10))
+    baseline_peak = tracker.get_activation_memory()
+    tracker.detach()
+
+    assert checkpointed_peak < baseline_peak
+
+
+def test_checkpointing_keeps_block_output() -> None:
+    """The checkpointed block boundary output is still counted."""
+    model = build_checkpointed_model()
+    tracker = ActivationTracker()
+    tracker.attach(model)
+
+    with GradientCheckpointingContext(tracker):
+        model(torch.randn(2, 10))
+
+    # Block output: 2 * 20 * 4 = 160
+    # Head output: 2 * 1 * 4 = 8
+    # Peak should be at least block output + head output = 168
+    assert tracker.get_activation_memory() >= 160 + 8
     tracker.detach()

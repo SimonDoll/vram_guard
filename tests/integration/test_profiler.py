@@ -262,6 +262,26 @@ class TestProfileSampleMode:
         _assert_flops_or_note(report)
 
 
+class TestProfileGradientCheckpointing:
+    def test_checkpointed_model_has_lower_activations(self, simple_model_batch_schema: BatchSchema) -> None:
+        baseline_config = ProfileConfig(
+            model_factory="tests._fixtures:build_simple_model",
+            batch_schema=simple_model_batch_schema,
+            optimizer="adamw",
+            output_format="markdown",
+        )
+        checkpointed_config = ProfileConfig(
+            model_factory="tests._fixtures:build_checkpointed_model",
+            batch_schema=simple_model_batch_schema,
+            optimizer="adamw",
+            output_format="markdown",
+            gradient_checkpointing=True,
+        )
+        baseline_report = profile(baseline_config)
+        checkpointed_report = profile(checkpointed_config)
+        assert checkpointed_report.breakdown.activations < baseline_report.breakdown.activations
+
+
 class TestProfileSchemaWithPrimitives:
     def test_model_with_non_tensor_string_label(self) -> None:
         with pytest.warns(UserWarning, match="Non-tensor primitive 'str'"):

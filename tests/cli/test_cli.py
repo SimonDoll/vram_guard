@@ -263,3 +263,19 @@ class TestProfileDistributed:
         total = single_data["breakdown"]["total"]
         per_device = fsdp_data["breakdown"]["total"]
         assert total // 2 < per_device < total
+
+    def test_gradient_checkpointing_reduces_activations(self, script_runner: ScriptRunner) -> None:
+        baseline_result = _run_profile(script_runner, "schema", _BATCH_JSON, "--format", "json")
+        checkpointed_result = _run_profile(
+            script_runner,
+            "schema",
+            _BATCH_JSON,
+            "--factory",
+            "tests._fixtures:build_checkpointed_model",
+            "--format",
+            "json",
+            "--gradient-checkpointing",
+        )
+        baseline_data = json.loads(baseline_result.stdout)  # type: ignore[union-attr]
+        checkpointed_data = json.loads(checkpointed_result.stdout)  # type: ignore[union-attr]
+        assert checkpointed_data["breakdown"]["activations"] < baseline_data["breakdown"]["activations"]

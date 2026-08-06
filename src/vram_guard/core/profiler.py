@@ -18,6 +18,7 @@ from torch.utils.flop_counter import FlopCounterMode
 from vram_guard._types import Report
 from vram_guard.builder import build_model
 from vram_guard.capture import load_sample_input
+from vram_guard.core.checkpointing import GradientCheckpointingContext
 from vram_guard.core.config import ProfileConfig, validate_output_format
 from vram_guard.core.devices import init_meta_weights
 from vram_guard.core.engine import memory_breakdown
@@ -61,7 +62,11 @@ def profile(config: ProfileConfig) -> Report:
         tracker = ActivationTracker()
         tracker.attach(model)
         try:
-            _run_forward(model, inputs, dtype=mp_dtype)
+            if config.gradient_checkpointing:
+                with GradientCheckpointingContext(tracker):
+                    _run_forward(model, inputs, dtype=mp_dtype)
+            else:
+                _run_forward(model, inputs, dtype=mp_dtype)
         finally:
             tracker.detach()
         activation_mem = tracker.get_activation_memory()
@@ -70,7 +75,11 @@ def profile(config: ProfileConfig) -> Report:
         flops_note: str | None = None
         try:
             with FlopCounterMode(display=False) as flop_counter:
-                _run_forward(model, inputs, dtype=mp_dtype)
+                if config.gradient_checkpointing:
+                    with GradientCheckpointingContext(tracker):
+                        _run_forward(model, inputs, dtype=mp_dtype)
+                else:
+                    _run_forward(model, inputs, dtype=mp_dtype)
             flops = flop_counter.get_total_flops()
         except Exception as exc:
             flops_note = f"FLOPs counting unavailable: {exc}"
