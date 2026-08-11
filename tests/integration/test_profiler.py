@@ -80,7 +80,7 @@ class TestProfileSimpleModelJson:
         report: Report = profile(json_config)
         parsed = json.loads(report.formatted_output)  # type: ignore[arg-type]
         breakdown = parsed["breakdown"]
-        for key in ("parameters", "gradients", "optimizer_states", "activations", "total"):
+        for key in ("parameters", "gradients", "optimizer_states", "activations", "activations_backward", "total"):
             assert key in breakdown
             assert isinstance(breakdown[key], int)
 
@@ -88,7 +88,9 @@ class TestProfileSimpleModelJson:
         report: Report = profile(json_config)
         parsed = json.loads(report.formatted_output)  # type: ignore[arg-type]
         b = parsed["breakdown"]
-        assert b["total"] == b["parameters"] + b["gradients"] + b["optimizer_states"] + b["activations"]
+        assert b["total"] == (
+            b["parameters"] + b["gradients"] + b["optimizer_states"] + b["activations"] + b["activations_backward"]
+        )
 
 
 # ------------------------------------------------------------------
@@ -151,7 +153,7 @@ class TestActivationPeakVsCumulative:
 class TestProfileBackwardMode:
     """End-to-end backward saved-tensor estimation via ``backward_mode``."""
 
-    def test_backward_mode_none_is_noop(self, simple_model_batch_schema: BatchSchema) -> None:
+    def test_default_backward_mode_is_meta(self, simple_model_batch_schema: BatchSchema) -> None:
         config = ProfileConfig(
             model_factory="tests._fixtures:build_simple_model",
             batch_schema=simple_model_batch_schema,
@@ -159,8 +161,8 @@ class TestProfileBackwardMode:
             output_format="markdown",
         )
         report: Report = profile(config)
-        assert report.breakdown.activations_backward == 0
-        assert report.breakdown.activations_backward_pct is None
+        assert report.breakdown.activations_backward > 0
+        assert report.breakdown.activations_backward_pct == 15
 
     def test_meta_mode_populates_backward_fields(self, simple_model_batch_schema: BatchSchema) -> None:
         config = ProfileConfig(

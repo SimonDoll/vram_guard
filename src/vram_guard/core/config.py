@@ -11,7 +11,7 @@ from vram_guard._types import ProfileConfig
 VALID_OUTPUT_FORMATS = ("markdown", "json")
 """Supported output formats for profiling reports."""
 
-VALID_BACKWARD_MODES = ("none", "meta", "cpu")
+VALID_BACKWARD_MODES = ("meta", "cpu")
 """Supported backward-mode estimation strategies for saved tensors."""
 
 

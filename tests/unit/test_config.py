@@ -28,9 +28,9 @@ def test_profile_config_sample_mode(tmp_path: Path) -> None:
     assert report.formatted_output is not None
 
 
-def test_profile_config_backward_mode_defaults_to_none() -> None:
+def test_profile_config_backward_mode_defaults_to_meta() -> None:
     config = ProfileConfig(model_factory="tests._fixtures:build_simple_model")
-    assert config.backward_mode == "none"
+    assert config.backward_mode == "meta"
 
 
 def test_profile_config_backward_mode_can_be_set() -> None:
@@ -57,7 +57,6 @@ def test_memory_breakdown_total_includes_backward() -> None:
 
 
 def test_validate_backward_mode_normalizes_case() -> None:
-    assert validate_backward_mode("none") == "none"
     assert validate_backward_mode("META") == "meta"
     assert validate_backward_mode("CPU") == "cpu"
 
@@ -65,3 +64,5 @@ def test_validate_backward_mode_normalizes_case() -> None:
 def test_validate_backward_mode_rejects_unknown_mode() -> None:
     with pytest.raises(ValueError, match="Unsupported backward_mode"):
         validate_backward_mode("quantum")
+    with pytest.raises(ValueError, match="Unsupported backward_mode"):
+        validate_backward_mode("none")

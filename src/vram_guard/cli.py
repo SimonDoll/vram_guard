@@ -101,7 +101,7 @@ def cli() -> None:
     default=None,
     type=click.Choice(VALID_BACKWARD_MODES, case_sensitive=False),
     metavar="MODE",
-    help="Backward saved-tensor estimation: 'none' (default), 'meta' (heuristic), or 'cpu' (real forward+backward).",
+    help="Backward saved-tensor estimation: 'meta' (default, heuristic) or 'cpu' (real forward+backward).",
 )
 @click.option(
     "--format",

@@ -98,10 +98,14 @@ def profile(config: ProfileConfig) -> Report:
         #    stay inside the meta context so intermediate tensors are shape-only.
         backward_bytes = 0
         backward_pct: int | None = None
+        backward_note: str | None = None
         if config.backward_mode == "meta":
-            estimate = estimate_saved_tensors_meta(model, inputs)
-            backward_bytes = estimate.bytes_used
-            backward_pct = estimate.error_pct
+            try:
+                estimate = estimate_saved_tensors_meta(model, inputs)
+                backward_bytes = estimate.bytes_used
+                backward_pct = estimate.error_pct
+            except Exception as exc:
+                backward_note = f"Backward saved-tensor estimation unavailable: {exc}"
 
     # 4. For ``backward_mode="cpu"``, build a real CPU model and inputs and
     #    run an actual forward+backward pass to measure saved tensors.
@@ -131,7 +135,7 @@ def profile(config: ProfileConfig) -> Report:
     )
 
     # 6. Format and return the report.
-    notes = [flops_note] if flops_note else []
+    notes = [note for note in (flops_note, backward_note) if note]
     report = Report(breakdown=breakdown, notes=notes)
     formatted = format_report(report, format=config.output_format)
     return dataclasses.replace(report, formatted_output=formatted)

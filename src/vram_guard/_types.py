@@ -49,7 +49,7 @@ class ProfileConfig:
     distributed_strategy: str | None = None
     world_size: int = 1
     gradient_checkpointing: bool = False
-    backward_mode: str = "none"
+    backward_mode: str = "meta"
 
 
 @dataclass(frozen=True)
