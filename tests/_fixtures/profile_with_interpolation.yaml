@@ -1,0 +1,5 @@
+model_factory: tests._fixtures:build_simple_model
+input_mode: sample
+input_path: "${optimizer}.pkl"
+optimizer: sgd
+output_format: markdown
