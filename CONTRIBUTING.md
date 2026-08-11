@@ -45,7 +45,6 @@ uv run pytest tests/unit tests/integration tests/cli
 - **Pyright** runs in standard mode; no `as any` or `# type: ignore` without a strong reason.
 - Tests live under `tests/unit`, `tests/integration`, and `tests/cli`.
 - Keep docstrings concise. Prefer self-documenting code over verbose comments.
-- Factory functions consumed by the profiler can be as simple as `factory() -> nn.Module`. If you want to load a config file inside the factory, accept a `config_path: str | None = None` parameter; the profiler will pass `--model-config` to it automatically.
 
 Enable the shared pre-commit hook (works for both local and container development):
 
