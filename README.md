@@ -98,13 +98,3 @@ uv run pyright
 ## Examples
 
 See the [examples/](examples/) folder for Jupyter notebooks that walk through profiling a model with a batch schema and with a sample input.
-
-## What's not in MVP
-
-- Automatic Mixed Precision (AMP / bfloat16) support
-- ZeRO / FSDP distributed sharding math
-- Gradient checkpointing simulation
-- Model Context Protocol (MCP) server
-- GitHub Action for CI gating
-- Inference-only mode (no gradients or optimizer states)
-- Coverage enforcement in CI
