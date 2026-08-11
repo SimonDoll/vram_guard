@@ -28,10 +28,10 @@ def cli() -> None:
     "--factory",
     required=False,
     metavar="MODULE:ATTR",
-    help="Factory path to instantiate the model (e.g., 'mymod:build_model'). Required without --config.",
+    help="Factory path to instantiate the model (e.g., 'mymod:build_model'). Required without --profile-config.",
 )
 @click.option(
-    "--config",
+    "--profile-config",
     default=None,
     metavar="PATH",
     help="Path to a profiler YAML config file.",
@@ -54,7 +54,7 @@ def cli() -> None:
     "input_path",
     default=None,
     metavar="PATH",
-    help="Path to the input file for the selected mode. Required without --config.",
+    help="Path to the input file for the selected mode. Required without --profile-config.",
 )
 @click.option(
     "--optimizer",
@@ -112,7 +112,7 @@ def cli() -> None:
 )
 def profile_command(
     factory: str | None,
-    config: str | None,
+    profile_config: str | None,
     model_config: str | None,
     mode: str | None,
     input_path: str | None,
@@ -126,12 +126,12 @@ def profile_command(
     output: str | None,
 ) -> None:
     """Profile a model's VRAM usage for a given batch configuration."""
-    if config is None and factory is None:
-        click.echo("Error: --factory is required when --config is not provided.", err=True)
+    if profile_config is None and factory is None:
+        click.echo("Error: --factory is required when --profile-config is not provided.", err=True)
         raise click.exceptions.Exit(1)
 
-    if config is None and input_path is None:
-        click.echo("Error: --input is required when --config is not provided.", err=True)
+    if profile_config is None and input_path is None:
+        click.echo("Error: --input is required when --profile-config is not provided.", err=True)
         raise click.exceptions.Exit(1)
 
     cli_overrides: dict[str, Any] = {
@@ -155,7 +155,7 @@ def profile_command(
     }
 
     try:
-        config_obj = load_profile_config(config, cli_overrides)
+        config_obj = load_profile_config(profile_config, cli_overrides)
     except FileNotFoundError as exc:
         click.echo(f"Error: config file not found: {exc}", err=True)
         raise click.exceptions.Exit(1)

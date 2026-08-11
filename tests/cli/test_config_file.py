@@ -1,4 +1,4 @@
-"""Tests for ``vguard profile --config`` YAML config loading."""
+"""Tests for ``vguard profile --profile-config`` YAML config loading."""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ _FACTORY = "tests._fixtures:build_simple_model"
 
 class TestProfileConfigFile:
     def test_profile_with_yaml_config_schema_mode(self, script_runner: ScriptRunner) -> None:
-        result = script_runner.run(["vguard", "profile", "--config", str(_PROFILE_SCHEMA_YAML)])
+        result = script_runner.run(["vguard", "profile", "--profile-config", str(_PROFILE_SCHEMA_YAML)])
         assert result.returncode == 0  # type: ignore[union-attr]
         assert "Parameters" in result.stdout  # type: ignore[union-attr]
         assert "Total" in result.stdout  # type: ignore[union-attr]
@@ -29,7 +29,7 @@ class TestProfileConfigFile:
             [
                 "vguard",
                 "profile",
-                "--config",
+                "--profile-config",
                 str(_PROFILE_SCHEMA_YAML),
                 "--optimizer",
                 "sgd",
@@ -64,7 +64,7 @@ class TestProfileConfigFile:
         save_sample_input(torch.randn(2, 10), sample_path)
 
         result = script_runner.run(
-            ["vguard", "profile", "--config", str(_PROFILE_INTERP_YAML)],
+            ["vguard", "profile", "--profile-config", str(_PROFILE_INTERP_YAML)],
             cwd=str(tmp_path),
         )
         assert result.returncode == 0, result.stderr  # type: ignore[union-attr]
