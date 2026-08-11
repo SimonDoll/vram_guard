@@ -5,6 +5,8 @@ Estimate training memory on CPU via meta device.
 
 from __future__ import annotations
 
+import importlib.metadata
+
 from vram_guard._types import BatchSchema, MemoryBreakdown, ProfileConfig, Report
 from vram_guard.builder import build_model
 from vram_guard.capture import (
@@ -17,11 +19,14 @@ from vram_guard.capture import (
 from vram_guard.core.profiler import profile
 from vram_guard.report import format_report
 
+__version__ = importlib.metadata.version("vram_guard")
+
 __all__ = [
     "BatchSchema",
     "MemoryBreakdown",
     "ProfileConfig",
     "Report",
+    "__version__",
     "build_model",
     "capture_batch_schema",
     "format_report",
