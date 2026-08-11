@@ -49,6 +49,7 @@ class ProfileConfig:
     distributed_strategy: str | None = None
     world_size: int = 1
     gradient_checkpointing: bool = False
+    backward_mode: str = "none"
 
 
 @dataclass(frozen=True)
@@ -64,13 +65,22 @@ class MemoryBreakdown:
     gradients: int = 0
     optimizer_states: int = 0
     activations: int = 0
+    activations_backward: int = 0
+    activations_backward_pct: int | None = None
     master_weights: int = 0
     flops: int | None = None
     world_size: int = 1
 
     @property
     def total(self) -> int:
-        return self.parameters + self.gradients + self.optimizer_states + self.activations + self.master_weights
+        return (
+            self.parameters
+            + self.gradients
+            + self.optimizer_states
+            + self.activations
+            + self.activations_backward
+            + self.master_weights
+        )
 
     @property
     def cluster_total(self) -> int:
