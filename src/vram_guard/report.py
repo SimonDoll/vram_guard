@@ -94,6 +94,11 @@ def _format_markdown(report: Report) -> str:
         ("Optimizer States", _format_memory_cell(b.optimizer_states)),
         ("Activations", _format_memory_cell(b.activations)),
     ]
+    if b.activations_backward > 0:
+        backward_cell = _format_memory_cell(b.activations_backward)
+        if b.activations_backward_pct is not None:
+            backward_cell = f"{backward_cell} ±{b.activations_backward_pct}%"
+        rows.append(("Activations (Backward)", backward_cell))
     if b.master_weights > 0:
         rows.append(("Master Weights", _format_memory_cell(b.master_weights)))
     if b.flops is not None:
@@ -136,6 +141,11 @@ def _format_json(report: Report) -> str:
         "master_weights": human_readable_bytes(b.master_weights),
         "total": human_readable_bytes(b.total),
     }
+    if b.activations_backward > 0:
+        breakdown["activations_backward"] = b.activations_backward
+        human_readable["activations_backward"] = human_readable_bytes(b.activations_backward)
+        if b.activations_backward_pct is not None:
+            breakdown["activations_backward_pct"] = b.activations_backward_pct
     if b.flops is not None:
         breakdown["flops"] = b.flops
         human_readable["flops"] = human_readable_flops(b.flops)

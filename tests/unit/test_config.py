@@ -4,10 +4,12 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
 import torch
 
 from vram_guard._types import MemoryBreakdown, ProfileConfig
 from vram_guard.capture import save_sample_input
+from vram_guard.core.config import validate_backward_mode
 from vram_guard.core.profiler import profile
 
 
@@ -52,3 +54,14 @@ def test_memory_breakdown_total_includes_backward() -> None:
         activations_backward=50,
     )
     assert breakdown.total == 350
+
+
+def test_validate_backward_mode_normalizes_case() -> None:
+    assert validate_backward_mode("none") == "none"
+    assert validate_backward_mode("META") == "meta"
+    assert validate_backward_mode("CPU") == "cpu"
+
+
+def test_validate_backward_mode_rejects_unknown_mode() -> None:
+    with pytest.raises(ValueError, match="Unsupported backward_mode"):
+        validate_backward_mode("quantum")

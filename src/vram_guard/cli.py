@@ -11,7 +11,7 @@ import click
 from omegaconf.errors import OmegaConfBaseException
 
 from vram_guard.capture import load_batch_schema
-from vram_guard.core.config import validate_output_format
+from vram_guard.core.config import VALID_BACKWARD_MODES, validate_output_format
 from vram_guard.core.config_loader import load_profile_config
 from vram_guard.core.distributed import SUPPORTED_DISTRIBUTED_STRATEGIES, DistributedStrategy
 from vram_guard.core.optimizers import SUPPORTED_OPTIMIZERS, Optimizer, parse_optimizer
@@ -97,6 +97,13 @@ def cli() -> None:
     help="Simulate gradient checkpointing (drop checkpointed segment outputs from activation peak).",
 )
 @click.option(
+    "--backward-mode",
+    default=None,
+    type=click.Choice(VALID_BACKWARD_MODES, case_sensitive=False),
+    metavar="MODE",
+    help="Backward saved-tensor estimation: 'none' (default), 'meta' (heuristic), or 'cpu' (real forward+backward).",
+)
+@click.option(
     "--format",
     "output_format",
     default=None,
@@ -122,6 +129,7 @@ def profile_command(
     distributed_strategy: str | None,
     world_size: int | None,
     gradient_checkpointing: bool | None,
+    backward_mode: str | None,
     output_format: str | None,
     output: str | None,
 ) -> None:
@@ -149,6 +157,7 @@ def profile_command(
             else distributed_strategy,
             "world_size": world_size,
             "gradient_checkpointing": gradient_checkpointing,
+            "backward_mode": backward_mode,
             "output_format": output_format,
         }.items()
         if value is not None
