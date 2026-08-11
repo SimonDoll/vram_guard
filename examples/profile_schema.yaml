@@ -1,0 +1,7 @@
+model_factory: examples.model_simple:build_tiny_mlp
+batch_schema:
+  shape: [2, 10]
+  dtype: torch.float32
+input_mode: schema
+optimizer: adamw
+output_format: markdown

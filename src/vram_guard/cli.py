@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 import sys
+from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import click
+from omegaconf.errors import OmegaConfBaseException
 
-from vram_guard._types import ProfileConfig
-from vram_guard.capture import load_batch_schema, load_sample_input
+from vram_guard.capture import load_batch_schema
 from vram_guard.core.config import validate_output_format
-from vram_guard.core.distributed import SUPPORTED_DISTRIBUTED_STRATEGIES
-from vram_guard.core.optimizers import SUPPORTED_OPTIMIZERS, parse_optimizer
+from vram_guard.core.config_loader import load_profile_config
+from vram_guard.core.distributed import SUPPORTED_DISTRIBUTED_STRATEGIES, DistributedStrategy
+from vram_guard.core.optimizers import SUPPORTED_OPTIMIZERS, Optimizer, parse_optimizer
 from vram_guard.core.profiler import profile
 
 
@@ -23,33 +26,39 @@ def cli() -> None:
 @cli.command("profile")
 @click.option(
     "--factory",
-    required=True,
+    required=False,
     metavar="MODULE:ATTR",
-    help="Factory path to instantiate the model (e.g., 'mymod:build_model').",
+    help="Factory path to instantiate the model (e.g., 'mymod:build_model'). Required without --config.",
 )
 @click.option(
     "--config",
+    default=None,
+    metavar="PATH",
+    help="Path to a profiler YAML config file.",
+)
+@click.option(
+    "--model-config",
     default=None,
     metavar="PATH",
     help="Optional model config file passed to the factory.",
 )
 @click.option(
     "--mode",
-    default="schema",
+    default=None,
     type=click.Choice(["schema", "sample"]),
     metavar="MODE",
-    help="Input mode: 'schema' (JSON batch schema) or 'sample' (pickled input). Default: 'schema'.",
+    help="Input mode: 'schema' (JSON batch schema) or 'sample' (pickled input).",
 )
 @click.option(
     "--input",
     "input_path",
-    required=True,
+    default=None,
     metavar="PATH",
-    help="Path to the input file for the selected mode.",
+    help="Path to the input file for the selected mode. Required without --config.",
 )
 @click.option(
     "--optimizer",
-    default="adamw",
+    default=None,
     type=click.Choice(SUPPORTED_OPTIMIZERS, case_sensitive=False),
     metavar="NAME",
     help="Optimizer name (default: 'adamw').",
@@ -64,7 +73,7 @@ def cli() -> None:
 @click.option(
     "--master-weights",
     is_flag=True,
-    default=False,
+    default=None,
     help="Include a float32 master-weight copy (4 bytes per trainable parameter).",
 )
 @click.option(
@@ -76,7 +85,7 @@ def cli() -> None:
 )
 @click.option(
     "--world-size",
-    default=1,
+    default=None,
     type=int,
     metavar="N",
     help="Number of data-parallel ranks (default: 1).",
@@ -84,13 +93,13 @@ def cli() -> None:
 @click.option(
     "--gradient-checkpointing",
     is_flag=True,
-    default=False,
+    default=None,
     help="Simulate gradient checkpointing (drop checkpointed segment outputs from activation peak).",
 )
 @click.option(
     "--format",
     "output_format",
-    default="markdown",
+    default=None,
     type=click.Choice(["markdown", "json"]),
     metavar="FMT",
     help="Output format: 'markdown' or 'json' (default: 'markdown').",
@@ -102,77 +111,76 @@ def cli() -> None:
     help="Write output to PATH instead of stdout.",
 )
 def profile_command(
-    factory: str,
+    factory: str | None,
     config: str | None,
-    mode: str,
-    input_path: str,
-    optimizer: str,
+    model_config: str | None,
+    mode: str | None,
+    input_path: str | None,
+    optimizer: str | None,
     mixed_precision: str | None,
-    master_weights: bool,
+    master_weights: bool | None,
     distributed_strategy: str | None,
-    world_size: int,
-    gradient_checkpointing: bool,
-    output_format: str,
+    world_size: int | None,
+    gradient_checkpointing: bool | None,
+    output_format: str | None,
     output: str | None,
 ) -> None:
-    """Profile a model's VRAM usage for a given batch shape."""
-    batch_schema = None
-    input_sample = None
+    """Profile a model's VRAM usage for a given batch configuration."""
+    if config is None and factory is None:
+        click.echo("Error: --factory is required when --config is not provided.", err=True)
+        raise click.exceptions.Exit(1)
 
-    if mode == "schema":
+    if config is None and input_path is None:
+        click.echo("Error: --input is required when --config is not provided.", err=True)
+        raise click.exceptions.Exit(1)
+
+    cli_overrides: dict[str, Any] = {
+        key: value
+        for key, value in {
+            "model_factory": factory,
+            "config_path": model_config,
+            "input_mode": mode,
+            "input_path": input_path,
+            "optimizer": optimizer.value if isinstance(optimizer, Optimizer) else optimizer,
+            "mixed_precision": mixed_precision,
+            "master_weights": master_weights,
+            "distributed_strategy": distributed_strategy.value
+            if isinstance(distributed_strategy, DistributedStrategy)
+            else distributed_strategy,
+            "world_size": world_size,
+            "gradient_checkpointing": gradient_checkpointing,
+            "output_format": output_format,
+        }.items()
+        if value is not None
+    }
+
+    try:
+        config_obj = load_profile_config(config, cli_overrides)
+    except FileNotFoundError as exc:
+        click.echo(f"Error: config file not found: {exc}", err=True)
+        raise click.exceptions.Exit(1)
+    except (ValueError, OmegaConfBaseException) as exc:
+        click.echo(f"Error loading config: {exc}", err=True)
+        raise click.exceptions.Exit(1)
+
+    if config_obj.input_mode == "schema" and config_obj.batch_schema is None and config_obj.input_path:
         try:
-            batch_schema = load_batch_schema(input_path)
+            config_obj = replace(config_obj, batch_schema=load_batch_schema(config_obj.input_path))
         except FileNotFoundError:
-            click.echo(f"Error: schema file not found: {input_path}", err=True)
+            click.echo(f"Error: schema file not found: {config_obj.input_path}", err=True)
             raise click.exceptions.Exit(1)
         except Exception as exc:  # noqa: BLE001
-            click.echo(f"Error loading schema file from '{input_path}': {exc}", err=True)
-            raise click.exceptions.Exit(1)
-    elif mode == "sample":
-        try:
-            input_sample = load_sample_input(input_path)
-        except FileNotFoundError:
-            click.echo(f"Error: sample file not found: {input_path}", err=True)
-            raise click.exceptions.Exit(1)
-        except Exception as exc:  # noqa: BLE001
-            click.echo(f"Error loading sample input from '{input_path}': {exc}", err=True)
+            click.echo(f"Error loading schema file from '{config_obj.input_path}': {exc}", err=True)
             raise click.exceptions.Exit(1)
 
     try:
-        fmt = validate_output_format(output_format)
-        parsed_optimizer = parse_optimizer(optimizer).value
+        fmt = validate_output_format(config_obj.output_format)
+        parsed_optimizer = parse_optimizer(config_obj.optimizer).value
     except ValueError as exc:
         click.echo(f"Error: {exc}", err=True)
         raise click.exceptions.Exit(1)
 
-    if mode == "schema":
-        config_obj = ProfileConfig(
-            model_factory=factory,
-            batch_schema=batch_schema,
-            config_path=config,
-            optimizer=parsed_optimizer,
-            mixed_precision=mixed_precision,
-            master_weights=master_weights,
-            distributed_strategy=distributed_strategy,
-            world_size=world_size,
-            gradient_checkpointing=gradient_checkpointing,
-            output_format=fmt,
-        )
-    else:
-        config_obj = ProfileConfig(
-            model_factory=factory,
-            input_mode="sample",
-            input_path=input_path,
-            input_sample=input_sample,
-            config_path=config,
-            optimizer=parsed_optimizer,
-            mixed_precision=mixed_precision,
-            master_weights=master_weights,
-            distributed_strategy=distributed_strategy,
-            world_size=world_size,
-            gradient_checkpointing=gradient_checkpointing,
-            output_format=fmt,
-        )
+    config_obj = replace(config_obj, output_format=fmt, optimizer=parsed_optimizer)
 
     try:
         report = profile(config_obj)

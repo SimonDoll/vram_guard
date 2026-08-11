@@ -1,0 +1,8 @@
+model_factory: tests._fixtures:build_simple_model
+batch_schema:
+  shape: [2, 10]
+  dtype: torch.float32
+input_mode: schema
+input_path: tests/_fixtures/batch.json
+optimizer: adamw
+output_format: markdown
