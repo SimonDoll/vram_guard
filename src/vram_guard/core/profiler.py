@@ -18,8 +18,9 @@ from torch.utils.flop_counter import FlopCounterMode
 from vram_guard._types import Report
 from vram_guard.builder import build_model
 from vram_guard.capture import load_sample_input
+from vram_guard.core.backward import estimate_saved_tensors_cpu, estimate_saved_tensors_meta
 from vram_guard.core.checkpointing import GradientCheckpointingContext
-from vram_guard.core.config import ProfileConfig, validate_output_format
+from vram_guard.core.config import ProfileConfig, validate_backward_mode, validate_output_format
 from vram_guard.core.devices import init_meta_weights
 from vram_guard.core.engine import memory_breakdown
 from vram_guard.core.hooks import ActivationTracker
@@ -44,12 +45,21 @@ def profile(config: ProfileConfig) -> Report:
 
     Raises:
         ValueError: If the optimizer is unsupported, the output format
-            is invalid, or the input configuration is inconsistent.
+            is invalid, the input configuration is inconsistent, the
+            backward mode is unknown, or ``backward_mode="cpu"`` is
+            combined with gradient checkpointing.
         ImportError: If the model factory module cannot be imported.
         AttributeError: If the factory function does not exist.
     """
-    # 1. Validate output format and input mode consistency.
+    # 1. Validate output format, backward mode, and input mode consistency.
     validate_output_format(config.output_format)
+    validate_backward_mode(config.backward_mode)
+    if config.backward_mode == "cpu" and config.gradient_checkpointing:
+        raise ValueError(
+            "backward_mode='cpu' is incompatible with gradient_checkpointing=True. "
+            "saved_tensors_hooks cannot be combined with gradient checkpointing; "
+            "use backward_mode='meta' or disable gradient checkpointing."
+        )
     mp_dtype = _parse_mixed_precision(config.mixed_precision)
     inputs = _resolve_inputs(config, dtype=mp_dtype)
 
@@ -84,8 +94,30 @@ def profile(config: ProfileConfig) -> Report:
         except Exception as exc:
             flops_note = f"FLOPs counting unavailable: {exc}"
 
-    # 3. Compute parameter / gradient / optimizer memory and splice
-    #    in the activation count.
+        # 3. Estimate backward saved-tensor memory on the meta device. Must
+        #    stay inside the meta context so intermediate tensors are shape-only.
+        backward_bytes = 0
+        backward_pct: int | None = None
+        backward_note: str | None = None
+        if config.backward_mode == "meta":
+            try:
+                estimate = estimate_saved_tensors_meta(model, inputs)
+                backward_bytes = estimate.bytes_used
+                backward_pct = estimate.error_pct
+            except Exception as exc:
+                backward_note = f"Backward saved-tensor estimation unavailable: {exc}"
+
+    # 4. For ``backward_mode="cpu"``, build a real CPU model and inputs and
+    #    run an actual forward+backward pass to measure saved tensors.
+    if config.backward_mode == "cpu":
+        cpu_model = build_model(config.model_factory, config.config_path)
+        cpu_inputs = _resolve_inputs(config, dtype=mp_dtype, device="cpu")
+        estimate = estimate_saved_tensors_cpu(cpu_model, cpu_inputs)
+        backward_bytes = estimate.bytes_used
+        backward_pct = estimate.error_pct
+
+    # 5. Compute parameter / gradient / optimizer memory and splice
+    #    in the activation and backward counts.
     breakdown = memory_breakdown(
         model,
         optimizer=config.optimizer,
@@ -94,10 +126,16 @@ def profile(config: ProfileConfig) -> Report:
         distributed_strategy=config.distributed_strategy,
         world_size=config.world_size,
     )
-    breakdown = dataclasses.replace(breakdown, activations=activation_mem, flops=flops)
+    breakdown = dataclasses.replace(
+        breakdown,
+        activations_forward=activation_mem,
+        activations_backward=backward_bytes,
+        activations_backward_pct=backward_pct,
+        flops=flops,
+    )
 
-    # 4. Format and return the report.
-    notes = [flops_note] if flops_note else []
+    # 6. Format and return the report.
+    notes = [note for note in (flops_note, backward_note) if note]
     report = Report(breakdown=breakdown, notes=notes)
     formatted = format_report(report, format=config.output_format)
     return dataclasses.replace(report, formatted_output=formatted)
@@ -108,12 +146,18 @@ def profile(config: ProfileConfig) -> Report:
 # ------------------------------------------------------------------
 
 
-def _resolve_inputs(config: ProfileConfig, dtype: torch.dtype | None = None) -> Any:
+def _resolve_inputs(
+    config: ProfileConfig,
+    dtype: torch.dtype | None = None,
+    device: str = "meta",
+) -> Any:
     """Resolve and validate the profiling inputs based on *config.input_mode*.
 
     :param config: A frozen :class:`ProfileConfig`.
     :param dtype: Optional mixed-precision dtype. When provided, schema inputs
         are reconstructed with this dtype and sample inputs are cast to it.
+    :param device: Device for reconstructed tensors (``"meta"`` by default;
+        use ``"cpu"`` for real forward/backward estimation).
     :returns: The reconstructed inputs (meta tensors for schema mode, or
         a sample with tensors moved to the meta device for sample mode).
     :raises ValueError: If the input mode is unknown or required fields
@@ -122,7 +166,7 @@ def _resolve_inputs(config: ProfileConfig, dtype: torch.dtype | None = None) -> 
     if config.input_mode == "schema":
         if config.batch_schema is None:
             raise ValueError("batch_schema is required when input_mode='schema'.")
-        return _reconstruct_inputs(config.batch_schema, dtype=dtype)
+        return _reconstruct_inputs(config.batch_schema, dtype=dtype, device=device)
 
     if config.input_mode == "sample":
         if config.input_path is None:
@@ -132,7 +176,7 @@ def _resolve_inputs(config: ProfileConfig, dtype: torch.dtype | None = None) -> 
             sample = load_sample_input(Path(config.input_path))
         return tree_map_only(
             torch.Tensor,
-            lambda t: t.to(torch.device("meta"), dtype=dtype),
+            lambda t: t.to(torch.device(device), dtype=dtype),
             sample,
         )
 
@@ -162,12 +206,16 @@ def _run_forward(model: torch.nn.Module, inputs: Any, dtype: torch.dtype | None 
 _PRIMITIVE_MARKER_KEY = "__vram_guard_primitive__"
 
 
-def _reconstruct_inputs(schema: Any, dtype: torch.dtype | None = None) -> Any:
-    """Recursively reconstruct meta-device tensors and primitives from a schema.
+def _reconstruct_inputs(
+    schema: Any,
+    dtype: torch.dtype | None = None,
+    device: str = "meta",
+) -> Any:
+    """Recursively reconstruct tensors and primitives from a schema.
 
     Mirrors :func:`vram_guard.capture.capture_batch_schema`: each
-    ``{"shape": [...], "dtype": "..."}`` entry is converted to a meta-device
-    tensor via ``torch.empty(..., device="meta")``, each primitive marker is
+    ``{"shape": [...], "dtype": "..."}`` entry is converted to a tensor via
+    ``torch.empty(..., device=device)``, each primitive marker is
     converted to its default value, and nested ``dict`` / ``list`` structures
     are preserved.
 
@@ -176,10 +224,12 @@ def _reconstruct_inputs(schema: Any, dtype: torch.dtype | None = None) -> Any:
             tensor descriptors and primitive markers.
         dtype: Optional mixed-precision dtype. When provided, it overrides the
             schema descriptor dtype for tensor leaves.
+        device: Device for the reconstructed tensors (``"meta"`` by default;
+            use ``"cpu"`` for real forward/backward estimation).
 
     Returns:
         A structure isomorphic to *schema* with tensor descriptors
-        replaced by meta-device tensors and primitive markers replaced
+        replaced by tensors on *device* and primitive markers replaced
         by their default values.
 
     Raises:
@@ -193,14 +243,14 @@ def _reconstruct_inputs(schema: Any, dtype: torch.dtype | None = None) -> Any:
         leaf_dtype = _parse_dtype(dtype_str)
         if dtype is not None:
             leaf_dtype = dtype
-        return torch.empty(*shape, dtype=leaf_dtype, device="meta")
+        return torch.empty(*shape, dtype=leaf_dtype, device=device)
     if isinstance(schema, dict) and _PRIMITIVE_MARKER_KEY in schema:
         # Leaf: primitive marker — {"__vram_guard_primitive__": {"value": 0}}
         return schema[_PRIMITIVE_MARKER_KEY]["value"]
     if isinstance(schema, dict):
-        return {key: _reconstruct_inputs(value, dtype=dtype) for key, value in schema.items()}
+        return {key: _reconstruct_inputs(value, dtype=dtype, device=device) for key, value in schema.items()}
     if isinstance(schema, list | tuple):
-        return type(schema)(_reconstruct_inputs(item, dtype=dtype) for item in schema)
+        return type(schema)(_reconstruct_inputs(item, dtype=dtype, device=device) for item in schema)
     raise TypeError(
         f"Unsupported schema element type: {type(schema).__name__}. "
         f"Expected tensor descriptor dict, primitive marker, nested dict, or list."

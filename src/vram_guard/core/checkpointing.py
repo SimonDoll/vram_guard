@@ -50,6 +50,8 @@ def _make_patched_checkpoint(original: Any) -> Any:
         module = _function_to_module(function)
         if tracker is not None and module is not None:
             tracker.mark_checkpointed(module)
+        if "use_reentrant" not in kwargs:
+            kwargs["use_reentrant"] = False
         result = original(function, *args, **kwargs)
         if tracker is not None and module is not None:
             # The checkpoint boundary output is retained across the backward pass,

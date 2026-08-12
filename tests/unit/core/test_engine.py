@@ -173,6 +173,19 @@ def test_optimizer_memory_unsupported_raises() -> None:
         optimizer_memory(model, optimizer="rmsprop")
 
 
+def test_optimizer_intermediate_memory_values() -> None:
+    with init_meta_weights():
+        model = nn.Linear(10, 20)
+    from vram_guard.core.optimizers import optimizer_intermediate_memory
+
+    # Linear(10, 20) has 220 trainable elements. 4 bytes per elem = 880 B.
+    assert optimizer_intermediate_memory(model, optimizer="adamw") == 880
+    assert optimizer_intermediate_memory(model, optimizer="adam") == 880
+    assert optimizer_intermediate_memory(model, optimizer="adamw_8bit") == 880
+    assert optimizer_intermediate_memory(model, optimizer="sgd") == 0
+    assert optimizer_intermediate_memory(model, optimizer="adafactor") == 0
+
+
 # ---------------------------------------------------------------------------
 # memory_breakdown
 # ---------------------------------------------------------------------------
@@ -183,7 +196,7 @@ def test_memory_breakdown_total_equals_sum() -> None:
         model = nn.Linear(10, 20)
     bd = memory_breakdown(model)
     assert isinstance(bd, MemoryBreakdown)
-    assert bd.total == bd.parameters + bd.gradients + bd.optimizer_states + bd.activations
+    assert bd.total == bd.parameters + bd.gradients + bd.optimizer_states + bd.activations_forward
 
 
 def test_memory_breakdown_exact_values() -> None:
@@ -193,7 +206,7 @@ def test_memory_breakdown_exact_values() -> None:
     assert bd.parameters == 880
     assert bd.gradients == 880
     assert bd.optimizer_states == 1760
-    assert bd.activations == 0
+    assert bd.activations_forward == 0
     assert bd.total == 880 + 880 + 1760 + 0
 
 

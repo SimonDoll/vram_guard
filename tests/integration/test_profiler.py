@@ -41,7 +41,7 @@ class TestProfileSimpleModelMarkdown:
 
     def test_activations_are_positive(self, simple_profile_config: ProfileConfig) -> None:
         report: Report = profile(simple_profile_config)
-        assert report.breakdown.activations > 0
+        assert report.breakdown.activations_forward > 0
 
     def test_formatted_output_is_markdown_table(self, simple_profile_config: ProfileConfig) -> None:
         report: Report = profile(simple_profile_config)
@@ -80,7 +80,14 @@ class TestProfileSimpleModelJson:
         report: Report = profile(json_config)
         parsed = json.loads(report.formatted_output)  # type: ignore[arg-type]
         breakdown = parsed["breakdown"]
-        for key in ("parameters", "gradients", "optimizer_states", "activations", "total"):
+        for key in (
+            "parameters",
+            "gradients",
+            "optimizer_states",
+            "activations_forward",
+            "activations_backward",
+            "total",
+        ):
             assert key in breakdown
             assert isinstance(breakdown[key], int)
 
@@ -88,7 +95,13 @@ class TestProfileSimpleModelJson:
         report: Report = profile(json_config)
         parsed = json.loads(report.formatted_output)  # type: ignore[arg-type]
         b = parsed["breakdown"]
-        assert b["total"] == b["parameters"] + b["gradients"] + b["optimizer_states"] + b["activations"]
+        assert b["total"] == (
+            b["parameters"]
+            + b["gradients"]
+            + b["optimizer_states"]
+            + b["activations_forward"]
+            + b["activations_backward"]
+        )
 
 
 # ------------------------------------------------------------------
@@ -109,7 +122,7 @@ class TestProfileTupleOutputModel:
         report: Report = profile(config)
         assert report.breakdown.total > 0
         assert report.breakdown.parameters > 0
-        assert report.breakdown.activations > 0
+        assert report.breakdown.activations_forward > 0
         assert report.formatted_output is not None
         assert len(report.formatted_output) > 0
 
@@ -139,8 +152,101 @@ class TestActivationPeakVsCumulative:
             model(inputs)
             cumulative_tracker.detach()
 
-        assert peak_report.breakdown.activations > 0
-        assert peak_report.breakdown.activations < cumulative_tracker.get_activation_memory()
+        assert peak_report.breakdown.activations_forward > 0
+        assert peak_report.breakdown.activations_forward < cumulative_tracker.get_activation_memory()
+
+
+# ------------------------------------------------------------------
+# Backward-pass saved-tensor estimation
+# ------------------------------------------------------------------
+
+
+class TestProfileBackwardMode:
+    """End-to-end backward saved-tensor estimation via ``backward_mode``."""
+
+    def test_default_backward_mode_is_meta(self, simple_model_batch_schema: BatchSchema) -> None:
+        config = ProfileConfig(
+            model_factory="tests._fixtures:build_simple_model",
+            batch_schema=simple_model_batch_schema,
+            optimizer="adamw",
+            output_format="markdown",
+        )
+        report: Report = profile(config)
+        assert report.breakdown.activations_backward > 0
+        assert report.breakdown.activations_backward_pct == 15
+
+    def test_meta_mode_populates_backward_fields(self, simple_model_batch_schema: BatchSchema) -> None:
+        config = ProfileConfig(
+            model_factory="tests._fixtures:build_simple_model",
+            batch_schema=simple_model_batch_schema,
+            optimizer="adamw",
+            output_format="markdown",
+            backward_mode="meta",
+        )
+        report: Report = profile(config)
+        assert report.breakdown.activations_backward > 0
+        assert report.breakdown.activations_backward_pct == 15
+
+    def test_cpu_mode_populates_backward_fields(self, simple_model_batch_schema: BatchSchema) -> None:
+        config = ProfileConfig(
+            model_factory="tests._fixtures:build_simple_model",
+            batch_schema=simple_model_batch_schema,
+            optimizer="adamw",
+            output_format="markdown",
+            backward_mode="cpu",
+        )
+        report: Report = profile(config)
+        assert report.breakdown.activations_backward > 0
+        assert report.breakdown.activations_backward_pct == 5
+
+    def test_cpu_mode_with_gradient_checkpointing_raises(self, simple_model_batch_schema: BatchSchema) -> None:
+        config = ProfileConfig(
+            model_factory="tests._fixtures:build_simple_model",
+            batch_schema=simple_model_batch_schema,
+            optimizer="adamw",
+            output_format="markdown",
+            gradient_checkpointing=True,
+            backward_mode="cpu",
+        )
+        with pytest.raises(ValueError, match="incompatible"):
+            profile(config)
+
+    def test_unknown_backward_mode_raises(self, simple_model_batch_schema: BatchSchema) -> None:
+        config = ProfileConfig(
+            model_factory="tests._fixtures:build_simple_model",
+            batch_schema=simple_model_batch_schema,
+            optimizer="adamw",
+            output_format="markdown",
+            backward_mode="quantum",
+        )
+        with pytest.raises(ValueError, match="Unsupported backward_mode"):
+            profile(config)
+
+    def test_meta_mode_markdown_includes_backward_row(self, simple_model_batch_schema: BatchSchema) -> None:
+        config = ProfileConfig(
+            model_factory="tests._fixtures:build_simple_model",
+            batch_schema=simple_model_batch_schema,
+            optimizer="adamw",
+            output_format="markdown",
+            backward_mode="meta",
+        )
+        report: Report = profile(config)
+        assert report.formatted_output is not None
+        assert "Activations (Backward)" in report.formatted_output
+
+    def test_meta_mode_json_includes_backward_keys(self, simple_model_batch_schema: BatchSchema) -> None:
+        config = ProfileConfig(
+            model_factory="tests._fixtures:build_simple_model",
+            batch_schema=simple_model_batch_schema,
+            optimizer="adamw",
+            output_format="json",
+            backward_mode="meta",
+        )
+        report: Report = profile(config)
+        parsed = json.loads(report.formatted_output)  # type: ignore[arg-type]
+        breakdown = parsed["breakdown"]
+        assert breakdown["activations_backward"] > 0
+        assert breakdown["activations_backward_pct"] == 15
 
 
 # ------------------------------------------------------------------
@@ -256,7 +362,7 @@ class TestProfileSampleMode:
         )
         report: Report = profile(config)
         assert report.breakdown.total > 0
-        assert report.breakdown.activations > 0
+        assert report.breakdown.activations_forward > 0
         assert report.formatted_output is not None
         assert len(report.formatted_output) > 0
         _assert_flops_or_note(report)
@@ -279,7 +385,7 @@ class TestProfileGradientCheckpointing:
         )
         baseline_report = profile(baseline_config)
         checkpointed_report = profile(checkpointed_config)
-        assert checkpointed_report.breakdown.activations < baseline_report.breakdown.activations
+        assert checkpointed_report.breakdown.activations_forward < baseline_report.breakdown.activations_forward
 
 
 class TestProfileSchemaWithPrimitives:
@@ -295,7 +401,7 @@ class TestProfileSchemaWithPrimitives:
         )
         report: Report = profile(config)
         assert report.breakdown.total > 0
-        assert report.breakdown.activations > 0
+        assert report.breakdown.activations_forward > 0
         assert report.formatted_output is not None
         _assert_flops_or_note(report)
 

@@ -1,0 +1,168 @@
+"""Backward-pass saved-tensor memory estimation.
+
+Provides two estimation strategies:
+
+* ``meta``: run a forward pass on the meta device and sum the bytes of every
+  tensor autograd saves for backward. Fast and allocation-free, but an
+  approximation (it cannot deduplicate aliased views on meta tensors).
+* ``cpu``: build the model on CPU with real tensors, run ``forward().backward()``,
+  and capture saved tensors via ``torch.autograd.graph.saved_tensors_hooks``.
+  More accurate, but requires enough CPU memory for the model and a small batch.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+import torch
+import torch.nn as nn
+
+_META_ERROR_PCT = 15
+_CPU_ERROR_PCT = 5
+
+
+@dataclass(frozen=True)
+class SavedTensorEstimate:
+    """Estimated memory consumed by tensors saved for the backward pass."""
+
+    bytes_used: int
+    error_pct: int
+
+
+def estimate_saved_tensors_meta(model: nn.Module, inputs: Any) -> SavedTensorEstimate:
+    """Estimate saved-tensor memory on the meta device.
+
+    Autograd's ``pack_hook`` fires during the forward pass whenever an op saves
+    a tensor for backward. On the meta device the tensors have no real storage,
+    but their ``numel()`` and ``element_size()`` are correct, so we can sum the
+    byte sizes without allocating memory.
+
+    Because meta tensors do not have usable ``data_ptr()`` values, aliased views
+    are counted independently. The returned ``error_pct`` reflects this
+    uncertainty.
+
+    Args:
+        model: A model whose parameters and buffers live on the meta device.
+        inputs: Reconstructed inputs (meta tensors). Non-tensor leaves are
+            ignored for the purpose of setting ``requires_grad``.
+
+    Returns:
+        A :class:`SavedTensorEstimate` with the meta-device heuristic.
+    """
+    grad_inputs = _require_grad(inputs)
+    total_bytes = 0
+
+    def pack_hook(tensor: torch.Tensor) -> torch.Tensor:
+        nonlocal total_bytes
+        total_bytes += tensor.numel() * tensor.element_size()
+        return tensor
+
+    def unpack_hook(tensor: torch.Tensor) -> torch.Tensor:
+        return tensor
+
+    with torch.autograd.graph.saved_tensors_hooks(pack_hook, unpack_hook):
+        _run_forward(model, grad_inputs)
+
+    return SavedTensorEstimate(bytes_used=total_bytes, error_pct=_META_ERROR_PCT)
+
+
+def estimate_saved_tensors_cpu(model: nn.Module, inputs: Any) -> SavedTensorEstimate:
+    """Measure saved-tensor memory by running a real forward+backward on CPU.
+
+    The model and inputs must contain real tensors (not meta tensors). The
+    function deduplicates saved tensors by object identity and storage pointer
+    so that aliased views sharing the same storage are counted once.
+
+    Args:
+        model: A model with real CPU tensors.
+        inputs: Reconstructed inputs with real CPU tensors and
+            ``requires_grad=True``.
+
+    Returns:
+        A :class:`SavedTensorEstimate` with the measured CPU value.
+    """
+    model = model.to("cpu").train()
+    grad_inputs = _to_cpu(_require_grad(inputs))
+    saved_tensors: list[torch.Tensor] = []
+    seen_ids: set[int] = set()
+
+    def pack_hook(tensor: torch.Tensor) -> torch.Tensor:
+        tensor_id = id(tensor)
+        if tensor_id not in seen_ids:
+            seen_ids.add(tensor_id)
+            saved_tensors.append(tensor.detach())
+        return tensor.detach()
+
+    def unpack_hook(tensor: torch.Tensor) -> torch.Tensor:
+        return tensor
+
+    with torch.autograd.graph.saved_tensors_hooks(pack_hook, unpack_hook):
+        output = _run_forward(model, grad_inputs)
+        if isinstance(output, torch.Tensor):
+            output.sum().backward()
+        elif isinstance(output, tuple | list):
+            if not output:
+                return SavedTensorEstimate(bytes_used=0, error_pct=_CPU_ERROR_PCT)
+            torch.stack([t.sum() for t in output]).sum().backward()
+        else:
+            raise TypeError(f"Unsupported model output type for backward: {type(output).__name__}")
+
+    total_bytes = _sum_unique_storage_bytes(saved_tensors)
+    return SavedTensorEstimate(bytes_used=total_bytes, error_pct=_CPU_ERROR_PCT)
+
+
+def _require_grad(obj: Any) -> Any:
+    """Return *obj* with every tensor marked as requiring gradients."""
+    if isinstance(obj, torch.Tensor):
+        return obj.requires_grad_(True)
+    if isinstance(obj, list):
+        return [_require_grad(item) for item in obj]
+    if isinstance(obj, tuple):
+        return tuple(_require_grad(item) for item in obj)
+    if isinstance(obj, dict):
+        return {key: _require_grad(value) for key, value in obj.items()}
+    return obj
+
+
+def _to_cpu(obj: Any) -> Any:
+    """Move every tensor in *obj* to the CPU, leaving the structure intact."""
+    if isinstance(obj, torch.Tensor):
+        return obj.to("cpu")
+    if isinstance(obj, list):
+        return [_to_cpu(item) for item in obj]
+    if isinstance(obj, tuple):
+        return tuple(_to_cpu(item) for item in obj)
+    if isinstance(obj, dict):
+        return {key: _to_cpu(value) for key, value in obj.items()}
+    return obj
+
+
+def _run_forward(model: nn.Module, inputs: Any) -> Any:
+    """Invoke *model* with *inputs* regardless of whether inputs is a tensor, list, tuple, or dict."""
+    if isinstance(inputs, torch.Tensor):
+        return model(inputs)
+    if isinstance(inputs, list):
+        return model(*inputs)
+    if isinstance(inputs, tuple):
+        return model(*inputs)
+    if isinstance(inputs, dict):
+        return model(inputs)
+    raise TypeError(f"Unsupported input type for backward estimation: {type(inputs).__name__}")
+
+
+def _sum_unique_storage_bytes(tensors: list[torch.Tensor]) -> int:
+    """Sum the bytes of unique untyped storages across *tensors*.
+
+    Two tensors that are views of the same storage are counted once. This uses
+    ``data_ptr()`` as a proxy for storage identity, which is valid for the
+    lifetime of the captured tensors.
+    """
+    seen_ptrs: set[int] = set()
+    total = 0
+    for tensor in tensors:
+        ptr = tensor.data_ptr()
+        if ptr not in seen_ptrs:
+            seen_ptrs.add(ptr)
+            total += tensor.untyped_storage().nbytes()
+    return total

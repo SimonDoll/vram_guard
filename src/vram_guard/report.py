@@ -92,13 +92,20 @@ def _format_markdown(report: Report) -> str:
         ("Parameters", _format_memory_cell(b.parameters)),
         ("Gradients", _format_memory_cell(b.gradients)),
         ("Optimizer States", _format_memory_cell(b.optimizer_states)),
-        ("Activations", _format_memory_cell(b.activations)),
+        ("Optimizer Intermediates", _format_memory_cell(b.optimizer_intermediates)),
+        ("Activations (Forward)", _format_memory_cell(b.activations_forward)),
     ]
+    if b.activations_backward > 0:
+        backward_cell = _format_memory_cell(b.activations_backward)
+        if b.activations_backward_pct is not None:
+            backward_cell = f"{backward_cell} ±{b.activations_backward_pct}%"
+        rows.append(("Activations (Backward)", backward_cell))
     if b.master_weights > 0:
         rows.append(("Master Weights", _format_memory_cell(b.master_weights)))
     if b.flops is not None:
         rows.append(("FLOPs", _format_flops_cell(b.flops)))
     rows.append(("**Total**", _format_memory_cell(b.total)))
+    rows.append(("**Realistic Peak**", _format_memory_cell(b.peak_estimate)))
 
     vram_header = "Per-Device VRAM" if distributed else "VRAM"
     lines = [f"| Component | {vram_header} |", "|---|---|"]
@@ -107,13 +114,19 @@ def _format_markdown(report: Report) -> str:
 
     if distributed:
         lines.append(f"| World Size | {b.world_size} |")
+        lines.append(f"| **Cluster Realistic Peak** | {_format_memory_cell(b.cluster_peak_estimate)} |")
         lines.append(f"| **Cluster Total** | {_format_memory_cell(b.cluster_total)} |")
 
-    if report.notes:
-        lines.append("")
-        lines.append("### Notes")
-        for note in report.notes:
-            lines.append(f"- {note}")
+    notes = list(report.notes)
+    notes.append(
+        "Realistic Peak is phase-based (max(forward activations, optimizer step intermediates)). "
+        "Actual GPU VRAM may be higher due to CUDA context, memory fragmentation, or cuDNN/NCCL workspace buffers."
+    )
+
+    lines.append("")
+    lines.append("### Notes")
+    for note in notes:
+        lines.append(f"- {note}")
 
     return "\n".join(lines)
 
@@ -124,18 +137,27 @@ def _format_json(report: Report) -> str:
         "parameters": b.parameters,
         "gradients": b.gradients,
         "optimizer_states": b.optimizer_states,
-        "activations": b.activations,
+        "optimizer_intermediates": b.optimizer_intermediates,
+        "activations_forward": b.activations_forward,
         "master_weights": b.master_weights,
         "total": b.total,
+        "peak_estimate": b.peak_estimate,
     }
     human_readable: dict[str, Any] = {
         "parameters": human_readable_bytes(b.parameters),
         "gradients": human_readable_bytes(b.gradients),
         "optimizer_states": human_readable_bytes(b.optimizer_states),
-        "activations": human_readable_bytes(b.activations),
+        "optimizer_intermediates": human_readable_bytes(b.optimizer_intermediates),
+        "activations_forward": human_readable_bytes(b.activations_forward),
         "master_weights": human_readable_bytes(b.master_weights),
         "total": human_readable_bytes(b.total),
+        "peak_estimate": human_readable_bytes(b.peak_estimate),
     }
+    if b.activations_backward > 0:
+        breakdown["activations_backward"] = b.activations_backward
+        human_readable["activations_backward"] = human_readable_bytes(b.activations_backward)
+        if b.activations_backward_pct is not None:
+            breakdown["activations_backward_pct"] = b.activations_backward_pct
     if b.flops is not None:
         breakdown["flops"] = b.flops
         human_readable["flops"] = human_readable_flops(b.flops)
@@ -143,12 +165,20 @@ def _format_json(report: Report) -> str:
     if b.world_size > 1:
         breakdown["world_size"] = b.world_size
         breakdown["cluster_total"] = b.cluster_total
+        breakdown["cluster_peak_estimate"] = b.cluster_peak_estimate
         human_readable["cluster_total"] = human_readable_bytes(b.cluster_total)
+        human_readable["cluster_peak_estimate"] = human_readable_bytes(b.cluster_peak_estimate)
+
+    notes = list(report.notes)
+    notes.append(
+        "Realistic Peak is phase-based (max(forward activations, optimizer step intermediates)). "
+        "Actual GPU VRAM may be higher due to CUDA context, memory fragmentation, or cuDNN/NCCL workspace buffers."
+    )
 
     payload = {
         "breakdown": breakdown,
         "human_readable": human_readable,
-        "notes": report.notes,
+        "notes": notes,
     }
     return json.dumps(payload, indent=2)
 

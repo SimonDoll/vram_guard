@@ -47,7 +47,7 @@ def _simple_breakdown() -> MemoryBreakdown:
         parameters=1000,
         gradients=800,
         optimizer_states=600,
-        activations=200,
+        activations_forward=200,
         master_weights=0,
     )
 
@@ -64,7 +64,7 @@ def test_apply_sharding_zero_1_shards_only_optimizer_states() -> None:
     assert result.parameters == 1000
     assert result.gradients == 800
     assert result.optimizer_states == 600 // 4 + 16 * 1024 * 1024
-    assert result.activations == 200
+    assert result.activations_forward == 200
     assert result.world_size == 4
 
 
@@ -89,7 +89,7 @@ def test_apply_sharding_master_weights_follow_optimizer_state_sharding() -> None
         parameters=1000,
         gradients=800,
         optimizer_states=600,
-        activations=200,
+        activations_forward=200,
         master_weights=400,
     )
     result = apply_sharding(bd, DistributedStrategy.DEEPSPEED_ZERO_2, world_size=4)
@@ -100,7 +100,7 @@ def test_apply_sharding_master_weights_follow_optimizer_state_sharding() -> None
 def test_apply_sharding_activations_not_sharded() -> None:
     bd = _simple_breakdown()
     result = apply_sharding(bd, DistributedStrategy.DEEPSPEED_ZERO_3, world_size=4)
-    assert result.activations == 200
+    assert result.activations_forward == 200
 
 
 def test_apply_sharding_fsdp_full_shard_adds_transient_overhead() -> None:
@@ -122,8 +122,8 @@ def test_apply_sharding_fsdp_shard_grad_op_parameters_replicated() -> None:
 def test_apply_sharding_fsdp_full_shard_between_total_and_total_over_world_size() -> None:
     bd = _simple_breakdown()
     result = apply_sharding(bd, DistributedStrategy.FSDP_FULL_SHARD, world_size=4, max_layer_parameter_bytes=300)
-    total = bd.parameters + bd.gradients + bd.optimizer_states + bd.activations
-    per_device = result.parameters + result.gradients + result.optimizer_states + result.activations
+    total = bd.parameters + bd.gradients + bd.optimizer_states + bd.activations_forward
+    per_device = result.parameters + result.gradients + result.optimizer_states + result.activations_forward
     assert total // 4 < per_device < total
 
 

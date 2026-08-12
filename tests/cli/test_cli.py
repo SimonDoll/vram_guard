@@ -56,7 +56,7 @@ class TestProfileJson:
         data = json.loads(result.stdout)  # type: ignore[union-attr]
         assert "breakdown" in data
         breakdown = data["breakdown"]
-        for key in ("parameters", "gradients", "optimizer_states", "activations", "total"):
+        for key in ("parameters", "gradients", "optimizer_states", "activations_forward", "total"):
             assert key in breakdown
 
     def test_json_contains_flops_or_note(self, script_runner: ScriptRunner) -> None:
@@ -200,6 +200,30 @@ class TestProfileMixedPrecision:
         assert result.returncode != 0  # type: ignore[union-attr]
 
 
+class TestProfileBackwardMode:
+    def test_default_backward_mode_includes_backward_row(self, script_runner: ScriptRunner) -> None:
+        result = _run_profile(script_runner, "schema", _BATCH_JSON)
+        assert result.returncode == 0  # type: ignore[union-attr]
+        assert "Activations (Backward)" in result.stdout  # type: ignore[union-attr]
+
+    def test_backward_mode_meta_exit_code_zero(self, script_runner: ScriptRunner) -> None:
+        result = _run_profile(script_runner, "schema", _BATCH_JSON, "--backward-mode", "meta")
+        assert result.returncode == 0  # type: ignore[union-attr]
+        assert "Activations (Backward)" in result.stdout  # type: ignore[union-attr]
+
+    def test_backward_mode_cpu_exit_code_zero(self, script_runner: ScriptRunner) -> None:
+        result = _run_profile(script_runner, "schema", _BATCH_JSON, "--backward-mode", "cpu")
+        assert result.returncode == 0  # type: ignore[union-attr]
+
+    def test_invalid_backward_mode_is_rejected(self, script_runner: ScriptRunner) -> None:
+        result = _run_profile(script_runner, "schema", _BATCH_JSON, "--backward-mode", "quantum")
+        assert result.returncode != 0  # type: ignore[union-attr]
+
+    def test_removed_none_backward_mode_is_rejected(self, script_runner: ScriptRunner) -> None:
+        result = _run_profile(script_runner, "schema", _BATCH_JSON, "--backward-mode", "none")
+        assert result.returncode != 0  # type: ignore[union-attr]
+
+
 class TestProfileDistributed:
     def test_deepspeed_zero_3_halves_parameters_with_world_size_2(self, script_runner: ScriptRunner) -> None:
         single_result = _run_profile(script_runner, "schema", _BATCH_JSON, "--format", "json")
@@ -278,4 +302,4 @@ class TestProfileDistributed:
         )
         baseline_data = json.loads(baseline_result.stdout)  # type: ignore[union-attr]
         checkpointed_data = json.loads(checkpointed_result.stdout)  # type: ignore[union-attr]
-        assert checkpointed_data["breakdown"]["activations"] < baseline_data["breakdown"]["activations"]
+        assert checkpointed_data["breakdown"]["activations_forward"] < baseline_data["breakdown"]["activations_forward"]

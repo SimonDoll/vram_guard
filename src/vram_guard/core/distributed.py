@@ -107,6 +107,9 @@ def apply_sharding(
         "parameters": _shard_component(breakdown.parameters, "parameters", sharded, world_size),
         "gradients": _shard_component(breakdown.gradients, "gradients", sharded, world_size),
         "optimizer_states": _shard_component(breakdown.optimizer_states, "optimizer_states", sharded, world_size),
+        "optimizer_intermediates": _shard_component(
+            breakdown.optimizer_intermediates, "optimizer_intermediates", sharded, world_size
+        ),
         "master_weights": _shard_component(breakdown.master_weights, "master_weights", sharded, world_size),
     }
 
@@ -125,7 +128,7 @@ def apply_sharding(
     return dataclasses.replace(
         breakdown,
         world_size=world_size,
-        activations=breakdown.activations,
+        activations_forward=breakdown.activations_forward,
         flops=breakdown.flops,
         **per_device,
     )
@@ -141,11 +144,11 @@ def apply_sharding(
 # the forward pass on every rank.
 _SHARDED_COMPONENTS: dict[DistributedStrategy, set[str]] = {
     DistributedStrategy.NONE: set(),
-    DistributedStrategy.DEEPSPEED_ZERO_1: {"optimizer_states"},
-    DistributedStrategy.DEEPSPEED_ZERO_2: {"gradients", "optimizer_states"},
-    DistributedStrategy.DEEPSPEED_ZERO_3: {"parameters", "gradients", "optimizer_states"},
-    DistributedStrategy.FSDP_FULL_SHARD: {"parameters", "gradients", "optimizer_states"},
-    DistributedStrategy.FSDP_SHARD_GRAD_OP: {"gradients", "optimizer_states"},
+    DistributedStrategy.DEEPSPEED_ZERO_1: {"optimizer_states", "optimizer_intermediates"},
+    DistributedStrategy.DEEPSPEED_ZERO_2: {"gradients", "optimizer_states", "optimizer_intermediates"},
+    DistributedStrategy.DEEPSPEED_ZERO_3: {"parameters", "gradients", "optimizer_states", "optimizer_intermediates"},
+    DistributedStrategy.FSDP_FULL_SHARD: {"parameters", "gradients", "optimizer_states", "optimizer_intermediates"},
+    DistributedStrategy.FSDP_SHARD_GRAD_OP: {"gradients", "optimizer_states", "optimizer_intermediates"},
 }
 
 _DEEPSPEED_STRATEGIES: frozenset[DistributedStrategy] = frozenset(

@@ -11,7 +11,7 @@ from torch import nn
 
 from vram_guard._types import MemoryBreakdown
 from vram_guard.core.distributed import apply_sharding
-from vram_guard.core.optimizers import optimizer_memory
+from vram_guard.core.optimizers import optimizer_intermediate_memory, optimizer_memory
 
 
 def _dtype_bytes(dtype: torch.dtype) -> int:
@@ -122,13 +122,15 @@ def memory_breakdown(
     params = parameter_memory(model, dtype=dtype)
     grads = gradient_memory(model, dtype=dtype)
     opt = optimizer_memory(model, optimizer=optimizer)
+    opt_inter = optimizer_intermediate_memory(model, optimizer=optimizer)
     mw = master_weights_memory(model) if master_weights else 0
     breakdown = MemoryBreakdown(
         parameters=params,
         gradients=grads,
         optimizer_states=opt,
+        optimizer_intermediates=opt_inter,
         master_weights=mw,
-        activations=0,
+        activations_forward=0,
     )
     if distributed_strategy is None or world_size <= 1:
         return breakdown

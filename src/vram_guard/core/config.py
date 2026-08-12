@@ -11,6 +11,28 @@ from vram_guard._types import ProfileConfig
 VALID_OUTPUT_FORMATS = ("markdown", "json")
 """Supported output formats for profiling reports."""
 
+VALID_BACKWARD_MODES = ("meta", "cpu")
+"""Supported backward-mode estimation strategies for saved tensors."""
+
+
+def validate_backward_mode(mode: str) -> str:
+    """Validate and normalize a backward-mode string.
+
+    Args:
+        mode: The raw backward-mode string (case-insensitive).
+
+    Returns:
+        The lowercased, validated backward-mode string.
+
+    Raises:
+        ValueError: If *mode* is not one of the entries in
+            :data:`VALID_BACKWARD_MODES`.
+    """
+    normalized = mode.lower()
+    if normalized not in VALID_BACKWARD_MODES:
+        raise ValueError(f"Unsupported backward_mode {mode!r}. Must be one of: {', '.join(VALID_BACKWARD_MODES)}")
+    return normalized
+
 
 def validate_output_format(fmt: str) -> str:
     """Validate and normalize an output format string.
@@ -31,4 +53,10 @@ def validate_output_format(fmt: str) -> str:
     return normalized
 
 
-__all__ = ["ProfileConfig", "VALID_OUTPUT_FORMATS", "validate_output_format"]
+__all__ = [
+    "ProfileConfig",
+    "VALID_OUTPUT_FORMATS",
+    "VALID_BACKWARD_MODES",
+    "validate_output_format",
+    "validate_backward_mode",
+]
