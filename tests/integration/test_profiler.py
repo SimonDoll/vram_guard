@@ -80,7 +80,14 @@ class TestProfileSimpleModelJson:
         report: Report = profile(json_config)
         parsed = json.loads(report.formatted_output)  # type: ignore[arg-type]
         breakdown = parsed["breakdown"]
-        for key in ("parameters", "gradients", "optimizer_states", "activations", "activations_backward", "total"):
+        for key in (
+            "parameters",
+            "gradients",
+            "optimizer_states",
+            "activations_forward",
+            "activations_backward",
+            "total",
+        ):
             assert key in breakdown
             assert isinstance(breakdown[key], int)
 
@@ -89,7 +96,11 @@ class TestProfileSimpleModelJson:
         parsed = json.loads(report.formatted_output)  # type: ignore[arg-type]
         b = parsed["breakdown"]
         assert b["total"] == (
-            b["parameters"] + b["gradients"] + b["optimizer_states"] + b["activations"] + b["activations_backward"]
+            b["parameters"]
+            + b["gradients"]
+            + b["optimizer_states"]
+            + b["activations_forward"]
+            + b["activations_backward"]
         )
 
 

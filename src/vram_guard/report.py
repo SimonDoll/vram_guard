@@ -129,7 +129,7 @@ def _format_json(report: Report) -> str:
         "parameters": b.parameters,
         "gradients": b.gradients,
         "optimizer_states": b.optimizer_states,
-        "activations": b.activations,
+        "activations_forward": b.activations,
         "master_weights": b.master_weights,
         "total": b.total,
     }
@@ -137,7 +137,7 @@ def _format_json(report: Report) -> str:
         "parameters": human_readable_bytes(b.parameters),
         "gradients": human_readable_bytes(b.gradients),
         "optimizer_states": human_readable_bytes(b.optimizer_states),
-        "activations": human_readable_bytes(b.activations),
+        "activations_forward": human_readable_bytes(b.activations),
         "master_weights": human_readable_bytes(b.master_weights),
         "total": human_readable_bytes(b.total),
     }

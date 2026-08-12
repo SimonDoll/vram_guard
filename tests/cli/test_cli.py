@@ -56,7 +56,7 @@ class TestProfileJson:
         data = json.loads(result.stdout)  # type: ignore[union-attr]
         assert "breakdown" in data
         breakdown = data["breakdown"]
-        for key in ("parameters", "gradients", "optimizer_states", "activations", "total"):
+        for key in ("parameters", "gradients", "optimizer_states", "activations_forward", "total"):
             assert key in breakdown
 
     def test_json_contains_flops_or_note(self, script_runner: ScriptRunner) -> None:
@@ -302,4 +302,4 @@ class TestProfileDistributed:
         )
         baseline_data = json.loads(baseline_result.stdout)  # type: ignore[union-attr]
         checkpointed_data = json.loads(checkpointed_result.stdout)  # type: ignore[union-attr]
-        assert checkpointed_data["breakdown"]["activations"] < baseline_data["breakdown"]["activations"]
+        assert checkpointed_data["breakdown"]["activations_forward"] < baseline_data["breakdown"]["activations_forward"]
