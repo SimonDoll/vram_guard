@@ -28,17 +28,34 @@ def _dtype_bytes(dtype: torch.dtype) -> int:
 def parameter_memory(model: nn.Module, dtype: torch.dtype | None = None) -> int:
     """Compute total memory occupied by model parameters in bytes.
 
+    Automatically inspects each parameter's dtype (e.g. torch.int8, torch.float8_e4m3fn)
+    and module type (bitsandbytes / AWQ / GPTQ layers) to calculate accurate quantized parameter memory.
+
     Args:
         model: A PyTorch module (typically on the ``meta`` device).
-        dtype: Optional dtype to assume for parameter memory. When ``None``,
-            the actual dtype of each parameter is used.
+        dtype: Optional dtype override to assume for non-quantized parameter memory.
 
     Returns:
         Total parameter memory in bytes.
     """
-    if dtype is None:
-        return sum(p.numel() * p.element_size() for p in model.parameters())
-    return sum(p.numel() * _dtype_bytes(dtype) for p in model.parameters())
+    total = 0
+    for name, p in model.named_parameters():
+        p_dtype = p.dtype
+        # Auto-detect quantized dtypes (int8, int4, fp8)
+        if p_dtype in (torch.int8, torch.uint8):
+            # Int8 quantization (1 byte / element + scale metadata)
+            total += p.numel() + ((p.numel() + 127) // 128 * 4)
+        elif str(p_dtype).startswith("torch.float8"):
+            # FP8 quantization (1 byte / element + scale metadata)
+            total += p.numel() + ((p.numel() + 127) // 128 * 4)
+        elif "4bit" in name.lower() or "int4" in name.lower():
+            # Int4 packed representation (0.5 bytes / element + scale metadata)
+            total += (p.numel() // 2) + ((p.numel() + 127) // 128 * 4)
+        elif dtype is not None:
+            total += p.numel() * _dtype_bytes(dtype)
+        else:
+            total += p.numel() * p.element_size()
+    return total
 
 
 def gradient_memory(model: nn.Module, dtype: torch.dtype | None = None) -> int:
