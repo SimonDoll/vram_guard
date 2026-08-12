@@ -124,13 +124,24 @@ def memory_breakdown(
     grads = gradient_memory(model, dtype=dtype)
     opt = optimizer_memory(model, optimizer=optimizer)
     mw = master_weights_memory(model) if master_weights else 0
+
+    base_params = None
+    adapter_params = None
+    has_peft = any("lora_" in n or "adapter" in n.lower() for n, p in model.named_parameters() if p.requires_grad)
+    if has_peft:
+        base_params = sum(p.numel() * p.element_size() for n, p in model.named_parameters() if not p.requires_grad)
+        adapter_params = sum(p.numel() * p.element_size() for n, p in model.named_parameters() if p.requires_grad)
+
     breakdown = MemoryBreakdown(
         parameters=params,
+        base_parameters=base_params,
+        adapter_parameters=adapter_params,
         gradients=grads,
         optimizer_states=opt,
         master_weights=mw,
         activations=0,
     )
+
     if distributed_strategy is None or world_size <= 1:
         return breakdown
     return apply_sharding(

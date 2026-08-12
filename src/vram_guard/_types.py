@@ -61,6 +61,8 @@ class MemoryBreakdown:
     """
 
     parameters: int = 0
+    base_parameters: int | None = None
+    adapter_parameters: int | None = None
     gradients: int = 0
     optimizer_states: int = 0
     activations: int = 0

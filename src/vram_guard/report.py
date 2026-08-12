@@ -88,12 +88,21 @@ def format_report(report: Report, format: str = "markdown") -> str:
 def _format_markdown(report: Report) -> str:
     b = report.breakdown
     distributed = b.world_size > 1
-    rows: list[tuple[str, str]] = [
-        ("Parameters", _format_memory_cell(b.parameters)),
-        ("Gradients", _format_memory_cell(b.gradients)),
-        ("Optimizer States", _format_memory_cell(b.optimizer_states)),
-        ("Activations", _format_memory_cell(b.activations)),
-    ]
+    rows: list[tuple[str, str]] = []
+    if b.base_parameters is not None and b.adapter_parameters is not None:
+        rows.append(("Parameters (Base Frozen)", _format_memory_cell(b.base_parameters)))
+        rows.append(("Parameters (Adapter Trainable)", _format_memory_cell(b.adapter_parameters)))
+    else:
+        rows.append(("Parameters", _format_memory_cell(b.parameters)))
+
+    rows.extend(
+        [
+            ("Gradients", _format_memory_cell(b.gradients)),
+            ("Optimizer States", _format_memory_cell(b.optimizer_states)),
+            ("Activations", _format_memory_cell(b.activations)),
+        ]
+    )
+
     if b.master_weights > 0:
         rows.append(("Master Weights", _format_memory_cell(b.master_weights)))
     if b.flops is not None:
