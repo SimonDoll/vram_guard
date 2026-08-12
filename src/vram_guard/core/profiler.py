@@ -243,7 +243,8 @@ def _reconstruct_inputs(
         leaf_dtype = _parse_dtype(dtype_str)
         if dtype is not None:
             leaf_dtype = dtype
-        return torch.empty(*shape, dtype=leaf_dtype, device=device)
+        requires_grad = leaf_dtype.is_floating_point or leaf_dtype.is_complex
+        return torch.empty(*shape, dtype=leaf_dtype, device=device, requires_grad=requires_grad)
     if isinstance(schema, dict) and _PRIMITIVE_MARKER_KEY in schema:
         # Leaf: primitive marker — {"__vram_guard_primitive__": {"value": 0}}
         return schema[_PRIMITIVE_MARKER_KEY]["value"]

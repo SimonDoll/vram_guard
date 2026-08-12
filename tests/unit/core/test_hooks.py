@@ -212,14 +212,14 @@ def test_checkpointing_reduces_peak_activation_memory() -> None:
     tracker.attach(model)
 
     with GradientCheckpointingContext(tracker):
-        model(torch.randn(2, 10))
+        model(torch.randn(2, 10, requires_grad=True))
 
     checkpointed_peak = tracker.get_activation_memory()
     tracker.detach()
 
     tracker = ActivationTracker()
     tracker.attach(model)
-    model(torch.randn(2, 10))
+    model(torch.randn(2, 10, requires_grad=True))
     baseline_peak = tracker.get_activation_memory()
     tracker.detach()
 
@@ -233,7 +233,7 @@ def test_checkpointing_keeps_block_output() -> None:
     tracker.attach(model)
 
     with GradientCheckpointingContext(tracker):
-        model(torch.randn(2, 10))
+        model(torch.randn(2, 10, requires_grad=True))
 
     # Block output: 2 * 20 * 4 = 160
     # Head output: 2 * 1 * 4 = 8
