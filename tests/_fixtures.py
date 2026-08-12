@@ -72,6 +72,7 @@ class _CheckpointedModel(nn.Module):
 
     def __init__(self) -> None:
         super().__init__()
+        self.stem = nn.Linear(10, 10)
         self.block = nn.Sequential(
             nn.Linear(10, 20),
             nn.ReLU(),
@@ -80,8 +81,7 @@ class _CheckpointedModel(nn.Module):
         self.head = nn.Linear(20, 1)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        if not x.requires_grad:
-            x = x.requires_grad_()
+        x = self.stem(x)
         x = torch.utils.checkpoint.checkpoint(self.block, x, use_reentrant=False)
         return self.head(x)
 
