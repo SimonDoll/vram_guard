@@ -128,7 +128,7 @@ def memory_breakdown(
         gradients=grads,
         optimizer_states=opt,
         master_weights=mw,
-        activations=0,
+        activations_forward=0,
     )
     if distributed_strategy is None or world_size <= 1:
         return breakdown

@@ -16,7 +16,7 @@ def base_breakdown() -> MemoryBreakdown:
         parameters=100,
         gradients=100,
         optimizer_states=200,
-        activations=50,
+        activations_forward=50,
     )
 
 
@@ -25,7 +25,7 @@ def test_markdown_includes_flops_row_when_available() -> None:
         parameters=100,
         gradients=100,
         optimizer_states=200,
-        activations=50,
+        activations_forward=50,
         flops=1_234_567,
     )
     report = Report(breakdown=breakdown)
@@ -46,7 +46,7 @@ def test_json_includes_flops_when_available() -> None:
         parameters=100,
         gradients=100,
         optimizer_states=200,
-        activations=50,
+        activations_forward=50,
         flops=1_234_567,
     )
     report = Report(breakdown=breakdown)
@@ -69,7 +69,7 @@ def test_markdown_includes_backward_row_with_margin() -> None:
         parameters=100,
         gradients=100,
         optimizer_states=200,
-        activations=50,
+        activations_forward=50,
         activations_backward=328,
         activations_backward_pct=15,
     )
@@ -89,7 +89,7 @@ def test_json_includes_backward_keys_when_present() -> None:
         parameters=100,
         gradients=100,
         optimizer_states=200,
-        activations=50,
+        activations_forward=50,
         activations_backward=328,
         activations_backward_pct=15,
     )

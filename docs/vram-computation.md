@@ -10,7 +10,7 @@ The profiler walks the module graph, tracks activation sizes via forward hooks, 
 
 ## The components
 
-`MemoryBreakdown` carries byte counts for `parameters`, `gradients`, `optimizer_states`, `master_weights` (when enabled), `activations`, and `activations_backward` (when a backward mode is active).
+`MemoryBreakdown` carries byte counts for `parameters`, `gradients`, `optimizer_states`, `master_weights` (when enabled), `activations_forward`, and `activations_backward` (when a backward mode is active).
 
 ### Parameters
 
@@ -81,7 +81,7 @@ The tensors autograd saves for the backward pass. Measured by `SavedTensorTracke
 ### Total
 
 ```python
-parameters + gradients + optimizer_states + master_weights + activations + activations_backward
+parameters + gradients + optimizer_states + master_weights + activations_forward + activations_backward
 ```
 
 This is the `MemoryBreakdown.total` property.

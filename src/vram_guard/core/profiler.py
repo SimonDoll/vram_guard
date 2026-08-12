@@ -128,7 +128,7 @@ def profile(config: ProfileConfig) -> Report:
     )
     breakdown = dataclasses.replace(
         breakdown,
-        activations=activation_mem,
+        activations_forward=activation_mem,
         activations_backward=backward_bytes,
         activations_backward_pct=backward_pct,
         flops=flops,

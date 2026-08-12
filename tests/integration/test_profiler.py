@@ -41,7 +41,7 @@ class TestProfileSimpleModelMarkdown:
 
     def test_activations_are_positive(self, simple_profile_config: ProfileConfig) -> None:
         report: Report = profile(simple_profile_config)
-        assert report.breakdown.activations > 0
+        assert report.breakdown.activations_forward > 0
 
     def test_formatted_output_is_markdown_table(self, simple_profile_config: ProfileConfig) -> None:
         report: Report = profile(simple_profile_config)
@@ -122,7 +122,7 @@ class TestProfileTupleOutputModel:
         report: Report = profile(config)
         assert report.breakdown.total > 0
         assert report.breakdown.parameters > 0
-        assert report.breakdown.activations > 0
+        assert report.breakdown.activations_forward > 0
         assert report.formatted_output is not None
         assert len(report.formatted_output) > 0
 
@@ -152,8 +152,8 @@ class TestActivationPeakVsCumulative:
             model(inputs)
             cumulative_tracker.detach()
 
-        assert peak_report.breakdown.activations > 0
-        assert peak_report.breakdown.activations < cumulative_tracker.get_activation_memory()
+        assert peak_report.breakdown.activations_forward > 0
+        assert peak_report.breakdown.activations_forward < cumulative_tracker.get_activation_memory()
 
 
 # ------------------------------------------------------------------
@@ -362,7 +362,7 @@ class TestProfileSampleMode:
         )
         report: Report = profile(config)
         assert report.breakdown.total > 0
-        assert report.breakdown.activations > 0
+        assert report.breakdown.activations_forward > 0
         assert report.formatted_output is not None
         assert len(report.formatted_output) > 0
         _assert_flops_or_note(report)
@@ -385,7 +385,7 @@ class TestProfileGradientCheckpointing:
         )
         baseline_report = profile(baseline_config)
         checkpointed_report = profile(checkpointed_config)
-        assert checkpointed_report.breakdown.activations < baseline_report.breakdown.activations
+        assert checkpointed_report.breakdown.activations_forward < baseline_report.breakdown.activations_forward
 
 
 class TestProfileSchemaWithPrimitives:
@@ -401,7 +401,7 @@ class TestProfileSchemaWithPrimitives:
         )
         report: Report = profile(config)
         assert report.breakdown.total > 0
-        assert report.breakdown.activations > 0
+        assert report.breakdown.activations_forward > 0
         assert report.formatted_output is not None
         _assert_flops_or_note(report)
 

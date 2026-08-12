@@ -177,7 +177,7 @@ def test_memory_breakdown_total_equals_sum() -> None:
         model = nn.Linear(10, 20)
     bd = memory_breakdown(model)
     assert isinstance(bd, MemoryBreakdown)
-    assert bd.total == bd.parameters + bd.gradients + bd.optimizer_states + bd.activations
+    assert bd.total == bd.parameters + bd.gradients + bd.optimizer_states + bd.activations_forward
 
 
 def test_memory_breakdown_exact_values() -> None:
@@ -187,7 +187,7 @@ def test_memory_breakdown_exact_values() -> None:
     assert bd.parameters == 880
     assert bd.gradients == 880
     assert bd.optimizer_states == 1760
-    assert bd.activations == 0
+    assert bd.activations_forward == 0
     assert bd.total == 880 + 880 + 1760 + 0
 
 

@@ -125,7 +125,7 @@ def apply_sharding(
     return dataclasses.replace(
         breakdown,
         world_size=world_size,
-        activations=breakdown.activations,
+        activations_forward=breakdown.activations_forward,
         flops=breakdown.flops,
         **per_device,
     )

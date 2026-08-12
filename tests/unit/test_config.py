@@ -50,7 +50,7 @@ def test_memory_breakdown_backward_defaults() -> None:
 def test_memory_breakdown_total_includes_backward() -> None:
     breakdown = MemoryBreakdown(
         parameters=100,
-        activations=200,
+        activations_forward=200,
         activations_backward=50,
     )
     assert breakdown.total == 350

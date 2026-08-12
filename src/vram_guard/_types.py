@@ -64,7 +64,7 @@ class MemoryBreakdown:
     parameters: int = 0
     gradients: int = 0
     optimizer_states: int = 0
-    activations: int = 0
+    activations_forward: int = 0
     activations_backward: int = 0
     activations_backward_pct: int | None = None
     master_weights: int = 0
@@ -77,7 +77,7 @@ class MemoryBreakdown:
             self.parameters
             + self.gradients
             + self.optimizer_states
-            + self.activations
+            + self.activations_forward
             + self.activations_backward
             + self.master_weights
         )
