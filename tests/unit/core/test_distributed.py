@@ -186,3 +186,22 @@ def test_memory_breakdown_none_strategy_ignores_world_size() -> None:
     bd = memory_breakdown(model, distributed_strategy="none", world_size=4)
     assert bd.parameters == 880
     assert bd.world_size == 1
+
+
+def test_apply_sharding_tensor_parallelism() -> None:
+    bd = _simple_breakdown()
+    result = apply_sharding(bd, DistributedStrategy.TENSOR_PARALLELISM, world_size=4)
+    assert result.parameters == 1000 // 4
+    assert result.gradients == 800 // 4
+    assert result.optimizer_states == 600 // 4
+    assert result.activations_forward == 200 // 4
+
+
+def test_apply_sharding_pipeline_parallelism() -> None:
+    bd = _simple_breakdown()
+    result = apply_sharding(bd, DistributedStrategy.PIPELINE_PARALLELISM, world_size=4)
+    assert result.parameters == 1000 // 4
+    assert result.gradients == 800 // 4
+    assert result.optimizer_states == 600 // 4
+    assert result.activations_forward == 200 // 4
+
