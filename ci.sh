@@ -19,10 +19,10 @@ uv run ruff format .
 echo "==> Re-running ruff check after format"
 uv run ruff check .
 
-echo "==> Running tests"
-uv run pytest tests/unit tests/integration tests/cli
-
 echo "==> Running pyright"
 uv run pyright
+
+echo "==> Running tests"
+uv run pytest tests/unit tests/integration tests/cli
 
 echo "==> All checks passed"
