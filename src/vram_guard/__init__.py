@@ -11,6 +11,7 @@ from vram_guard._types import BatchSchema, MemoryBreakdown, ProfileConfig, Repor
 from vram_guard.builder import build_model
 from vram_guard.capture import (
     capture_batch_schema,
+    create_batch_schema,
     load_batch_schema,
     load_sample_input,
     save_batch_schema,
@@ -29,6 +30,7 @@ __all__ = [
     "__version__",
     "build_model",
     "capture_batch_schema",
+    "create_batch_schema",
     "format_report",
     "load_batch_schema",
     "load_sample_input",

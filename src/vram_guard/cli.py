@@ -10,7 +10,7 @@ from typing import Any
 import click
 from omegaconf.errors import OmegaConfBaseException
 
-from vram_guard.capture import load_batch_schema
+from vram_guard.capture import create_batch_schema, load_batch_schema
 from vram_guard.core.config import VALID_BACKWARD_MODES, validate_output_format
 from vram_guard.core.config_loader import load_profile_config
 from vram_guard.core.distributed import SUPPORTED_DISTRIBUTED_STRATEGIES, DistributedStrategy
@@ -54,7 +54,19 @@ def cli() -> None:
     "input_path",
     default=None,
     metavar="PATH",
-    help="Path to the input file for the selected mode. Required without --profile-config.",
+    help="Path to the input file for the selected mode.",
+)
+@click.option(
+    "--shape",
+    default=None,
+    metavar="SHAPE",
+    help="Input tensor shape as comma-separated integers (e.g., '4,512' or '2,10').",
+)
+@click.option(
+    "--input-dtype",
+    default="float32",
+    metavar="DTYPE",
+    help="Input tensor dtype for --shape (default: 'float32').",
 )
 @click.option(
     "--optimizer",
@@ -123,6 +135,8 @@ def profile_command(
     model_config: str | None,
     mode: str | None,
     input_path: str | None,
+    shape: str | None,
+    input_dtype: str,
     optimizer: str | None,
     mixed_precision: str | None,
     master_weights: bool | None,
@@ -138,14 +152,25 @@ def profile_command(
         click.echo("Error: --factory is required when --profile-config is not provided.", err=True)
         raise click.exceptions.Exit(1)
 
+    batch_schema = None
     if profile_config is None and input_path is None:
-        click.echo("Error: --input is required when --profile-config is not provided.", err=True)
-        raise click.exceptions.Exit(1)
+        if shape is not None:
+            try:
+                parsed_shape = [int(dim.strip()) for dim in shape.split(",")]
+                batch_schema = create_batch_schema(shape=parsed_shape, dtype=input_dtype)
+            except Exception as exc:
+                click.echo(f"Error: Invalid --shape '{shape}': {exc}", err=True)
+                raise click.exceptions.Exit(1)
+
+        else:
+            click.echo("Error: Provide --input PATH or --shape SHAPE when --profile-config is omitted.", err=True)
+            raise click.exceptions.Exit(1)
 
     cli_overrides: dict[str, Any] = {
         key: value
         for key, value in {
             "model_factory": factory,
+            "batch_schema": batch_schema,
             "config_path": model_config,
             "input_mode": mode,
             "input_path": input_path,
