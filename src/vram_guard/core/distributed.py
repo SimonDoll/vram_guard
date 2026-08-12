@@ -23,6 +23,8 @@ class DistributedStrategy(str, Enum):
     DEEPSPEED_ZERO_3 = "deepspeed_zero_3"
     FSDP_FULL_SHARD = "fsdp_full_shard"
     FSDP_SHARD_GRAD_OP = "fsdp_shard_grad_op"
+    TENSOR_PARALLELISM = "tensor_parallelism"
+    PIPELINE_PARALLELISM = "pipeline_parallelism"
 
 
 SUPPORTED_DISTRIBUTED_STRATEGIES: tuple[str, ...] = tuple(DistributedStrategy)
@@ -66,8 +68,13 @@ def parse_distributed_strategy(raw: str | None) -> DistributedStrategy:
     if raw is None:
         return DistributedStrategy.NONE
     normalized = raw.strip().lower().replace("-", "_")
+    aliases = {
+        "tp": DistributedStrategy.TENSOR_PARALLELISM.value,
+        "pp": DistributedStrategy.PIPELINE_PARALLELISM.value,
+    }
+    canonical = aliases.get(normalized, normalized)
     try:
-        return DistributedStrategy(normalized)
+        return DistributedStrategy(canonical)
     except ValueError as exc:
         raise UnsupportedDistributedStrategyError(raw, SUPPORTED_DISTRIBUTED_STRATEGIES) from exc
 
@@ -128,7 +135,9 @@ def apply_sharding(
     return dataclasses.replace(
         breakdown,
         world_size=world_size,
-        activations_forward=breakdown.activations_forward,
+        activations_forward=breakdown.activations_forward // world_size
+        if parsed in (DistributedStrategy.TENSOR_PARALLELISM, DistributedStrategy.PIPELINE_PARALLELISM)
+        else breakdown.activations_forward,
         flops=breakdown.flops,
         **per_device,
     )
@@ -140,8 +149,6 @@ def apply_sharding(
 
 
 # Which MemoryBreakdown fields are divided by world_size for each strategy.
-# Activations are intentionally excluded because data parallelism replicates
-# the forward pass on every rank.
 _SHARDED_COMPONENTS: dict[DistributedStrategy, set[str]] = {
     DistributedStrategy.NONE: set(),
     DistributedStrategy.DEEPSPEED_ZERO_1: {"optimizer_states", "optimizer_intermediates"},
@@ -149,7 +156,15 @@ _SHARDED_COMPONENTS: dict[DistributedStrategy, set[str]] = {
     DistributedStrategy.DEEPSPEED_ZERO_3: {"parameters", "gradients", "optimizer_states", "optimizer_intermediates"},
     DistributedStrategy.FSDP_FULL_SHARD: {"parameters", "gradients", "optimizer_states", "optimizer_intermediates"},
     DistributedStrategy.FSDP_SHARD_GRAD_OP: {"gradients", "optimizer_states", "optimizer_intermediates"},
+    DistributedStrategy.TENSOR_PARALLELISM: {"parameters", "gradients", "optimizer_states", "optimizer_intermediates"},
+    DistributedStrategy.PIPELINE_PARALLELISM: {
+        "parameters",
+        "gradients",
+        "optimizer_states",
+        "optimizer_intermediates",
+    },
 }
+
 
 _DEEPSPEED_STRATEGIES: frozenset[DistributedStrategy] = frozenset(
     {
