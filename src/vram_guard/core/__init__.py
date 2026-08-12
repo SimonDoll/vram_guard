@@ -12,6 +12,7 @@ from __future__ import annotations
 from vram_guard._types import MemoryBreakdown, Report
 from vram_guard.core.config import ProfileConfig
 from vram_guard.core.hooks import ActivationTracker
+from vram_guard.core.optimizers import optimizer_intermediate_memory, optimizer_memory
 from vram_guard.core.profiler import profile
 
 __all__ = [
@@ -19,5 +20,7 @@ __all__ = [
     "MemoryBreakdown",
     "ProfileConfig",
     "Report",
+    "optimizer_intermediate_memory",
+    "optimizer_memory",
     "profile",
 ]

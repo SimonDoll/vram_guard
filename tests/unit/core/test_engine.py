@@ -167,6 +167,19 @@ def test_optimizer_memory_unsupported_raises() -> None:
         optimizer_memory(model, optimizer="rmsprop")
 
 
+def test_optimizer_intermediate_memory_values() -> None:
+    with init_meta_weights():
+        model = nn.Linear(10, 20)
+    from vram_guard.core.optimizers import optimizer_intermediate_memory
+
+    # Linear(10, 20) has 220 trainable elements. 4 bytes per elem = 880 B.
+    assert optimizer_intermediate_memory(model, optimizer="adamw") == 880
+    assert optimizer_intermediate_memory(model, optimizer="adam") == 880
+    assert optimizer_intermediate_memory(model, optimizer="adamw_8bit") == 880
+    assert optimizer_intermediate_memory(model, optimizer="sgd") == 0
+    assert optimizer_intermediate_memory(model, optimizer="adafactor") == 0
+
+
 # ---------------------------------------------------------------------------
 # memory_breakdown
 # ---------------------------------------------------------------------------

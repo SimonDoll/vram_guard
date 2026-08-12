@@ -124,6 +124,37 @@ def optimizer_memory(model: nn.Module, optimizer: str | Optimizer = Optimizer.AD
             assert_never(unreachable)
 
 
+def optimizer_intermediate_memory(model: nn.Module, optimizer: str | Optimizer = Optimizer.ADAMW) -> int:
+    """Compute memory required for temporary optimizer intermediate buffers in bytes.
+
+    During the optimizer update step, temporary memory is allocated to compute
+    parameter updates:
+    - ``adamw`` / ``adam`` / ``adamw_8bit``: temporary gradient/update buffers
+      equal to gradient memory (4 bytes per trainable parameter element).
+    - ``sgd`` / ``adafactor``: 0 bytes (updates computed in-place or negligible
+      extra memory).
+
+    Args:
+        model: A PyTorch module (typically on the ``meta`` device).
+        optimizer: Optimizer name or enum member. Defaults to ``adamw``.
+
+    Returns:
+        Temporary optimizer intermediate memory in bytes.
+
+    Raises:
+        UnsupportedOptimizerError: If *optimizer* is not supported.
+    """
+    parsed = optimizer if isinstance(optimizer, Optimizer) else parse_optimizer(optimizer)
+
+    match parsed:
+        case Optimizer.ADAMW | Optimizer.ADAM | Optimizer.ADAMW_8BIT:
+            return 4 * _num_trainable_elements(model)
+        case Optimizer.SGD | Optimizer.ADAFACTOR:
+            return 0
+        case unreachable:
+            assert_never(unreachable)
+
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------

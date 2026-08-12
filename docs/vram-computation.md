@@ -78,21 +78,27 @@ Measured by `ActivationTracker`, which registers forward hooks on every leaf mod
 
 The tensors autograd saves for the backward pass. Measured by `SavedTensorTracker` via `torch.autograd.graph.saved_tensors_hooks` on a real forward+backward pass (`backward_mode="cpu"`, error margin ±5%), or estimated analytically from the saved-tensor shapes without running a backward pass (`backward_mode="meta"`, error margin ±15%). The estimate is reported with its error margin; if estimation fails, the count falls back to 0 and a note is attached to the report.
 
-### Total
+### Optimizer intermediates
+
+Temporary buffers allocated during the optimizer update step (e.g. gradient casts, update step temporaries). Equal to 4 bytes per trainable element for `adam`, `adamw`, and `adamw_8bit`, and 0 for `sgd` and `adafactor`.
+
+### Total & Realistic Peak
 
 ```python
-parameters + gradients + optimizer_states + master_weights + activations_forward + activations_backward
+total = parameters + gradients + optimizer_states + master_weights + activations_forward + activations_backward
+
+peak_estimate = (
+    parameters
+    + master_weights
+    + optimizer_states
+    + max(
+        activations_forward + activations_backward,
+        gradients + optimizer_intermediates,
+    )
+)
 ```
 
-This is the `MemoryBreakdown.total` property.
-
-> **What "Total" does *not* mean.** The total is a worst-case capacity-planning
-> number: it sums every component as if all of them were resident at the same
-> time. The real peak is phase-dependent and lower — during the forward pass you
-> hold parameters plus live activations while saved tensors accumulate, and
-> during the backward pass you hold parameters, gradients, and optimizer states
-> while activations are freed. If your GPU fits this total, you will not OOM,
-> but you will see less in `nvidia-smi`.
+`MemoryBreakdown.total` is the worst-case capacity-planning upper bound. `MemoryBreakdown.peak_estimate` models the realistic peak VRAM based on PyTorch/HuggingFace execution phases (peak of forward/backward activation residency vs peak of optimizer update step temporaries). Actual GPU VRAM may be slightly higher due to CUDA context (~500 MB), memory fragmentation, or cuDNN/NCCL workspace buffers.
 
 ## FLOPs
 
