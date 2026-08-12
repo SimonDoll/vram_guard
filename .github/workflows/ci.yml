@@ -31,8 +31,8 @@ jobs:
       - name: Run ruff format check
         run: uv run ruff format . --check
 
-      - name: Run tests
-        run: uv run pytest tests/unit tests/integration tests/cli
-
       - name: Run pyright
         run: uv run pyright
+
+      - name: Run tests
+        run: uv run pytest tests/unit tests/integration tests/cli
