@@ -12,6 +12,8 @@ jobs:
   ci:
     if: github.event.pull_request.draft == false
     runs-on: ubuntu-latest
+    env:
+      ACTIONS_ALLOW_USE_UNSECURE_NODE_VERSION: "20"
 
     steps:
       - name: Checkout repository
