@@ -61,11 +61,12 @@ from vram_guard import profile, ProfileConfig, create_batch_schema
 # For single-tensor models:
 schema = create_batch_schema(shape=[2, 10], dtype="float32")
 
-# Or for multi-input models (e.g. HuggingFace):
+# Or for multi-input dict models:
 # schema = create_batch_schema(
 #     input_ids=([2, 512], "int64"),
 #     attention_mask=([2, 512], "int64"),
 # )
+
 
 config = ProfileConfig(
     model_factory="mymodule:build_model",
