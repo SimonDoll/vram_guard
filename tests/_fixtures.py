@@ -80,6 +80,8 @@ class _CheckpointedModel(nn.Module):
         self.head = nn.Linear(20, 1)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
+        if not x.requires_grad:
+            x = x.requires_grad_()
         x = torch.utils.checkpoint.checkpoint(self.block, x, use_reentrant=False)
         return self.head(x)
 

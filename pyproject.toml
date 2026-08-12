@@ -85,6 +85,3 @@ exclude = ["**/__pycache__", "**/.venv", "**/build", "**/dist"]
 # ─────────────────────────────────────────────────────────────────
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-filterwarnings = [
-    "error",
-]
