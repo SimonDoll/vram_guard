@@ -25,6 +25,7 @@ class Optimizer(str, Enum):
     SGD = "sgd"
     ADAFACTOR = "adafactor"
     ADAMW_8BIT = "adamw_8bit"
+    LION = "lion"
 
 
 SUPPORTED_OPTIMIZERS: tuple[str, ...] = tuple(Optimizer)
@@ -91,6 +92,7 @@ def optimizer_memory(model: nn.Module, optimizer: str | Optimizer = Optimizer.AD
     - ``adamw`` / ``adam``: 8 bytes per trainable element
       (first moment + second moment, both float32).
     - ``sgd``: 4 bytes per trainable element (momentum buffer, float32).
+    - ``lion``: 4 bytes per trainable element (single momentum buffer, float32).
     - ``adafactor``: factored second moment. For an ``n``-dimensional parameter
       with ``shape = (d_0, ..., d_{n-1})``:
 
@@ -114,8 +116,8 @@ def optimizer_memory(model: nn.Module, optimizer: str | Optimizer = Optimizer.AD
     match parsed:
         case Optimizer.ADAMW | Optimizer.ADAM:
             return _adam_or_adamw_memory(model)
-        case Optimizer.SGD:
-            return _sgd_memory(model)
+        case Optimizer.SGD | Optimizer.LION:
+            return _sgd_or_lion_memory(model)
         case Optimizer.ADAFACTOR:
             return _adafactor_memory(model)
         case Optimizer.ADAMW_8BIT:
@@ -129,7 +131,7 @@ def optimizer_intermediate_memory(model: nn.Module, optimizer: str | Optimizer =
 
     During the optimizer update step, temporary memory is allocated to compute
     parameter updates:
-    - ``adamw`` / ``adam`` / ``adamw_8bit``: temporary gradient/update buffers
+    - ``adamw`` / ``adam`` / ``adamw_8bit`` / ``lion``: temporary gradient/update buffers
       equal to gradient memory (4 bytes per trainable parameter element).
     - ``sgd`` / ``adafactor``: 0 bytes (updates computed in-place or negligible
       extra memory).
@@ -147,7 +149,7 @@ def optimizer_intermediate_memory(model: nn.Module, optimizer: str | Optimizer =
     parsed = optimizer if isinstance(optimizer, Optimizer) else parse_optimizer(optimizer)
 
     match parsed:
-        case Optimizer.ADAMW | Optimizer.ADAM | Optimizer.ADAMW_8BIT:
+        case Optimizer.ADAMW | Optimizer.ADAM | Optimizer.ADAMW_8BIT | Optimizer.LION:
             return 4 * _num_trainable_elements(model)
         case Optimizer.SGD | Optimizer.ADAFACTOR:
             return 0
@@ -169,8 +171,8 @@ def _adam_or_adamw_memory(model: nn.Module) -> int:
     return 8 * _num_trainable_elements(model)
 
 
-def _sgd_memory(model: nn.Module) -> int:
-    # SGD with momentum stores one float32 momentum buffer per trainable element.
+def _sgd_or_lion_memory(model: nn.Module) -> int:
+    # SGD with momentum and LION store one float32 momentum buffer per trainable element.
     return 4 * _num_trainable_elements(model)
 
 

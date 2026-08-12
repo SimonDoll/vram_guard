@@ -141,6 +141,12 @@ def test_optimizer_memory_adam_linear() -> None:
     assert optimizer_memory(model, optimizer="adam") == 1760
 
 
+def test_optimizer_memory_lion_linear() -> None:
+    with init_meta_weights():
+        model = nn.Linear(10, 20)
+    assert optimizer_memory(model, optimizer="lion") == 880
+
+
 def test_optimizer_memory_adafactor_linear() -> None:
     # Adafactor stores a factored second moment:
     # weight (10, 20) -> 4 * (10 + 20) = 120
