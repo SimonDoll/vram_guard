@@ -44,7 +44,8 @@ def parameter_memory(model: nn.Module, dtype: torch.dtype | None = None) -> int:
 def gradient_memory(model: nn.Module, dtype: torch.dtype | None = None) -> int:
     """Compute memory required for gradients in bytes.
 
-    Only parameters with ``requires_grad=True`` are counted.
+    Only parameters with ``requires_grad=True`` (e.g. PEFT / LoRA adapter parameters)
+    are counted. Frozen parameters (``requires_grad=False``) are automatically excluded.
 
     Args:
         model: A PyTorch module (typically on the ``meta`` device).
@@ -62,8 +63,8 @@ def gradient_memory(model: nn.Module, dtype: torch.dtype | None = None) -> int:
 def master_weights_memory(model: nn.Module) -> int:
     """Compute float32 master-weight memory for mixed-precision training.
 
-    Most AMP training loops keep an fp32 copy of every trainable parameter.
-    This costs 4 bytes per trainable parameter element.
+    Only parameters with ``requires_grad=True`` require master weight copies.
+    Frozen base parameters in PEFT / LoRA fine-tuning do not allocate master weights.
 
     Args:
         model: A PyTorch module (typically on the ``meta`` device).

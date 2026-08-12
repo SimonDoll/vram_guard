@@ -26,7 +26,15 @@ Every parameter is counted with its dtype size (4 B for float32).
 sum(p.numel() * p.element_size() for p in model.parameters() if p.requires_grad)
 ```
 
-Same sum, but only for parameters with `requires_grad=True`. Frozen params are excluded.
+Same sum, but only for parameters with `requires_grad=True`. Frozen parameters are automatically excluded.
+
+#### PEFT / LoRA / QLoRA Fine-Tuning Support
+
+When profiling PEFT or LoRA models (where base model weights are frozen and only small adapter layers are trained):
+- **Base Parameters**: Counted towards overall static model weight storage (`MemoryBreakdown.parameters`).
+- **Adapter Gradients & Optimizer States**: `vram_guard` automatically restricts gradient memory, master weights, and optimizer state allocation strictly to trainable adapter elements (`requires_grad=True`), accurately reflecting true GPU fine-tuning memory footprint.
+- **`compute_peft_memory()`**: Available in `vram_guard.core.peft` for explicit breakdown between base and adapter parameters.
+
 
 ### Optimizer states
 
