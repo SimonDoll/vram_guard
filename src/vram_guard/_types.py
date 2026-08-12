@@ -64,6 +64,7 @@ class MemoryBreakdown:
     parameters: int = 0
     gradients: int = 0
     optimizer_states: int = 0
+    optimizer_intermediates: int = 0
     activations_forward: int = 0
     activations_backward: int = 0
     activations_backward_pct: int | None = None
@@ -81,6 +82,32 @@ class MemoryBreakdown:
             + self.activations_backward
             + self.master_weights
         )
+
+    @property
+    def peak_estimate(self) -> int:
+        """Realistic peak VRAM during a training step.
+
+        Uses the HuggingFace/PyTorch phase model: peak is the larger of the
+        forward phase (parameters, optimizer state, master weights, and all
+        activations/saved tensors) and the optimizer step phase (parameters,
+        optimizer state, master weights, gradients, and optimizer intermediates).
+        These two phases do not peak simultaneously, so this is never larger
+        than :attr:`total`.
+        """
+        return (
+            self.parameters
+            + self.master_weights
+            + self.optimizer_states
+            + max(
+                self.activations_forward + self.activations_backward,
+                self.gradients + self.optimizer_intermediates,
+            )
+        )
+
+    @property
+    def cluster_peak_estimate(self) -> int:
+        """Aggregate realistic peak across all ranks in bytes."""
+        return self.peak_estimate * self.world_size
 
     @property
     def cluster_total(self) -> int:
