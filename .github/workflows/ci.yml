@@ -21,17 +21,24 @@ jobs:
         uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
+          cache-suffix: "py310"
 
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.10"
 
-      - name: Run pre-commit hooks (linter / code quality)
-        uses: pre-commit/action@v3.0.1
-
       - name: Install dependencies
-        run: uv sync --frozen || uv sync
+        run: uv sync --frozen
+
+      - name: Run ruff check
+        run: uv run ruff check .
+
+      - name: Run ruff format check
+        run: uv run ruff format . --check
 
       - name: Run tests
-        run: uv run pytest
+        run: uv run pytest tests/unit tests/integration tests/cli
+
+      - name: Run pyright
+        run: uv run pyright
