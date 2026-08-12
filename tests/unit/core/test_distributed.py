@@ -204,4 +204,3 @@ def test_apply_sharding_pipeline_parallelism() -> None:
     assert result.gradients == 800 // 4
     assert result.optimizer_states == 600 // 4
     assert result.activations_forward == 200 // 4
-
