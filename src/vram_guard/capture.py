@@ -115,8 +115,45 @@ def load_sample_input(path: str | Path) -> Any:
     return pickle.loads(Path(path).read_bytes())
 
 
+def create_batch_schema(
+    shape: list[int] | tuple[int, ...] | None = None,
+    dtype: str | torch.dtype = "torch.float32",
+    **named_tensors: tuple[list[int] | tuple[int, ...], str | torch.dtype],
+) -> BatchSchema:
+    """Create a JSON-compatible batch schema dict without instantiating tensors.
+
+    Args:
+        shape: Shape list or tuple for a single-tensor input (e.g. ``[4, 10]``).
+        dtype: PyTorch dtype or string representation (e.g. ``"torch.float32"``).
+        named_tensors: Key-value mapping of tensor names to ``(shape, dtype)`` tuples
+            for dict-based inputs (e.g. ``input_ids=([4, 512], "int64")``).
+
+    Returns:
+        A :class:`BatchSchema` dict compatible with :func:`vram_guard.core.profiler.profile`.
+
+    Raises:
+        ValueError: If neither *shape* nor *named_tensors* are provided.
+    """
+
+    def _normalize_dtype(d: str | torch.dtype) -> str:
+        s = str(d)
+        return s if s.startswith("torch.") else f"torch.{s}"
+
+    if named_tensors:
+        return {
+            name: {"shape": list(tensor_spec[0]), "dtype": _normalize_dtype(tensor_spec[1])}
+            for name, tensor_spec in named_tensors.items()
+        }
+
+    if shape is not None:
+        return {"shape": list(shape), "dtype": _normalize_dtype(dtype)}
+
+    raise ValueError("Must provide either 'shape' or named tensor keyword arguments to create_batch_schema().")
+
+
 __all__ = [
     "capture_batch_schema",
+    "create_batch_schema",
     "load_batch_schema",
     "load_sample_input",
     "save_batch_schema",

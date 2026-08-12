@@ -14,6 +14,16 @@ Requires Python 3.10+ and PyTorch 2.0+.
 
 ## Quick start
 
+Profile directly from the terminal without creating any input files:
+
+```bash
+vguard profile \
+  --factory mymodule:build_model \
+  --shape 2,10
+```
+
+Or pass a JSON batch schema file:
+
 ```bash
 vguard profile \
   --factory mymodule:build_model \
@@ -38,18 +48,18 @@ JSON output:
 ```bash
 vguard profile \
   --factory mymodule:build_model \
-  --input batch_schema.json \
+  --shape 2,10 \
   --format json
 ```
 
 ## Python API
 
 ```python
-from vram_guard import profile, ProfileConfig
+from vram_guard import profile, ProfileConfig, create_batch_schema
 
 config = ProfileConfig(
     model_factory="mymodule:build_model",
-    batch_schema={"shape": [2, 10], "dtype": "torch.float32"},
+    batch_schema=create_batch_schema(shape=[2, 10], dtype="float32"),
     optimizer="adamw",
     output_format="markdown",
 )
@@ -59,6 +69,7 @@ print(f"Total: {report.breakdown.total} bytes")
 ```
 
 The profiler uses `torch.device("meta")` so that all tensor allocations are shape-only — a model with billions of parameters uses near-zero real RAM. The profiler walks the module graph, tracks activation sizes via forward hooks, and computes the analytical memory requirements for the backward pass.
+
 
 See [docs/vram-computation.md](docs/vram-computation.md) for how the memory math works.
 
