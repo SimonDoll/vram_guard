@@ -92,7 +92,7 @@ def _format_markdown(report: Report) -> str:
         ("Parameters", _format_memory_cell(b.parameters)),
         ("Gradients", _format_memory_cell(b.gradients)),
         ("Optimizer States", _format_memory_cell(b.optimizer_states)),
-        ("Activations", _format_memory_cell(b.activations)),
+        ("Activations (Forward)", _format_memory_cell(b.activations)),
     ]
     if b.activations_backward > 0:
         backward_cell = _format_memory_cell(b.activations_backward)

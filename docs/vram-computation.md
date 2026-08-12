@@ -8,9 +8,9 @@ The model is built inside `init_meta_weights()` on `torch.device("meta")`, so ev
 
 The profiler walks the module graph, tracks activation sizes via forward hooks, and computes the analytical memory requirements for the backward pass.
 
-## The four components
+## The components
 
-`MemoryBreakdown` carries four byte counts: `parameters`, `gradients`, `optimizer_states`, and `activations`.
+`MemoryBreakdown` carries byte counts for `parameters`, `gradients`, `optimizer_states`, `master_weights` (when enabled), `activations`, and `activations_backward` (when a backward mode is active).
 
 ### Parameters
 
@@ -70,17 +70,29 @@ float32 scale per 2048-element block per state:
 These are fixed byte counts, not dtype-scaled, because optimizer states are
 stored in their own representation regardless of the parameter dtype.
 
-### Activations
+### Activations (forward)
 
 Measured by `ActivationTracker`, which registers forward hooks on every leaf module (a module with no children, found via `named_modules()` + `len(list(module.children())) == 0`) and accumulates `numel() * element_size()` of each output tensor. It handles single tensors, tuple/list of tensors, and nested dict outputs via the recursive `_extract_tensors`. A per-layer breakdown is available through `per_layer_memory()`.
+
+### Activations (backward)
+
+The tensors autograd saves for the backward pass. Measured by `SavedTensorTracker` via `torch.autograd.graph.saved_tensors_hooks` on a real forward+backward pass (`backward_mode="cpu"`, error margin ±5%), or estimated analytically from the saved-tensor shapes without running a backward pass (`backward_mode="meta"`, error margin ±15%). The estimate is reported with its error margin; if estimation fails, the count falls back to 0 and a note is attached to the report.
 
 ### Total
 
 ```python
-parameters + gradients + optimizer_states + activations
+parameters + gradients + optimizer_states + master_weights + activations + activations_backward
 ```
 
 This is the `MemoryBreakdown.total` property.
+
+> **What "Total" does *not* mean.** The total is a worst-case capacity-planning
+> number: it sums every component as if all of them were resident at the same
+> time. The real peak is phase-dependent and lower — during the forward pass you
+> hold parameters plus live activations while saved tensors accumulate, and
+> during the backward pass you hold parameters, gradients, and optimizer states
+> while activations are freed. If your GPU fits this total, you will not OOM,
+> but you will see less in `nvidia-smi`.
 
 ## FLOPs
 
@@ -90,13 +102,14 @@ FLOPs are a bonus metric, not memory. They are counted during the forward pass v
 
 A model with 964 B of float32 parameters that are all trainable:
 
-| Component        | Bytes | Derivation |
-|------------------|-------|------------|
-| Parameters       | 964   | 241 elements × 4 B |
-| Gradients        | 964   | same, all trainable |
-| Optimizer States | 1,928 | 8 B × 241 elements |
-| Activations      | 328   | measured by hooks |
-| **Total**        | 4,184 | sum of the above |
+| Component             | Bytes | Derivation |
+|-----------------------|-------|------------|
+| Parameters            | 964   | 241 elements × 4 B |
+| Gradients             | 964   | same, all trainable |
+| Optimizer States      | 1,928 | 8 B × 241 elements |
+| Activations (Forward) | 328   | measured by hooks |
+| Activations (Backward)| 164   | meta estimate, ±15% |
+| **Total**             | 4,348 | worst-case sum |
 
 ## Limitations
 
