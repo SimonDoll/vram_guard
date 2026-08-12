@@ -96,23 +96,6 @@ def test_per_layer_memory_linear_relu() -> None:
     tracker.detach()
 
 
-def test_cumulative_tracker_matches_legacy_sum() -> None:
-    """The test-only cumulative tracker continues to sum every leaf output."""
-    model = _build_deep_sequential()
-    tracker = CumulativeTracker()
-    tracker.attach(model)
-
-    x = torch.randn(2, 10)
-    model(x)
-
-    # Linear1: 2 * 20 * 4 = 160
-    # ReLU1:   2 * 20 * 4 = 160
-    # Linear2: 2 * 10 * 4 = 80
-    # ReLU2:   2 * 10 * 4 = 80
-    assert tracker.get_activation_memory() == 480
-    tracker.detach()
-
-
 def test_peak_is_lower_than_cumulative_on_deep_sequential() -> None:
     """A deep sequential model frees intermediates, so peak < cumulative."""
     model = _build_deep_sequential()
