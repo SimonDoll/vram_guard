@@ -20,6 +20,14 @@ sum(p.numel() * p.element_size() for p in model.parameters())
 
 Every parameter is counted with its dtype size (4 B for float32).
 
+#### Quantized Parameters (Int8, Int4, FP8)
+
+For quantized models (e.g. `bitsandbytes`, `AWQ`, `GPTQ`, or native PyTorch Int8/FP8), parameters are auto-detected and calculated with specialized models:
+
+- **4-bit / Int4 Packing**: PyTorch lacks a native `torch.int4` dtype and packs two 4-bit elements into a single 8-bit container byte. `vram_guard` accounts for this packing ($0.5\text{ B / element}$) rather than raw container size.
+- **Quantization Metadata Overhead**: Includes per-block scale metadata ($4\text{ B}$ float32 scale per 128 elements).
+
+
 ### Gradients
 
 ```python
