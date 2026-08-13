@@ -93,7 +93,15 @@ Temporary buffers allocated during the optimizer update step (e.g. gradient cast
 ### Total & Realistic Peak
 
 ```python
-total = parameters + gradients + optimizer_states + master_weights + activations_forward + activations_backward + optimizer_intermediates
+total = (
+    parameters
+    + gradients
+    + optimizer_states
+    + master_weights
+    + activations_forward
+    + activations_backward
+    + optimizer_intermediates
+)
 
 peak_estimate = (
     parameters

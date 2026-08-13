@@ -109,7 +109,6 @@ def test_optimizer_intermediate_memory_values() -> None:
 
 
 def test_memory_breakdown_exact_values() -> None:
-
     with init_meta_weights():
         model = nn.Linear(10, 20)
     bd = memory_breakdown(model)
@@ -117,7 +116,7 @@ def test_memory_breakdown_exact_values() -> None:
     assert bd.gradients == 880
     assert bd.optimizer_states == 1760
     assert bd.activations_forward == 0
-    assert bd.total == 880 + 880 + 1760 + 0
+    assert bd.total == 880 + 880 + 1760 + 880 + 0
 
 
 def test_parameter_memory_bf16_is_half_fp32() -> None:
@@ -152,7 +151,7 @@ def test_memory_breakdown_master_weights_adds_fp32_copy() -> None:
         model = nn.Linear(10, 20)
     bd = memory_breakdown(model, dtype=torch.bfloat16, master_weights=True)
     assert bd.master_weights == 880
-    assert bd.total == 440 + 440 + 1760 + 880
+    assert bd.total == 440 + 440 + 1760 + 880 + 880
 
 
 def test_memory_breakdown_fp32_dtype_same_as_no_dtype() -> None:
