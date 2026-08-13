@@ -22,7 +22,7 @@ vguard profile \
   --shape 2,10
 ```
 
-For multi-input models (e.g. `input_ids`, `attention_mask`), pass a JSON batch schema file:
+For multi-input models (e.g. `input_ids`, `attention_mask`), pass a JSON batch schema file. The schema's keys are passed as keyword arguments to the model's `forward` (Hugging Face-style `forward(**batch)`):
 
 ```bash
 vguard profile \
@@ -61,7 +61,8 @@ from vram_guard import profile, ProfileConfig, create_batch_schema
 # For single-tensor models:
 schema = create_batch_schema(shape=[2, 10], dtype="float32")
 
-# Or for multi-input dict models:
+# Or for multi-input dict models — the dict keys are passed as keyword
+# arguments to the model's forward (HF-style forward(**batch)):
 # schema = create_batch_schema(
 #     input_ids=([2, 512], "int64"),
 #     attention_mask=([2, 512], "int64"),

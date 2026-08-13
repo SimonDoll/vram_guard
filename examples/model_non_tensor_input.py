@@ -15,13 +15,11 @@ class ModelNonTensorInput(nn.Module):
         self.relu = nn.ReLU()
         self.fc2 = nn.Linear(hidden_dim, num_classes)
 
-    def forward(self, inputs: dict) -> torch.Tensor:
-        # inputs = {"x": tensor, "label": str}
-        x = inputs["x"]
-        label = inputs["label"]  # non-tensor — used here for demo
-        # The label does not affect the forward pass, but a real model might
-        # embed it or use it for conditional logic.
-        _ = label  # suppress unused warning
+    def forward(self, x: torch.Tensor, label: str | None = None) -> torch.Tensor:
+        # label is a non-tensor input — used here for demo. It does not affect
+        # the forward pass, but a real model might embed it or use it for
+        # conditional logic.
+        self._last_label = label
         return self.fc2(self.relu(self.fc1(x)))
 
 

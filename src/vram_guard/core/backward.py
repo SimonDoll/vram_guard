@@ -122,9 +122,15 @@ def _iter_output_tensors(output: Any) -> Any:
 
 
 def _require_grad(obj: Any) -> Any:
-    """Return *obj* with every tensor marked as requiring gradients."""
+    """Return *obj* with every float or complex tensor marked as requiring gradients.
+
+    Integer tensors (e.g. ``input_ids`` in a HF-style batch) cannot require
+    gradients — ``requires_grad_`` raises for them — so they are returned as-is.
+    """
     if isinstance(obj, torch.Tensor):
-        return obj.requires_grad_(True)
+        if obj.is_floating_point() or obj.is_complex():
+            return obj.requires_grad_(True)
+        return obj
     if isinstance(obj, list):
         return [_require_grad(item) for item in obj]
     if isinstance(obj, tuple):
@@ -156,7 +162,7 @@ def _run_forward(model: nn.Module, inputs: Any) -> Any:
     if isinstance(inputs, tuple):
         return model(*inputs)
     if isinstance(inputs, dict):
-        return model(inputs)
+        return model(**inputs)
     raise TypeError(f"Unsupported input type for backward estimation: {type(inputs).__name__}")
 
 

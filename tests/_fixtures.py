@@ -88,6 +88,28 @@ def build_dict_output_model(config_path: str | None = None) -> nn.Module:
     return _DictOutputModel()
 
 
+class _DictInputModel(nn.Module):
+    """A tiny module whose forward takes named tensor kwargs (HF-style)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.head = nn.Linear(10, 3)
+
+    def forward(self, input_ids: torch.Tensor, attention_mask: torch.Tensor) -> torch.Tensor:
+        x = input_ids.float() * attention_mask
+        return self.head(x)
+
+
+def build_dict_input_model(config_path: str | None = None) -> nn.Module:
+    """Return a module whose forward accepts named tensor kwargs.
+
+    The *config_path* argument is accepted for signature compatibility with
+    :func:`vram_guard.builder.build_model` but is ignored.
+    """
+    del config_path  # unused
+    return _DictInputModel()
+
+
 class _CheckpointedModel(nn.Module):
     """A tiny model with one checkpointed block."""
 

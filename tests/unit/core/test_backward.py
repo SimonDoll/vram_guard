@@ -110,3 +110,16 @@ def test_cpu_mode_non_tensor_output_returns_zero() -> None:
 
     assert estimate.bytes_used == 0
     assert estimate.error_pct == 5
+
+
+def test_cpu_mode_accepts_dict_inputs() -> None:
+    model = build_model("tests._fixtures:build_dict_input_model")
+    inputs = {
+        "input_ids": torch.randint(0, 10, (2, 10), dtype=torch.int64),
+        "attention_mask": torch.rand(2, 10, dtype=torch.float32, requires_grad=True),
+    }
+
+    estimate = estimate_saved_tensors_cpu(model, inputs)
+
+    assert estimate.bytes_used > 0
+    assert estimate.error_pct == 5

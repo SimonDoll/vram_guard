@@ -14,7 +14,7 @@ import pytest
 import torch
 
 from vram_guard._types import BatchSchema, ProfileConfig, Report
-from vram_guard.capture import capture_batch_schema, save_sample_input
+from vram_guard.capture import capture_batch_schema, create_batch_schema, save_sample_input
 from vram_guard.core.profiler import profile
 
 
@@ -124,6 +124,42 @@ class TestProfileTupleOutputModel:
         report: Report = profile(config)
         assert report.breakdown.total > 0
         assert report.breakdown.parameters > 0
+        assert report.breakdown.activations_forward > 0
+        assert report.formatted_output is not None
+        assert len(report.formatted_output) > 0
+
+
+# ------------------------------------------------------------------
+# Dict-input model (HF-style forward(**batch))
+# ------------------------------------------------------------------
+
+
+class TestProfileDictInputModel:
+    """Profiling a model whose forward takes named tensor kwargs (HF-style ``forward(**batch)``)."""
+
+    def test_dict_input_model_profiles_in_meta_mode(self) -> None:
+        config = ProfileConfig(
+            model_factory="tests._fixtures:build_dict_input_model",
+            batch_schema=create_batch_schema(input_ids=([2, 10], "int64"), attention_mask=([2, 10], "float32")),
+            optimizer="adamw",
+            output_format="markdown",
+        )
+        report: Report = profile(config)
+        assert report.breakdown.total > 0
+        assert report.breakdown.activations_forward > 0
+        assert report.formatted_output is not None
+        assert len(report.formatted_output) > 0
+
+    def test_dict_input_model_profiles_in_cpu_backward_mode(self) -> None:
+        config = ProfileConfig(
+            model_factory="tests._fixtures:build_dict_input_model",
+            batch_schema=create_batch_schema(input_ids=([2, 10], "int64"), attention_mask=([2, 10], "float32")),
+            optimizer="adamw",
+            output_format="markdown",
+            backward_mode="cpu",
+        )
+        report: Report = profile(config)
+        assert report.breakdown.total > 0
         assert report.breakdown.activations_forward > 0
         assert report.formatted_output is not None
         assert len(report.formatted_output) > 0

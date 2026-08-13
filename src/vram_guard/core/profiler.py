@@ -193,7 +193,7 @@ def _run_forward(model: torch.nn.Module, inputs: Any, dtype: torch.dtype | None 
     elif isinstance(inputs, list | tuple):
         model(*inputs)
     elif isinstance(inputs, dict):
-        model(inputs)
+        model(**inputs)
     else:
         raise TypeError(f"Unsupported reconstructed input type: {type(inputs).__name__}")
 
