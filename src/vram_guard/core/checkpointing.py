@@ -30,16 +30,32 @@ class GradientCheckpointingContext:
         """
         self.tracker = tracker
         self._original_checkpoint = torch.utils.checkpoint.checkpoint
+        self._original_checkpoint_sequential = torch.utils.checkpoint.checkpoint_sequential
         self._token: contextvars.Token[Any] | None = None
 
     def __enter__(self) -> None:
         self._token = _active_tracker.set(self.tracker)
-        torch.utils.checkpoint.checkpoint = _make_patched_checkpoint(self._original_checkpoint)
+        try:
+            torch.utils.checkpoint.checkpoint = _make_patched_checkpoint(self._original_checkpoint)
+            torch.utils.checkpoint.checkpoint_sequential = _make_patched_checkpoint_sequential(
+                self._original_checkpoint_sequential
+            )
+        except BaseException:
+            # If a patch step fails after the contextvar was set, __exit__ never
+            # runs (the with-protocol skips it when __enter__ raises), so roll
+            # back here to avoid leaking the contextvar.
+            self._restore()
+            raise
 
     def __exit__(self, *args: object) -> None:
+        self._restore()
+
+    def _restore(self) -> None:
         torch.utils.checkpoint.checkpoint = self._original_checkpoint
+        torch.utils.checkpoint.checkpoint_sequential = self._original_checkpoint_sequential
         if self._token is not None:
             _active_tracker.reset(self._token)
+            self._token = None
 
 
 def _make_patched_checkpoint(original: Any) -> Any:
@@ -57,6 +73,24 @@ def _make_patched_checkpoint(original: Any) -> Any:
             # The checkpoint boundary output is retained across the backward pass,
             # so it must be added to the live set even though internal outputs
             # are not.
+            tracker.add_live_tensors(result)
+        return result
+
+    return patched
+
+
+def _make_patched_checkpoint_sequential(original: Any) -> Any:
+    """Return a patched ``checkpoint_sequential`` that marks checkpointed modules."""
+
+    def patched(functions: Any, segments: int, input: Any, **kwargs: Any) -> Any:
+        tracker = _active_tracker.get()
+        module = _function_to_module(functions)
+        if tracker is not None and module is not None:
+            tracker.mark_checkpointed(module)
+        if "use_reentrant" not in kwargs:
+            kwargs["use_reentrant"] = False
+        result = original(functions, segments, input, **kwargs)
+        if tracker is not None and module is not None:
             tracker.add_live_tensors(result)
         return result
 
