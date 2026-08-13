@@ -258,6 +258,24 @@ class TestProfileBackwardMode:
         assert breakdown["activations_backward_pct"] == 15
 
 
+class TestProfileBackwardCpuMixedPrecision:
+    """``backward_mode="cpu"`` combined with ``mixed_precision`` must succeed."""
+
+    @pytest.mark.parametrize("mp", ["bf16", "fp16"])
+    def test_cpu_mode_with_mixed_precision_succeeds(self, simple_model_batch_schema: BatchSchema, mp: str) -> None:
+        config = ProfileConfig(
+            model_factory="tests._fixtures:build_simple_model",
+            batch_schema=simple_model_batch_schema,
+            optimizer="adamw",
+            output_format="markdown",
+            backward_mode="cpu",
+            mixed_precision=mp,
+        )
+        report: Report = profile(config)
+        assert report.breakdown.activations_backward > 0
+        assert report.breakdown.activations_backward_pct == 5
+
+
 # ------------------------------------------------------------------
 # Error paths
 # ------------------------------------------------------------------

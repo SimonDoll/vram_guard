@@ -67,7 +67,9 @@ def estimate_saved_tensors_meta(model: nn.Module, inputs: Any) -> SavedTensorEst
     return SavedTensorEstimate(bytes_used=total_bytes, error_pct=_META_ERROR_PCT)
 
 
-def estimate_saved_tensors_cpu(model: nn.Module, inputs: Any) -> SavedTensorEstimate:
+def estimate_saved_tensors_cpu(
+    model: nn.Module, inputs: Any, autocast_dtype: torch.dtype | None = None
+) -> SavedTensorEstimate:
     """Measure saved-tensor memory by running a real forward+backward on CPU.
 
     The model and inputs must contain real tensors (not meta tensors). The
@@ -78,6 +80,11 @@ def estimate_saved_tensors_cpu(model: nn.Module, inputs: Any) -> SavedTensorEsti
         model: A model with real CPU tensors.
         inputs: Reconstructed inputs with real CPU tensors and
             ``requires_grad=True``.
+        autocast_dtype: Optional mixed-precision dtype. When provided, only the
+            forward pass runs under ``torch.autocast(device_type="cpu", ...)``
+            so an fp32 model can consume fp32 inputs at the mp dtype (native
+            AMP). The backward pass stays outside autocast; saved-tensor
+            packing is unaffected.
 
     Returns:
         A :class:`SavedTensorEstimate` with the measured CPU value.
@@ -98,7 +105,11 @@ def estimate_saved_tensors_cpu(model: nn.Module, inputs: Any) -> SavedTensorEsti
         return tensor
 
     with torch.autograd.graph.saved_tensors_hooks(pack_hook, unpack_hook):
-        output = _run_forward(model, grad_inputs)
+        if autocast_dtype is not None:
+            with torch.autocast(device_type="cpu", dtype=autocast_dtype):
+                output = _run_forward(model, grad_inputs)
+        else:
+            output = _run_forward(model, grad_inputs)
         tensors = list(_iter_output_tensors(output))
         if not tensors:
             return SavedTensorEstimate(bytes_used=0, error_pct=_CPU_ERROR_PCT)

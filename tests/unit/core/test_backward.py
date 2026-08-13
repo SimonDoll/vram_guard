@@ -69,6 +69,17 @@ def test_cpu_mode_counts_saved_tensors_for_linear() -> None:
     assert estimate.bytes_used >= 2 * 10 * 4, "Linear must save at least the input batch"
 
 
+def test_cpu_mode_autocast_bf16_with_fp32_weights() -> None:
+    """fp32 model + bf16 autocast forward must succeed (native-AMP semantics)."""
+    model = nn.Sequential(nn.Linear(10, 20), nn.ReLU(), nn.Linear(20, 1))
+    inputs = torch.randn(2, 10, requires_grad=True)
+
+    estimate = estimate_saved_tensors_cpu(model, inputs, autocast_dtype=torch.bfloat16)
+
+    assert estimate.bytes_used > 0
+    assert estimate.error_pct == 5
+
+
 def test_cpu_mode_accepts_dict_output() -> None:
     model = build_model("tests._fixtures:build_dict_output_model")
     inputs = torch.randn(2, 10, dtype=torch.float32, requires_grad=True)

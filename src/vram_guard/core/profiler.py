@@ -118,8 +118,10 @@ def profile(config: ProfileConfig) -> Report:
     #    run an actual forward+backward pass to measure saved tensors.
     if config.backward_mode == "cpu":
         cpu_model = build_model(config.model_factory, config.config_path)
-        cpu_inputs = _resolve_inputs(config, dtype=mp_dtype, device="cpu")
-        estimate = estimate_saved_tensors_cpu(cpu_model, cpu_inputs)
+        if stored_mode and mp_dtype is not None:
+            cpu_model = cpu_model.to(mp_dtype)
+        cpu_inputs = _resolve_inputs(config, dtype=input_dtype, device="cpu")
+        estimate = estimate_saved_tensors_cpu(cpu_model, cpu_inputs, autocast_dtype=mp_dtype)
         backward_bytes = estimate.bytes_used
         backward_pct = estimate.error_pct
 
