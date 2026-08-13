@@ -1,11 +1,22 @@
 """Quantization memory accounting module for vram_guard.
 
-Supports memory calculations for Int8/Int4 (bitsandbytes, AWQ, GPTQ) and FP8 representations.
+Supports memory calculations for Int8/Int4 (bitsandbytes, AWQ, GPTQ) and FP8
+representations, and is the single implementation of quantized-parameter memory
+math in the codebase (:func:`vram_guard.core.engine.parameter_memory` delegates
+here).
+
+Detection is fully automatic: :func:`detect_format` maps a parameter's name and
+dtype to a :class:`QuantizationFormat` (or ``None`` when the parameter is not
+quantized — it never guesses a byte size).
 """
 
 from __future__ import annotations
 
+import math
 from enum import Enum
+
+import torch
+from torch import nn
 
 
 class QuantizationFormat(str, Enum):
@@ -16,7 +27,11 @@ class QuantizationFormat(str, Enum):
 
 
 def bits_per_element(fmt: QuantizationFormat | str) -> float:
-    """Return effective bits per element for a quantization format."""
+    """Return effective bits per element for a quantization format.
+
+    Raises:
+        ValueError: If *fmt* is not a recognized quantization format.
+    """
     normalized = str(fmt).lower()
     if "int4" in normalized:
         return 4.0
@@ -24,16 +39,55 @@ def bits_per_element(fmt: QuantizationFormat | str) -> float:
         return 8.0
     if "fp8" in normalized:
         return 8.0
-    return 16.0
+    raise ValueError(f"Unknown quantization format: {fmt!r}")
+
+
+def detect_format(name: str, dtype: torch.dtype) -> QuantizationFormat | None:
+    """Detect the quantization format of a parameter from its name and dtype.
+
+    Detection is dtype-first (fp8 dtypes, then int8/uint8), then a name
+    heuristic (``"4bit"``/``"int4"``/``"bnb"``/``"awq"``/``"gptq"`` in the
+    lowercased parameter name) that maps to INT4. The name heuristic is checked
+    before the int8/uint8 dtype default so uint8-packed 4-bit tensors that carry
+    a 4-bit marker are not misclassified as int8.
+
+    Returns ``None`` for any format this module does not recognize — it never
+    guesses a byte size.
+    """
+    if dtype in (torch.float8_e4m3fn, torch.float8_e5m2):
+        return QuantizationFormat.FP8_E4M3 if dtype is torch.float8_e4m3fn else QuantizationFormat.FP8_E5M2
+    lowered = name.lower()
+    if any(token in lowered for token in ("4bit", "int4", "bnb", "awq", "gptq")):
+        return QuantizationFormat.INT4
+    if dtype in (torch.int8, torch.uint8):
+        return QuantizationFormat.INT8
+    return None
+
+
+def is_packed_4bit(module: nn.Module) -> bool:
+    """Return True when *module* is a bitsandbytes ``Params4bit``.
+
+    bnb 4-bit parameters are stored already 2x-packed: the tensor's ``numel`` is
+    half the original element count and each packed byte holds two 4-bit values.
+    GPTQ/AWQ 4-bit tensors are not pre-packed.
+    """
+    return type(module).__name__ == "Params4bit"
 
 
 def quantized_parameter_bytes(num_elements: int, fmt: QuantizationFormat | str) -> int:
     """Compute memory in bytes for quantized parameter tensors.
 
-    Includes block scale metadata overhead (1 float32 scale per 64/128 elements).
+    *num_elements* is the number of ORIGINAL (unpacked) elements. For bnb
+    ``Params4bit`` tensors that are already 2x-packed, pass the original element
+    count (``tensor.numel() * 2``).
+
+    Includes block scale metadata overhead (1 float32 scale per 128 elements).
+
+    Raises:
+        ValueError: If *fmt* is not a recognized quantization format.
     """
     bpe = bits_per_element(fmt)
-    raw_bytes = int(num_elements * (bpe / 8.0))
+    raw_bytes = math.ceil(num_elements * (bpe / 8.0))
     # Block scale overhead: 4 bytes per 128 elements block
     scale_blocks = (num_elements + 127) // 128
     return raw_bytes + (scale_blocks * 4)
