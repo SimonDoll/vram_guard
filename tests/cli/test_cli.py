@@ -172,16 +172,17 @@ class TestProfileMixedPrecision:
         result = _run_profile(script_runner, "schema", _BATCH_JSON, "--mixed-precision", "bf16")
         assert result.returncode == 0  # type: ignore[union-attr]
 
-    def test_mixed_precision_bf16_halves_parameter_memory(self, script_runner: ScriptRunner) -> None:
+    def test_mixed_precision_bf16_keeps_parameters_fp32(self, script_runner: ScriptRunner) -> None:
         fp32_result = _run_profile(script_runner, "schema", _BATCH_JSON, "--format", "json")
         bf16_result = _run_profile(
             script_runner, "schema", _BATCH_JSON, "--format", "json", "--mixed-precision", "bf16"
         )
         fp32_data = json.loads(fp32_result.stdout)  # type: ignore[union-attr]
         bf16_data = json.loads(bf16_result.stdout)  # type: ignore[union-attr]
-        assert bf16_data["breakdown"]["parameters"] == fp32_data["breakdown"]["parameters"] // 2
+        assert bf16_data["breakdown"]["parameters"] == fp32_data["breakdown"]["parameters"]
 
     def test_master_weights_adds_memory(self, script_runner: ScriptRunner) -> None:
+        fp32_result = _run_profile(script_runner, "schema", _BATCH_JSON, "--format", "json")
         result = _run_profile(
             script_runner,
             "schema",
@@ -193,7 +194,14 @@ class TestProfileMixedPrecision:
             "--master-weights",
         )
         data = json.loads(result.stdout)  # type: ignore[union-attr]
+        fp32_data = json.loads(fp32_result.stdout)  # type: ignore[union-attr]
         assert data["breakdown"]["master_weights"] > 0
+        assert data["breakdown"]["parameters"] == fp32_data["breakdown"]["parameters"] // 2
+
+    def test_master_weights_alone_is_rejected(self, script_runner: ScriptRunner) -> None:
+        result = _run_profile(script_runner, "schema", _BATCH_JSON, "--master-weights")
+        assert result.returncode != 0  # type: ignore[union-attr]
+        assert "master_weights=True requires" in result.stderr  # type: ignore[union-attr]
 
     def test_invalid_mixed_precision_is_rejected(self, script_runner: ScriptRunner) -> None:
         result = _run_profile(script_runner, "schema", _BATCH_JSON, "--mixed-precision", "int8")

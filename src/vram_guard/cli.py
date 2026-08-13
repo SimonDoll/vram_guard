@@ -86,7 +86,7 @@ def cli() -> None:
     "--master-weights",
     is_flag=True,
     default=None,
-    help="Include a float32 master-weight copy (4 bytes per trainable parameter).",
+    help="Store parameters at the mixed-precision dtype with an fp32 master copy (requires --mixed-precision).",
 )
 @click.option(
     "--distributed-strategy",

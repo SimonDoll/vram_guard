@@ -86,6 +86,15 @@ The profiler uses `torch.device("meta")` so that all tensor allocations are shap
 
 See [docs/vram-computation.md](docs/vram-computation.md) for how the memory math works.
 
+## Mixed precision
+
+`mixed_precision` models native AMP (automatic mixed precision): parameters,
+gradients, and optimizer states stay fp32, and only activations run at the
+mixed-precision dtype (e.g. `bf16`). Combine `--mixed-precision` with
+`--master-weights` to switch to stored-precision mode, where parameters are
+stored at the mixed-precision dtype with an fp32 master copy for the optimizer
+step. `--master-weights` without `--mixed-precision` is an error.
+
 ## Docker
 
 Quick start with the base image (builds from anywhere via `docker/build_base.sh`):

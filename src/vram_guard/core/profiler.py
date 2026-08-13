@@ -46,8 +46,10 @@ def profile(config: ProfileConfig) -> Report:
     Raises:
         ValueError: If the optimizer is unsupported, the output format
             is invalid, the input configuration is inconsistent, the
-            backward mode is unknown, or ``backward_mode="cpu"`` is
-            combined with gradient checkpointing.
+            backward mode is unknown, ``backward_mode="cpu"`` is
+            combined with gradient checkpointing, or
+            ``master_weights=True`` is combined with no effective
+            mixed-precision dtype.
         ImportError: If the model factory module cannot be imported.
         AttributeError: If the factory function does not exist.
     """
@@ -61,7 +63,12 @@ def profile(config: ProfileConfig) -> Report:
             "use backward_mode='meta' or disable gradient checkpointing."
         )
     mp_dtype = _parse_mixed_precision(config.mixed_precision)
-    inputs = _resolve_inputs(config, dtype=mp_dtype)
+    if config.master_weights and mp_dtype is None:
+        raise ValueError("master_weights=True requires mixed_precision (e.g. 'bf16' or 'fp16')")
+    stored_mode = mp_dtype is not None and config.master_weights
+    param_dtype = mp_dtype if stored_mode else None
+    input_dtype = mp_dtype if stored_mode else None
+    inputs = _resolve_inputs(config, dtype=input_dtype)
 
     # 2. Build the model and run the forward pass inside the meta-device
     #    context so every parameter and intermediate activation lands on
@@ -121,7 +128,7 @@ def profile(config: ProfileConfig) -> Report:
     breakdown = memory_breakdown(
         model,
         optimizer=config.optimizer,
-        dtype=mp_dtype,
+        dtype=param_dtype,
         master_weights=config.master_weights,
         distributed_strategy=config.distributed_strategy,
         world_size=config.world_size,

@@ -324,7 +324,7 @@ class TestProfileErrorPaths:
 class TestProfileMixedPrecision:
     """End-to-end mixed-precision profiling."""
 
-    def test_bf16_parameter_memory_is_half_fp32(self, simple_model_batch_schema: BatchSchema) -> None:
+    def test_bf16_keeps_parameters_fp32_native_amp(self, simple_model_batch_schema: BatchSchema) -> None:
         fp32_config = ProfileConfig(
             model_factory="tests._fixtures:build_simple_model",
             batch_schema=simple_model_batch_schema,
@@ -340,10 +340,16 @@ class TestProfileMixedPrecision:
         )
         fp32_report = profile(fp32_config)
         bf16_report = profile(bf16_config)
-        assert bf16_report.breakdown.parameters == fp32_report.breakdown.parameters // 2
-        assert bf16_report.breakdown.gradients == fp32_report.breakdown.gradients // 2
+        assert bf16_report.breakdown.parameters == fp32_report.breakdown.parameters
+        assert bf16_report.breakdown.gradients == fp32_report.breakdown.gradients
 
-    def test_bf16_with_master_weights_adds_fp32_copy(self, simple_model_batch_schema: BatchSchema) -> None:
+    def test_bf16_with_master_weights_stored_precision(self, simple_model_batch_schema: BatchSchema) -> None:
+        fp32_config = ProfileConfig(
+            model_factory="tests._fixtures:build_simple_model",
+            batch_schema=simple_model_batch_schema,
+            optimizer="adamw",
+            output_format="markdown",
+        )
         config = ProfileConfig(
             model_factory="tests._fixtures:build_simple_model",
             batch_schema=simple_model_batch_schema,
@@ -352,10 +358,36 @@ class TestProfileMixedPrecision:
             master_weights=True,
             output_format="markdown",
         )
+        fp32_report = profile(fp32_config)
         report = profile(config)
+        assert report.breakdown.parameters == fp32_report.breakdown.parameters // 2
         assert report.breakdown.master_weights > 0
         assert report.formatted_output is not None
         assert "Master Weights" in report.formatted_output
+
+    def test_master_weights_without_mixed_precision_raises(self, simple_model_batch_schema: BatchSchema) -> None:
+        config = ProfileConfig(
+            model_factory="tests._fixtures:build_simple_model",
+            batch_schema=simple_model_batch_schema,
+            optimizer="adamw",
+            master_weights=True,
+            output_format="markdown",
+        )
+        with pytest.raises(ValueError, match="master_weights=True requires"):
+            profile(config)
+
+    def test_master_weights_with_fp32_mixed_precision_raises(self, simple_model_batch_schema: BatchSchema) -> None:
+        # "fp32" parses to no effective mp dtype, so it must raise too.
+        config = ProfileConfig(
+            model_factory="tests._fixtures:build_simple_model",
+            batch_schema=simple_model_batch_schema,
+            optimizer="adamw",
+            mixed_precision="fp32",
+            master_weights=True,
+            output_format="markdown",
+        )
+        with pytest.raises(ValueError, match="master_weights=True requires"):
+            profile(config)
 
 
 class TestProfileSampleMode:
