@@ -13,7 +13,11 @@ from typing import Any
 
 import torch
 from torch.utils._pytree import tree_map_only
-from torch.utils.flop_counter import FlopCounterMode
+
+try:
+    from torch.utils.flop_counter import FlopCounterMode
+except ImportError:  # torch < 2.1
+    FlopCounterMode = None
 
 from vram_guard._types import Report
 from vram_guard.builder import build_model
@@ -90,16 +94,19 @@ def profile(config: ProfileConfig) -> Report:
 
         flops = None
         flops_note: str | None = None
-        try:
-            with FlopCounterMode(display=False) as flop_counter:
-                if config.gradient_checkpointing:
-                    with GradientCheckpointingContext(tracker):
+        if FlopCounterMode is None:
+            flops_note = "FLOP counting unavailable: torch.utils.flop_counter requires torch >= 2.1"
+        else:
+            try:
+                with FlopCounterMode(display=False) as flop_counter:
+                    if config.gradient_checkpointing:
+                        with GradientCheckpointingContext(tracker):
+                            _run_forward(model, inputs, dtype=mp_dtype)
+                    else:
                         _run_forward(model, inputs, dtype=mp_dtype)
-                else:
-                    _run_forward(model, inputs, dtype=mp_dtype)
-            flops = flop_counter.get_total_flops()
-        except Exception as exc:
-            flops_note = f"FLOPs counting unavailable: {exc}"
+                flops = flop_counter.get_total_flops()
+            except Exception as exc:
+                flops_note = f"FLOPs counting unavailable: {exc}"
 
         # 3. Estimate backward saved-tensor memory on the meta device. Must
         #    stay inside the meta context so intermediate tensors are shape-only.

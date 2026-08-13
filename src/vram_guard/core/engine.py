@@ -17,9 +17,14 @@ from vram_guard.core.optimizers import optimizer_intermediate_memory, optimizer_
 def _dtype_bytes(dtype: torch.dtype) -> int:
     """Return the element size of a PyTorch dtype in bytes.
 
-    Uses :func:`torch.finfo` for floating-point dtypes and
-    :func:`torch.iinfo` for integer dtypes.
+    Uses :func:`torch.finfo` for floating-point dtypes,
+    :func:`torch.iinfo` for integer dtypes, ``itemsize`` for complex
+    dtypes, and 1 for ``torch.bool``.
     """
+    if dtype is torch.bool:
+        return 1
+    if dtype.is_complex:
+        return dtype.itemsize
     if dtype.is_floating_point:
         return torch.finfo(dtype).bits // 8
     return torch.iinfo(dtype).bits // 8

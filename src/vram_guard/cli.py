@@ -60,7 +60,8 @@ def cli() -> None:
     "--shape",
     default=None,
     metavar="SHAPE",
-    help="Input tensor shape as comma-separated integers (e.g., '4,512' or '2,10').",
+    help="Input tensor shape as comma-separated integers (e.g., '4,512' or '2,10'); "
+    "overrides the config file's batch schema when --profile-config is given.",
 )
 @click.option(
     "--input-dtype",
@@ -153,18 +154,17 @@ def profile_command(
         raise click.exceptions.Exit(1)
 
     batch_schema = None
-    if profile_config is None and input_path is None:
-        if shape is not None:
-            try:
-                parsed_shape = [int(dim.strip()) for dim in shape.split(",")]
-                batch_schema = create_batch_schema(shape=parsed_shape, dtype=input_dtype)
-            except Exception as exc:
-                click.echo(f"Error: Invalid --shape '{shape}': {exc}", err=True)
-                raise click.exceptions.Exit(1)
-
-        else:
-            click.echo("Error: Provide --input PATH or --shape SHAPE when --profile-config is omitted.", err=True)
+    if shape is not None and input_path is None:
+        try:
+            parsed_shape = [int(dim.strip()) for dim in shape.split(",")]
+            batch_schema = create_batch_schema(shape=parsed_shape, dtype=input_dtype)
+        except Exception as exc:
+            click.echo(f"Error: Invalid --shape '{shape}': {exc}", err=True)
             raise click.exceptions.Exit(1)
+
+    elif profile_config is None and input_path is None:
+        click.echo("Error: Provide --input PATH or --shape SHAPE when --profile-config is omitted.", err=True)
+        raise click.exceptions.Exit(1)
 
     cli_overrides: dict[str, Any] = {
         key: value
@@ -204,7 +204,10 @@ def profile_command(
             click.echo(f"Error: schema file not found: {config_obj.input_path}", err=True)
             raise click.exceptions.Exit(1)
         except Exception as exc:  # noqa: BLE001
-            click.echo(f"Error loading schema file from '{config_obj.input_path}': {exc}", err=True)
+            message = f"Error loading schema file from '{config_obj.input_path}': {exc}"
+            if Path(config_obj.input_path).read_bytes()[:2].startswith(b"\x80"):
+                message += " If this is a pickled sample input, use --mode sample."
+            click.echo(message, err=True)
             raise click.exceptions.Exit(1)
 
     try:
@@ -218,9 +221,6 @@ def profile_command(
 
     try:
         report = profile(config_obj)
-    except NotImplementedError:
-        click.echo("Error: The profiler is not yet implemented.", err=True)
-        raise click.exceptions.Exit(1)
     except Exception as exc:  # noqa: BLE001
         click.echo(f"Error during profiling: {exc}", err=True)
         raise click.exceptions.Exit(1)

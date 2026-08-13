@@ -491,3 +491,13 @@ class TestMetaDeviceForward:
         report: Report = profile(config)
         assert report.breakdown.total > 0
         assert report.formatted_output is not None
+
+
+class TestProfileFlopCounterUnavailable:
+    def test_flop_counter_none_notes_unavailable(
+        self, simple_profile_config: ProfileConfig, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr("vram_guard.core.profiler.FlopCounterMode", None)
+        report: Report = profile(simple_profile_config)
+        assert report.breakdown.flops is None
+        assert any("requires torch >= 2.1" in note for note in report.notes)

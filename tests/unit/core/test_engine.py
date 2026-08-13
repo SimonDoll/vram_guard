@@ -131,6 +131,20 @@ def test_parameter_memory_fp16_is_half_fp32() -> None:
     assert parameter_memory(model, dtype=torch.float16) == 440
 
 
+def test_parameter_memory_complex64() -> None:
+    with init_meta_weights():
+        model = nn.Linear(10, 20)
+    # complex64 = 8 bytes per element (2 x float32).
+    assert parameter_memory(model, dtype=torch.complex64) == 220 * 8
+
+
+def test_parameter_memory_bool() -> None:
+    with init_meta_weights():
+        model = nn.Linear(10, 20)
+    # torch.bool = 1 byte per element.
+    assert parameter_memory(model, dtype=torch.bool) == 220
+
+
 def test_gradient_memory_bf16_is_half_fp32() -> None:
     with init_meta_weights():
         model = nn.Linear(10, 20)

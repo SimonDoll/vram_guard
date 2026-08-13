@@ -174,8 +174,9 @@ _DEEPSPEED_STRATEGIES: frozenset[DistributedStrategy] = frozenset(
     }
 )
 
-# Conservative communication buffer overhead per rank. DeepSpeed and FSDP both
-# allocate small buffers for gradient/parameter aggregation.
+# Fixed 16 MiB communication buffer added per rank only for DeepSpeed
+# strategies (see apply_sharding). FSDP's transient unsharded-parameter chunk
+# is modeled separately via max_layer_parameter_bytes in apply_sharding.
 _COMMUNICATION_BUFFER_BYTES: int = 16 * 1024 * 1024  # 16 MiB
 
 

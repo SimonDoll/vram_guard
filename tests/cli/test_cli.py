@@ -93,6 +93,44 @@ class TestProfileSampleMode:
         assert "Total" in result.stdout  # type: ignore[union-attr]
 
 
+class TestProfileShapeOverride:
+    def test_shape_overrides_profile_config_batch_schema(self, script_runner: ScriptRunner, tmp_path: Path) -> None:
+        yaml_path = tmp_path / "profile_4x10.yaml"
+        yaml_path.write_text(
+            "model_factory: tests._fixtures:build_simple_model\n"
+            "batch_schema:\n"
+            "  shape: [4, 10]\n"
+            "  dtype: torch.float32\n"
+            "input_mode: schema\n"
+            "input_path: tests/_fixtures/batch.json\n"
+            "optimizer: adamw\n"
+            "output_format: markdown\n",
+            encoding="utf-8",
+        )
+        override_result = script_runner.run(
+            ["vguard", "profile", "--profile-config", str(yaml_path), "--shape", "2,10", "--format", "json"]
+        )
+        assert override_result.returncode == 0, override_result.stderr  # type: ignore[union-attr]
+        override_data = json.loads(override_result.stdout)  # type: ignore[union-attr]
+
+        plain_result = script_runner.run(
+            ["vguard", "profile", "--factory", _FACTORY, "--shape", "2,10", "--format", "json"]
+        )
+        assert plain_result.returncode == 0, plain_result.stderr  # type: ignore[union-attr]
+        plain_data = json.loads(plain_result.stdout)  # type: ignore[union-attr]
+
+        assert override_data["breakdown"] == plain_data["breakdown"]
+
+
+class TestProfilePickleHint:
+    def test_pickle_input_suggests_sample_mode(self, script_runner: ScriptRunner, tmp_path: Path) -> None:
+        sample_path = tmp_path / "sample.pkl"
+        save_sample_input(torch.randn(2, 10), sample_path)
+        result = script_runner.run(["vguard", "profile", "--factory", _FACTORY, "--input", str(sample_path)])
+        assert result.returncode != 0
+        assert "--mode sample" in result.stderr
+
+
 class TestProfileOptimizer:
     def test_sgd_optimizer_is_accepted(self, script_runner: ScriptRunner) -> None:
         result = _run_profile(script_runner, "schema", _BATCH_JSON, "--optimizer", "sgd")
