@@ -84,6 +84,7 @@ class TestProfileSimpleModelJson:
             "parameters",
             "gradients",
             "optimizer_states",
+            "optimizer_intermediates",
             "activations_forward",
             "activations_backward",
             "total",
@@ -99,6 +100,7 @@ class TestProfileSimpleModelJson:
             b["parameters"]
             + b["gradients"]
             + b["optimizer_states"]
+            + b["optimizer_intermediates"]
             + b["activations_forward"]
             + b["activations_backward"]
         )

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import random
+
 from vram_guard._types import MemoryBreakdown
 
 
@@ -10,7 +12,7 @@ class TestMemoryBreakdown:
         bd = MemoryBreakdown()
         assert bd.optimizer_intermediates == 0
 
-    def test_total_does_not_include_optimizer_intermediates(self) -> None:
+    def test_total_includes_optimizer_intermediates(self) -> None:
         bd = MemoryBreakdown(
             parameters=100,
             gradients=100,
@@ -19,8 +21,7 @@ class TestMemoryBreakdown:
             activations_forward=25,
             master_weights=10,
         )
-        assert bd.total == 100 + 100 + 200 + 25 + 10
-        assert bd.optimizer_intermediates not in (bd.total,)
+        assert bd.total == 100 + 100 + 200 + 50 + 25 + 10
 
     def test_peak_estimate_uses_forward_peak_when_larger(self) -> None:
         bd = MemoryBreakdown(
@@ -61,6 +62,46 @@ class TestMemoryBreakdown:
             master_weights=10,
         )
         assert bd.peak_estimate <= bd.total
+        # Big-number case: optimizer_intermediates dominates the optimizer
+        # phase (28e9 > activations 2e9), so peak is driven by intermediates.
+        big = MemoryBreakdown(
+            parameters=28_000_000_000,
+            gradients=28_000_000_000,
+            optimizer_states=56_000_000_000,
+            optimizer_intermediates=28_000_000_000,
+            activations_forward=1_000_000_000,
+            activations_backward=1_000_000_000,
+        )
+        assert big.peak_estimate <= big.total
+
+    def test_regression_peak_estimate_never_exceeds_total_with_large_intermediates(self) -> None:
+        # Optimizer phase (gradients + intermediates = 56e9) dominates the
+        # forward phase (activations = 2e9), so peak_estimate = 140e9.
+        bd = MemoryBreakdown(
+            parameters=28_000_000_000,
+            gradients=28_000_000_000,
+            optimizer_states=56_000_000_000,
+            optimizer_intermediates=28_000_000_000,
+            activations_forward=1_000_000_000,
+            activations_backward=1_000_000_000,
+        )
+        assert bd.peak_estimate == 140_000_000_000
+        assert bd.total == 142_000_000_000
+        assert bd.peak_estimate <= bd.total
+
+    def test_peak_estimate_never_exceeds_total_for_random_components(self) -> None:
+        rng = random.Random(42)
+        for _ in range(50):
+            bd = MemoryBreakdown(
+                parameters=rng.randint(0, 10**9),
+                gradients=rng.randint(0, 10**9),
+                optimizer_states=rng.randint(0, 10**9),
+                optimizer_intermediates=rng.randint(0, 10**9),
+                activations_forward=rng.randint(0, 10**9),
+                activations_backward=rng.randint(0, 10**9),
+                master_weights=rng.randint(0, 10**9),
+            )
+            assert bd.peak_estimate <= bd.total
 
     def test_peak_estimate_equals_total_when_no_activations(self) -> None:
         bd = MemoryBreakdown(
@@ -72,6 +113,6 @@ class TestMemoryBreakdown:
         )
         assert bd.activations_forward == 0
         assert bd.activations_backward == 0
-        # total does not include optimizer_intermediates; peak does
-        assert bd.peak_estimate == 100 + 10 + 200 + 100 + 50
-        assert bd.peak_estimate == bd.total + bd.optimizer_intermediates
+        # total includes optimizer_intermediates, so the optimizer phase
+        # drives the peak and both bounds coincide.
+        assert bd.peak_estimate == bd.total

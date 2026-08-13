@@ -41,7 +41,7 @@ Output:
 | Optimizer States        | 1,928 B (1.88 KiB)  |
 | Activations (Forward)   | 328 B (328.00 B)    |
 | Activations (Backward)  | 164 B (164.00 B) ±15% |
-| **Total**               | 4,348 B (4.25 KiB)  |
+| **Total**               | 5,312 B (5.19 KiB)  |
 ```
 
 JSON output:

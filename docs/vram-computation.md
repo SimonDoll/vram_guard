@@ -93,7 +93,7 @@ Temporary buffers allocated during the optimizer update step (e.g. gradient cast
 ### Total & Realistic Peak
 
 ```python
-total = parameters + gradients + optimizer_states + master_weights + activations_forward + activations_backward
+total = parameters + gradients + optimizer_states + master_weights + activations_forward + activations_backward + optimizer_intermediates
 
 peak_estimate = (
     parameters
@@ -121,9 +121,10 @@ A model with 964 B of float32 parameters that are all trainable:
 | Parameters            | 964   | 241 elements × 4 B |
 | Gradients             | 964   | same, all trainable |
 | Optimizer States      | 1,928 | 8 B × 241 elements |
+| Optimizer Intermediates | 964 | 4 B × 241 elements |
 | Activations (Forward) | 328   | measured by hooks |
 | Activations (Backward)| 164   | meta estimate, ±15% |
-| **Total**             | 4,348 | worst-case sum |
+| **Total**             | 5,312 | worst-case sum |
 
 ## Limitations
 
