@@ -99,17 +99,26 @@ def estimate_saved_tensors_cpu(model: nn.Module, inputs: Any) -> SavedTensorEsti
 
     with torch.autograd.graph.saved_tensors_hooks(pack_hook, unpack_hook):
         output = _run_forward(model, grad_inputs)
-        if isinstance(output, torch.Tensor):
-            output.sum().backward()
-        elif isinstance(output, tuple | list):
-            if not output:
-                return SavedTensorEstimate(bytes_used=0, error_pct=_CPU_ERROR_PCT)
-            torch.stack([t.sum() for t in output]).sum().backward()
-        else:
-            raise TypeError(f"Unsupported model output type for backward: {type(output).__name__}")
+        tensors = list(_iter_output_tensors(output))
+        if not tensors:
+            return SavedTensorEstimate(bytes_used=0, error_pct=_CPU_ERROR_PCT)
+        loss = torch.stack([t.sum().float() for t in tensors]).sum()
+        loss.backward()
 
     total_bytes = _sum_unique_storage_bytes(saved_tensors)
     return SavedTensorEstimate(bytes_used=total_bytes, error_pct=_CPU_ERROR_PCT)
+
+
+def _iter_output_tensors(output: Any) -> Any:
+    """Yield every tensor leaf in *output*, skipping non-tensor values."""
+    if isinstance(output, torch.Tensor):
+        yield output
+    elif isinstance(output, dict):
+        for value in output.values():
+            yield from _iter_output_tensors(value)
+    elif isinstance(output, list | tuple):
+        for item in output:
+            yield from _iter_output_tensors(item)
 
 
 def _require_grad(obj: Any) -> Any:

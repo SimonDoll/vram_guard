@@ -67,3 +67,46 @@ def test_cpu_mode_counts_saved_tensors_for_linear() -> None:
     estimate = estimate_saved_tensors_cpu(model, inputs)
 
     assert estimate.bytes_used >= 2 * 10 * 4, "Linear must save at least the input batch"
+
+
+def test_cpu_mode_accepts_dict_output() -> None:
+    model = build_model("tests._fixtures:build_dict_output_model")
+    inputs = torch.randn(2, 10, dtype=torch.float32, requires_grad=True)
+
+    estimate = estimate_saved_tensors_cpu(model, inputs)
+
+    assert estimate.bytes_used > 0
+    assert estimate.error_pct == 5
+
+
+def test_cpu_mode_accepts_tuple_with_non_tensor_leaf() -> None:
+    class TupleWithLabelModel(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.head = nn.Linear(10, 1)
+
+        def forward(self, x: torch.Tensor) -> tuple[torch.Tensor, str]:
+            return self.head(x), "label"
+
+    model = TupleWithLabelModel()
+    inputs = torch.randn(2, 10, dtype=torch.float32, requires_grad=True)
+
+    estimate = estimate_saved_tensors_cpu(model, inputs)
+
+    assert estimate.bytes_used > 0
+    assert estimate.error_pct == 5
+
+
+def test_cpu_mode_non_tensor_output_returns_zero() -> None:
+    class StringOutputModel(nn.Module):
+        def forward(self, x: torch.Tensor) -> str:
+            del x  # unused
+            return "hello"
+
+    model = StringOutputModel()
+    inputs = torch.randn(2, 10, dtype=torch.float32, requires_grad=True)
+
+    estimate = estimate_saved_tensors_cpu(model, inputs)
+
+    assert estimate.bytes_used == 0
+    assert estimate.error_pct == 5
