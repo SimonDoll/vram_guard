@@ -1,7 +1,16 @@
-"""CLI interface for vram_guard using Click."""
+"""CLI interface for vram_guard using Click.
+
+The two commands (``profile`` and ``calibrate``) are intentionally parallel:
+each carries its own declarative option set, so the file grows by option data
+rather than logic. SIZE_OK — the option declarations are data tables and the
+file is the command registry; the GPU measurement core lives in
+:mod:`vram_guard.calibrate`, which is lazily imported so CPU-only installs
+never touch ``torch.cuda`` at import time.
+"""
 
 from __future__ import annotations
 
+import json
 import sys
 from dataclasses import replace
 from pathlib import Path
@@ -235,6 +244,166 @@ def profile_command(
             raise click.exceptions.Exit(1)
     else:
         click.echo(formatted)
+
+
+@cli.command("calibrate")
+@click.option(
+    "--factory",
+    required=False,
+    metavar="MODULE:ATTR",
+    help="Factory path to instantiate the model (e.g., 'mymod:build_model'). Required without --profile-config.",
+)
+@click.option(
+    "--profile-config",
+    default=None,
+    metavar="PATH",
+    help="Path to a profiler YAML config file.",
+)
+@click.option(
+    "--model-config",
+    default=None,
+    metavar="PATH",
+    help="Optional model config file passed to the factory.",
+)
+@click.option(
+    "--mode",
+    default=None,
+    type=click.Choice(["schema", "sample"]),
+    metavar="MODE",
+    help="Input mode: 'schema' (JSON batch schema) or 'sample' (pickled input).",
+)
+@click.option(
+    "--input",
+    "input_path",
+    default=None,
+    metavar="PATH",
+    help="Path to the input file for the selected mode.",
+)
+@click.option(
+    "--shape",
+    default=None,
+    metavar="SHAPE",
+    help="Input tensor shape as comma-separated integers (e.g., '4,512' or '2,10'); "
+    "overrides the config file's batch schema when --profile-config is given.",
+)
+@click.option(
+    "--input-dtype",
+    default="float32",
+    metavar="DTYPE",
+    help="Input tensor dtype for --shape (default: 'float32').",
+)
+@click.option(
+    "--optimizer",
+    default=None,
+    type=click.Choice(SUPPORTED_OPTIMIZERS, case_sensitive=False),
+    metavar="NAME",
+    help="Optimizer name (default: 'adamw').",
+)
+@click.option(
+    "--per-layer",
+    is_flag=True,
+    default=None,
+    help="Include the analytical per-layer activation breakdown in the estimated report.",
+)
+@click.option(
+    "--output",
+    default=None,
+    metavar="PATH",
+    help="Write the JSON diff report to PATH instead of stdout.",
+)
+def calibrate_command(
+    factory: str | None,
+    profile_config: str | None,
+    model_config: str | None,
+    mode: str | None,
+    input_path: str | None,
+    shape: str | None,
+    input_dtype: str,
+    optimizer: str | None,
+    per_layer: bool | None,
+    output: str | None,
+) -> None:
+    """Calibrate VRAM estimates against a real CUDA/ROCm GPU."""
+    if profile_config is None and factory is None:
+        click.echo("Error: --factory is required when --profile-config is not provided.", err=True)
+        raise click.exceptions.Exit(1)
+
+    batch_schema = None
+    if shape is not None and input_path is None:
+        try:
+            parsed_shape = [int(dim.strip()) for dim in shape.split(",")]
+            batch_schema = create_batch_schema(shape=parsed_shape, dtype=input_dtype)
+        except Exception as exc:
+            click.echo(f"Error: Invalid --shape '{shape}': {exc}", err=True)
+            raise click.exceptions.Exit(1)
+    elif profile_config is None and input_path is None:
+        click.echo("Error: Provide --input PATH or --shape SHAPE when --profile-config is omitted.", err=True)
+        raise click.exceptions.Exit(1)
+
+    cli_overrides: dict[str, Any] = {
+        key: value
+        for key, value in {
+            "model_factory": factory,
+            "batch_schema": batch_schema,
+            "config_path": model_config,
+            "input_mode": mode,
+            "input_path": input_path,
+            "optimizer": optimizer.value if isinstance(optimizer, Optimizer) else optimizer,
+            "per_layer": per_layer,
+        }.items()
+        if value is not None
+    }
+
+    try:
+        config_obj = load_profile_config(profile_config, cli_overrides)
+    except FileNotFoundError as exc:
+        click.echo(f"Error: config file not found: {exc}", err=True)
+        raise click.exceptions.Exit(1)
+    except (ValueError, OmegaConfBaseException) as exc:
+        click.echo(f"Error loading config: {exc}", err=True)
+        raise click.exceptions.Exit(1)
+
+    if config_obj.input_mode == "schema" and config_obj.batch_schema is None and config_obj.input_path:
+        try:
+            config_obj = replace(config_obj, batch_schema=load_batch_schema(config_obj.input_path))
+        except FileNotFoundError:
+            click.echo(f"Error: schema file not found: {config_obj.input_path}", err=True)
+            raise click.exceptions.Exit(1)
+        except Exception as exc:  # noqa: BLE001
+            click.echo(f"Error loading schema file from '{config_obj.input_path}': {exc}", err=True)
+            raise click.exceptions.Exit(1)
+
+    try:
+        parsed_optimizer = parse_optimizer(config_obj.optimizer).value
+    except ValueError as exc:
+        click.echo(f"Error: {exc}", err=True)
+        raise click.exceptions.Exit(1)
+    config_obj = replace(config_obj, optimizer=parsed_optimizer)
+
+    try:
+        from vram_guard.calibrate import CalibrationError, run_calibration
+    except ImportError as exc:
+        click.echo(f"Error during calibration: {exc}", err=True)
+        raise click.exceptions.Exit(1)
+
+    try:
+        report = run_calibration(config_obj)
+    except CalibrationError as exc:
+        click.echo(f"Error: {exc}", err=True)
+        raise click.exceptions.Exit(1)
+    except Exception as exc:  # noqa: BLE001
+        click.echo(f"Error during calibration: {exc}", err=True)
+        raise click.exceptions.Exit(1)
+
+    payload = json.dumps(report, indent=2)
+    if output:
+        try:
+            Path(output).write_text(payload, encoding="utf-8")
+        except OSError as exc:
+            click.echo(f"Error writing to '{output}': {exc}", err=True)
+            raise click.exceptions.Exit(1)
+    else:
+        click.echo(payload)
 
 
 def main(argv: list[str] | None = None) -> int:

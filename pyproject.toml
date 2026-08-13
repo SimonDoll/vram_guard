@@ -85,3 +85,6 @@ exclude = ["**/__pycache__", "**/.venv", "**/build", "**/dist"]
 # ─────────────────────────────────────────────────────────────────
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = [
+    "gpu: tests that require a CUDA/ROCm GPU (skipped automatically when torch.cuda.is_available() is False)",
+]

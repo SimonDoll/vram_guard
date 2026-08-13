@@ -44,4 +44,8 @@ jobs:
         run: uv run pyright
 
       - name: Run tests
-        run: uv run pytest tests/unit tests/integration tests/cli
+        # tests/gpu/ sits OUTSIDE the CI-collected dirs (this workflow runs
+        # explicit dirs), so it would never be collected even without -m; the
+        # `-m "not gpu"` flag is belt-and-braces for any future runner that
+        # collects the whole tree. GPU tests never run in CI.
+        run: uv run pytest tests/unit tests/integration tests/cli tests/gpu -m "not gpu"
