@@ -102,6 +102,7 @@ def profile(config: ProfileConfig) -> Report:
         finally:
             tracker.detach()
         activation_mem = tracker.get_activation_memory()
+        per_layer_mem = tracker.per_layer_memory() if config.per_layer else None
 
         # 3. Estimate backward saved-tensor memory on the meta device. Must
         #    stay inside the meta context so intermediate tensors are shape-only.
@@ -143,6 +144,7 @@ def profile(config: ProfileConfig) -> Report:
         activations_backward=backward_bytes,
         activations_backward_pct=backward_pct,
         flops=flops,
+        per_layer_memory=per_layer_mem,
     )
 
     # 6. Format and return the report.

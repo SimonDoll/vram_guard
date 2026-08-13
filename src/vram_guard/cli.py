@@ -117,6 +117,12 @@ def cli() -> None:
     help="Backward saved-tensor estimation: 'meta' (default, heuristic) or 'cpu' (real forward+backward).",
 )
 @click.option(
+    "--per-layer",
+    is_flag=True,
+    default=None,
+    help="Include a per-layer activation memory breakdown in the report.",
+)
+@click.option(
     "--format",
     "output_format",
     default=None,
@@ -145,6 +151,7 @@ def profile_command(
     world_size: int | None,
     gradient_checkpointing: bool | None,
     backward_mode: str | None,
+    per_layer: bool | None,
     output_format: str | None,
     output: str | None,
 ) -> None:
@@ -183,6 +190,7 @@ def profile_command(
             "world_size": world_size,
             "gradient_checkpointing": gradient_checkpointing,
             "backward_mode": backward_mode,
+            "per_layer": per_layer,
             "output_format": output_format,
         }.items()
         if value is not None
