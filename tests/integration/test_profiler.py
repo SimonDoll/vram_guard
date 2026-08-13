@@ -501,3 +501,93 @@ class TestProfileFlopCounterUnavailable:
         report: Report = profile(simple_profile_config)
         assert report.breakdown.flops is None
         assert any("requires torch >= 2.1" in note for note in report.notes)
+
+
+# ------------------------------------------------------------------
+# Single-pass forward (T3 / #11)
+# ------------------------------------------------------------------
+
+
+class TestProfileSinglePass:
+    """The profiler runs ONE forward pass measuring activations and FLOPs together.
+
+    These tests pin the single-pass contract: identical output across repeated
+    runs, hardcoded expected values for a small fixture, exactly one forward
+    invocation per ``profile()`` call, and per-layer activation values that
+    reflect a single pass (no double-count accumulation).
+    """
+
+    def test_profile_is_idempotent(self, simple_model_batch_schema: BatchSchema) -> None:
+        """Profiling the same model+config twice yields identical results."""
+        config = ProfileConfig(
+            model_factory="tests._fixtures:build_simple_model",
+            batch_schema=simple_model_batch_schema,
+            optimizer="adamw",
+            output_format="markdown",
+        )
+        first: Report = profile(config)
+        second: Report = profile(config)
+        assert first.breakdown == second.breakdown
+        assert first.formatted_output == second.formatted_output
+        assert first.notes == second.notes
+
+    def test_single_pass_matches_expected_values(self, simple_model_batch_schema: BatchSchema) -> None:
+        """Hardcoded pre-refactor values for ``build_simple_model`` on (2, 10)."""
+        config = ProfileConfig(
+            model_factory="tests._fixtures:build_simple_model",
+            batch_schema=simple_model_batch_schema,
+            optimizer="adamw",
+            output_format="markdown",
+        )
+        report: Report = profile(config)
+        assert report.breakdown.activations_forward == 320
+        assert report.breakdown.flops == 880
+
+    def test_forward_runs_exactly_once(
+        self, simple_model_batch_schema: BatchSchema, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """``profile()`` invokes the meta forward pass exactly once."""
+        import vram_guard.core.profiler as profiler_module
+
+        calls: list[object] = []
+        original = profiler_module._run_forward
+
+        def counting_run_forward(model: torch.nn.Module, inputs: object, dtype: torch.dtype | None = None) -> None:
+            calls.append((model, inputs))
+            original(model, inputs, dtype=dtype)
+
+        monkeypatch.setattr(profiler_module, "_run_forward", counting_run_forward)
+        config = ProfileConfig(
+            model_factory="tests._fixtures:build_simple_model",
+            batch_schema=simple_model_batch_schema,
+            optimizer="adamw",
+            output_format="markdown",
+        )
+        profile(config)
+        assert len(calls) == 1
+
+    def test_per_layer_memory_is_single_pass(
+        self, simple_model_batch_schema: BatchSchema, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Per-layer activation values reflect ONE forward pass (no double-count)."""
+        import vram_guard.core.profiler as profiler_module
+        from vram_guard.core.hooks import ActivationTracker
+
+        created: list[ActivationTracker] = []
+
+        class RecordingTracker(ActivationTracker):
+            def __init__(self) -> None:
+                super().__init__()
+                created.append(self)
+
+        monkeypatch.setattr(profiler_module, "ActivationTracker", RecordingTracker)
+        config = ProfileConfig(
+            model_factory="tests._fixtures:build_simple_model",
+            batch_schema=simple_model_batch_schema,
+            optimizer="adamw",
+            output_format="markdown",
+        )
+        profile(config)
+        assert created, "profile() must construct an ActivationTracker"
+        # Linear(10→20): 2*20*4 = 160; ReLU: 2*20*4 = 160; Linear(20→1): 2*1*4 = 8
+        assert created[0].per_layer_memory() == {"0": 160, "1": 160, "2": 8}
