@@ -80,7 +80,7 @@ stored in their own representation regardless of the parameter dtype.
 
 ### Activations (forward)
 
-Measured by `ActivationTracker`, which registers forward hooks on every leaf module (a module with no children, found via `named_modules()` + `len(list(module.children())) == 0`) and accumulates `numel() * element_size()` of each output tensor. It handles single tensors, tuple/list of tensors, and nested dict outputs via the recursive `_extract_tensors`. A per-layer breakdown is available through `per_layer_memory()`.
+Measured by `ActivationTracker`, which registers forward hooks on every leaf module (a module with no children, found via `named_modules()` + `len(list(module.children())) == 0`) and accumulates `numel() * element_size()` of each output tensor. It handles single tensors, tuple/list of tensors, and nested dict outputs via the recursive `_extract_tensors`. A per-layer breakdown is available through `per_layer_memory()` and surfaced via `vguard profile --per-layer` — see [per-layer-and-peft.md](per-layer-and-peft.md).
 
 ### Activations (backward)
 

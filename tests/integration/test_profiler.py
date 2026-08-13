@@ -501,3 +501,70 @@ class TestProfileFlopCounterUnavailable:
         report: Report = profile(simple_profile_config)
         assert report.breakdown.flops is None
         assert any("requires torch >= 2.1" in note for note in report.notes)
+
+# Per-layer activation breakdown (T4 / #9)
+# ------------------------------------------------------------------
+
+
+class TestProfilePerLayer:
+    """End-to-end per-layer activation breakdown surfacing."""
+
+    def test_per_layer_true_populates_breakdown(self, simple_model_batch_schema: BatchSchema) -> None:
+        config = ProfileConfig(
+            model_factory="tests._fixtures:build_simple_model",
+            batch_schema=simple_model_batch_schema,
+            optimizer="adamw",
+            output_format="markdown",
+            per_layer=True,
+        )
+        report: Report = profile(config)
+        per_layer = report.breakdown.per_layer_memory
+        assert per_layer is not None
+        assert per_layer == {"0": 160, "1": 160, "2": 8}
+
+    def test_per_layer_false_leaves_breakdown_none(self, simple_model_batch_schema: BatchSchema) -> None:
+        config = ProfileConfig(
+            model_factory="tests._fixtures:build_simple_model",
+            batch_schema=simple_model_batch_schema,
+            optimizer="adamw",
+            output_format="markdown",
+        )
+        report: Report = profile(config)
+        assert report.breakdown.per_layer_memory is None
+
+    def test_per_layer_json_contains_key(self, simple_model_batch_schema: BatchSchema) -> None:
+        config = ProfileConfig(
+            model_factory="tests._fixtures:build_simple_model",
+            batch_schema=simple_model_batch_schema,
+            optimizer="adamw",
+            output_format="json",
+            per_layer=True,
+        )
+        report: Report = profile(config)
+        parsed = json.loads(report.formatted_output)  # type: ignore[arg-type]
+        assert parsed["breakdown"]["per_layer"] == {"0": 160, "1": 160, "2": 8}
+
+    def test_per_layer_json_omits_key_when_disabled(self, simple_model_batch_schema: BatchSchema) -> None:
+        config = ProfileConfig(
+            model_factory="tests._fixtures:build_simple_model",
+            batch_schema=simple_model_batch_schema,
+            optimizer="adamw",
+            output_format="json",
+        )
+        report: Report = profile(config)
+        parsed = json.loads(report.formatted_output)  # type: ignore[arg-type]
+        assert "per_layer" not in parsed["breakdown"]
+
+    def test_per_layer_markdown_contains_section(self, simple_model_batch_schema: BatchSchema) -> None:
+        config = ProfileConfig(
+            model_factory="tests._fixtures:build_simple_model",
+            batch_schema=simple_model_batch_schema,
+            optimizer="adamw",
+            output_format="markdown",
+            per_layer=True,
+        )
+        report: Report = profile(config)
+        output = report.formatted_output or ""
+        assert "### Per-layer activation breakdown" in output
+        assert "| Module | Bytes |" in output
+
