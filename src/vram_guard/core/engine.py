@@ -17,9 +17,14 @@ from vram_guard.core.optimizers import optimizer_intermediate_memory, optimizer_
 def _dtype_bytes(dtype: torch.dtype) -> int:
     """Return the element size of a PyTorch dtype in bytes.
 
-    Uses :func:`torch.finfo` for floating-point dtypes and
-    :func:`torch.iinfo` for integer dtypes.
+    Uses :func:`torch.finfo` for floating-point dtypes,
+    :func:`torch.iinfo` for integer dtypes, ``itemsize`` for complex
+    dtypes, and 1 for ``torch.bool``.
     """
+    if dtype is torch.bool:
+        return 1
+    if dtype.is_complex:
+        return dtype.itemsize
     if dtype.is_floating_point:
         return torch.finfo(dtype).bits // 8
     return torch.iinfo(dtype).bits // 8
@@ -117,13 +122,26 @@ def memory_breakdown(
 ) -> MemoryBreakdown:
     """Compute a full memory breakdown for a model.
 
+    Two mixed-precision modes are modeled:
+
+    - Native AMP (``dtype`` is ``None`` or ``torch.float32``): parameters,
+      gradients, and optimizer states are all fp32; the dtype affects only
+      activations, which are not part of this breakdown.
+    - Stored precision (``dtype`` is a real mixed-precision dtype such as
+      ``torch.bfloat16``, combined with ``master_weights=True``): parameters
+      are stored at *dtype* with an fp32 master copy for the optimizer step;
+      gradients remain fp32.
+
     Args:
         model: A PyTorch module (typically on the ``meta`` device).
         optimizer: Optimizer name. Supported names are defined in
             :data:`vram_guard.core.optimizers.SUPPORTED_OPTIMIZERS`.
-        dtype: Optional dtype to assume for parameter and gradient memory.
+        dtype: Stored-precision dtype for parameters. ``None`` or
+            ``torch.float32`` selects native AMP (fp32 everywhere in this
+            breakdown).
         master_weights: Whether to include a float32 master-weight copy
-            for every trainable parameter.
+            for every trainable parameter. Requires a stored-precision
+            *dtype*; raises ``ValueError`` otherwise.
         distributed_strategy: Optional distributed strategy name (e.g.,
             ``"deepspeed_zero_3"``). When provided, the returned breakdown
             represents per-device memory.
@@ -135,9 +153,19 @@ def memory_breakdown(
         master-weight, and activation (always ``0``) byte counts, plus their
         sum via ``.total``. When a distributed strategy is requested, the
         values are per-device estimates.
+
+    Raises:
+        ValueError: If ``master_weights=True`` without a stored-precision
+            dtype (``None`` or ``torch.float32``).
     """
-    params = parameter_memory(model, dtype=dtype)
-    grads = gradient_memory(model, dtype=dtype)
+    effective_dtype = dtype if (dtype is not None and dtype != torch.float32 and master_weights) else None
+    if master_weights and effective_dtype is None:
+        raise ValueError(
+            "master_weights=True requires a stored-precision dtype (pass dtype=..., "
+            "e.g. torch.bfloat16, or set mixed_precision in the profile config)"
+        )
+    params = parameter_memory(model, dtype=effective_dtype)
+    grads = gradient_memory(model)
     opt = optimizer_memory(model, optimizer=optimizer)
     opt_inter = optimizer_intermediate_memory(model, optimizer=optimizer)
     mw = master_weights_memory(model) if master_weights else 0
@@ -155,5 +183,5 @@ def memory_breakdown(
         breakdown,
         distributed_strategy,
         world_size,
-        max_layer_parameter_bytes=_max_layer_parameter_bytes(model, dtype=dtype),
+        max_layer_parameter_bytes=_max_layer_parameter_bytes(model, dtype=effective_dtype),
     )

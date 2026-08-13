@@ -10,7 +10,7 @@ The profiler walks the module graph, tracks activation sizes via forward hooks, 
 
 ## The components
 
-`MemoryBreakdown` carries byte counts for `parameters`, `gradients`, `optimizer_states`, `master_weights` (when enabled), `activations_forward`, and `activations_backward` (when a backward mode is active).
+`MemoryBreakdown` carries byte counts for `parameters`, `gradients`, `optimizer_states`, `optimizer_intermediates`, `master_weights` (when enabled), `activations_forward`, and `activations_backward` (when a backward mode is active).
 
 ### Parameters
 
@@ -84,7 +84,7 @@ Measured by `ActivationTracker`, which registers forward hooks on every leaf mod
 
 ### Activations (backward)
 
-The tensors autograd saves for the backward pass. Measured by `SavedTensorTracker` via `torch.autograd.graph.saved_tensors_hooks` on a real forward+backward pass (`backward_mode="cpu"`, error margin ±5%), or estimated analytically from the saved-tensor shapes without running a backward pass (`backward_mode="meta"`, error margin ±15%). The estimate is reported with its error margin; if estimation fails, the count falls back to 0 and a note is attached to the report.
+The tensors autograd saves for the backward pass. Measured by `estimate_saved_tensors_cpu` via `torch.autograd.graph.saved_tensors_hooks` on a real forward+backward pass (`backward_mode="cpu"`, error margin ±5%), or estimated analytically from the saved-tensor shapes without running a backward pass by `estimate_saved_tensors_meta` (`backward_mode="meta"`, error margin ±15%). The estimate is reported with its error margin; if estimation fails, the count falls back to 0 and a note is attached to the report.
 
 ### Optimizer intermediates
 
@@ -93,7 +93,15 @@ Temporary buffers allocated during the optimizer update step (e.g. gradient cast
 ### Total & Realistic Peak
 
 ```python
-total = parameters + gradients + optimizer_states + master_weights + activations_forward + activations_backward
+total = (
+    parameters
+    + gradients
+    + optimizer_states
+    + master_weights
+    + activations_forward
+    + activations_backward
+    + optimizer_intermediates
+)
 
 peak_estimate = (
     parameters
@@ -121,15 +129,13 @@ A model with 964 B of float32 parameters that are all trainable:
 | Parameters            | 964   | 241 elements × 4 B |
 | Gradients             | 964   | same, all trainable |
 | Optimizer States      | 1,928 | 8 B × 241 elements |
+| Optimizer Intermediates | 964 | 4 B × 241 elements |
 | Activations (Forward) | 328   | measured by hooks |
 | Activations (Backward)| 164   | meta estimate, ±15% |
-| **Total**             | 4,348 | worst-case sum |
+| **Total**             | 5,312 | worst-case sum |
 
 ## Limitations
 
-- No AMP / bfloat16 simulation
-- No ZeRO / FSDP sharding math
-- No gradient checkpointing simulation
 - No inference-only mode
 - No per-tensor quantization accounting
 

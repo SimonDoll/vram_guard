@@ -78,6 +78,7 @@ class MemoryBreakdown:
             self.parameters
             + self.gradients
             + self.optimizer_states
+            + self.optimizer_intermediates
             + self.activations_forward
             + self.activations_backward
             + self.master_weights

@@ -109,7 +109,6 @@ def test_optimizer_intermediate_memory_values() -> None:
 
 
 def test_memory_breakdown_exact_values() -> None:
-
     with init_meta_weights():
         model = nn.Linear(10, 20)
     bd = memory_breakdown(model)
@@ -117,7 +116,7 @@ def test_memory_breakdown_exact_values() -> None:
     assert bd.gradients == 880
     assert bd.optimizer_states == 1760
     assert bd.activations_forward == 0
-    assert bd.total == 880 + 880 + 1760 + 0
+    assert bd.total == 880 + 880 + 1760 + 880 + 0
 
 
 def test_parameter_memory_bf16_is_half_fp32() -> None:
@@ -132,27 +131,50 @@ def test_parameter_memory_fp16_is_half_fp32() -> None:
     assert parameter_memory(model, dtype=torch.float16) == 440
 
 
+def test_parameter_memory_complex64() -> None:
+    with init_meta_weights():
+        model = nn.Linear(10, 20)
+    # complex64 = 8 bytes per element (2 x float32).
+    assert parameter_memory(model, dtype=torch.complex64) == 220 * 8
+
+
+def test_parameter_memory_bool() -> None:
+    with init_meta_weights():
+        model = nn.Linear(10, 20)
+    # torch.bool = 1 byte per element.
+    assert parameter_memory(model, dtype=torch.bool) == 220
+
+
 def test_gradient_memory_bf16_is_half_fp32() -> None:
     with init_meta_weights():
         model = nn.Linear(10, 20)
     assert gradient_memory(model, dtype=torch.bfloat16) == 440
 
 
-def test_memory_breakdown_bf16_halves_parameters_and_gradients() -> None:
+def test_memory_breakdown_bf16_keeps_params_and_grads_fp32_native_amp() -> None:
+    # Native AMP: dtype only affects activations; params/grads stay fp32.
     with init_meta_weights():
         model = nn.Linear(10, 20)
     bd = memory_breakdown(model, dtype=torch.bfloat16)
-    assert bd.parameters == 440
-    assert bd.gradients == 440
+    assert bd.parameters == 880
+    assert bd.gradients == 880
     assert bd.optimizer_states == 1760
+    # Stored-precision mode: params stored at bf16, grads still fp32.
+    stored = memory_breakdown(model, dtype=torch.bfloat16, master_weights=True)
+    assert stored.parameters == 440
+    assert stored.gradients == 880
+    assert stored.master_weights == 880
 
 
-def test_memory_breakdown_master_weights_adds_fp32_copy() -> None:
+def test_memory_breakdown_master_weights_stored_precision_mode() -> None:
     with init_meta_weights():
         model = nn.Linear(10, 20)
     bd = memory_breakdown(model, dtype=torch.bfloat16, master_weights=True)
+    assert bd.parameters == 440
+    assert bd.gradients == 880
     assert bd.master_weights == 880
-    assert bd.total == 440 + 440 + 1760 + 880
+    assert bd.optimizer_states == 1760
+    assert bd.total == 440 + 880 + 1760 + 880 + 880
 
 
 def test_memory_breakdown_fp32_dtype_same_as_no_dtype() -> None:
@@ -162,3 +184,18 @@ def test_memory_breakdown_fp32_dtype_same_as_no_dtype() -> None:
     fp32_bd = memory_breakdown(model, dtype=torch.float32)
     assert fp32_bd.parameters == default_bd.parameters
     assert fp32_bd.gradients == default_bd.gradients
+
+
+def test_memory_breakdown_master_weights_requires_mp_dtype() -> None:
+    with init_meta_weights():
+        model = nn.Linear(10, 20)
+    with pytest.raises(ValueError, match="master_weights=True requires"):
+        memory_breakdown(model, master_weights=True)
+
+
+def test_memory_breakdown_master_weights_fp32_dtype_still_requires_mp_dtype() -> None:
+    # torch.float32 resolves to no effective mp dtype, so it must raise too.
+    with init_meta_weights():
+        model = nn.Linear(10, 20)
+    with pytest.raises(ValueError, match="master_weights=True requires"):
+        memory_breakdown(model, dtype=torch.float32, master_weights=True)

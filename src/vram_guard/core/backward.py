@@ -67,7 +67,9 @@ def estimate_saved_tensors_meta(model: nn.Module, inputs: Any) -> SavedTensorEst
     return SavedTensorEstimate(bytes_used=total_bytes, error_pct=_META_ERROR_PCT)
 
 
-def estimate_saved_tensors_cpu(model: nn.Module, inputs: Any) -> SavedTensorEstimate:
+def estimate_saved_tensors_cpu(
+    model: nn.Module, inputs: Any, autocast_dtype: torch.dtype | None = None
+) -> SavedTensorEstimate:
     """Measure saved-tensor memory by running a real forward+backward on CPU.
 
     The model and inputs must contain real tensors (not meta tensors). The
@@ -78,6 +80,11 @@ def estimate_saved_tensors_cpu(model: nn.Module, inputs: Any) -> SavedTensorEsti
         model: A model with real CPU tensors.
         inputs: Reconstructed inputs with real CPU tensors and
             ``requires_grad=True``.
+        autocast_dtype: Optional mixed-precision dtype. When provided, only the
+            forward pass runs under ``torch.autocast(device_type="cpu", ...)``
+            so an fp32 model can consume fp32 inputs at the mp dtype (native
+            AMP). The backward pass stays outside autocast; saved-tensor
+            packing is unaffected.
 
     Returns:
         A :class:`SavedTensorEstimate` with the measured CPU value.
@@ -98,24 +105,43 @@ def estimate_saved_tensors_cpu(model: nn.Module, inputs: Any) -> SavedTensorEsti
         return tensor
 
     with torch.autograd.graph.saved_tensors_hooks(pack_hook, unpack_hook):
-        output = _run_forward(model, grad_inputs)
-        if isinstance(output, torch.Tensor):
-            output.sum().backward()
-        elif isinstance(output, tuple | list):
-            if not output:
-                return SavedTensorEstimate(bytes_used=0, error_pct=_CPU_ERROR_PCT)
-            torch.stack([t.sum() for t in output]).sum().backward()
+        if autocast_dtype is not None:
+            with torch.autocast(device_type="cpu", dtype=autocast_dtype):
+                output = _run_forward(model, grad_inputs)
         else:
-            raise TypeError(f"Unsupported model output type for backward: {type(output).__name__}")
+            output = _run_forward(model, grad_inputs)
+        tensors = list(_iter_output_tensors(output))
+        if not tensors:
+            return SavedTensorEstimate(bytes_used=0, error_pct=_CPU_ERROR_PCT)
+        loss = torch.stack([t.sum().float() for t in tensors]).sum()
+        loss.backward()
 
     total_bytes = _sum_unique_storage_bytes(saved_tensors)
     return SavedTensorEstimate(bytes_used=total_bytes, error_pct=_CPU_ERROR_PCT)
 
 
+def _iter_output_tensors(output: Any) -> Any:
+    """Yield every tensor leaf in *output*, skipping non-tensor values."""
+    if isinstance(output, torch.Tensor):
+        yield output
+    elif isinstance(output, dict):
+        for value in output.values():
+            yield from _iter_output_tensors(value)
+    elif isinstance(output, list | tuple):
+        for item in output:
+            yield from _iter_output_tensors(item)
+
+
 def _require_grad(obj: Any) -> Any:
-    """Return *obj* with every tensor marked as requiring gradients."""
+    """Return *obj* with every float or complex tensor marked as requiring gradients.
+
+    Integer tensors (e.g. ``input_ids`` in a HF-style batch) cannot require
+    gradients — ``requires_grad_`` raises for them — so they are returned as-is.
+    """
     if isinstance(obj, torch.Tensor):
-        return obj.requires_grad_(True)
+        if obj.is_floating_point() or obj.is_complex():
+            return obj.requires_grad_(True)
+        return obj
     if isinstance(obj, list):
         return [_require_grad(item) for item in obj]
     if isinstance(obj, tuple):
@@ -147,7 +173,7 @@ def _run_forward(model: nn.Module, inputs: Any) -> Any:
     if isinstance(inputs, tuple):
         return model(*inputs)
     if isinstance(inputs, dict):
-        return model(inputs)
+        return model(**inputs)
     raise TypeError(f"Unsupported input type for backward estimation: {type(inputs).__name__}")
 
 

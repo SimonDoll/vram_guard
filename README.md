@@ -22,7 +22,7 @@ vguard profile \
   --shape 2,10
 ```
 
-For multi-input models (e.g. `input_ids`, `attention_mask`), pass a JSON batch schema file:
+For multi-input models (e.g. `input_ids`, `attention_mask`), pass a JSON batch schema file. The schema's keys are passed as keyword arguments to the model's `forward` (Hugging Face-style `forward(**batch)`):
 
 ```bash
 vguard profile \
@@ -41,7 +41,7 @@ Output:
 | Optimizer States        | 1,928 B (1.88 KiB)  |
 | Activations (Forward)   | 328 B (328.00 B)    |
 | Activations (Backward)  | 164 B (164.00 B) ±15% |
-| **Total**               | 4,348 B (4.25 KiB)  |
+| **Total**               | 5,312 B (5.19 KiB)  |
 ```
 
 JSON output:
@@ -61,7 +61,8 @@ from vram_guard import profile, ProfileConfig, create_batch_schema
 # For single-tensor models:
 schema = create_batch_schema(shape=[2, 10], dtype="float32")
 
-# Or for multi-input dict models:
+# Or for multi-input dict models — the dict keys are passed as keyword
+# arguments to the model's forward (HF-style forward(**batch)):
 # schema = create_batch_schema(
 #     input_ids=([2, 512], "int64"),
 #     attention_mask=([2, 512], "int64"),
@@ -84,6 +85,15 @@ The profiler uses `torch.device("meta")` so that all tensor allocations are shap
 
 
 See [docs/vram-computation.md](docs/vram-computation.md) for how the memory math works.
+
+## Mixed precision
+
+`mixed_precision` models native AMP (automatic mixed precision): parameters,
+gradients, and optimizer states stay fp32, and only activations run at the
+mixed-precision dtype (e.g. `bf16`). Combine `--mixed-precision` with
+`--master-weights` to switch to stored-precision mode, where parameters are
+stored at the mixed-precision dtype with an fp32 master copy for the optimizer
+step. `--master-weights` without `--mixed-precision` is an error.
 
 ## Docker
 

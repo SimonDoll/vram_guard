@@ -13,7 +13,11 @@ from typing import Any
 
 import torch
 from torch.utils._pytree import tree_map_only
-from torch.utils.flop_counter import FlopCounterMode
+
+try:
+    from torch.utils.flop_counter import FlopCounterMode
+except ImportError:  # torch < 2.1
+    FlopCounterMode = None
 
 from vram_guard._types import Report
 from vram_guard.builder import build_model
@@ -46,8 +50,10 @@ def profile(config: ProfileConfig) -> Report:
     Raises:
         ValueError: If the optimizer is unsupported, the output format
             is invalid, the input configuration is inconsistent, the
-            backward mode is unknown, or ``backward_mode="cpu"`` is
-            combined with gradient checkpointing.
+            backward mode is unknown, ``backward_mode="cpu"`` is
+            combined with gradient checkpointing, or
+            ``master_weights=True`` is combined with no effective
+            mixed-precision dtype.
         ImportError: If the model factory module cannot be imported.
         AttributeError: If the factory function does not exist.
     """
@@ -61,7 +67,12 @@ def profile(config: ProfileConfig) -> Report:
             "use backward_mode='meta' or disable gradient checkpointing."
         )
     mp_dtype = _parse_mixed_precision(config.mixed_precision)
-    inputs = _resolve_inputs(config, dtype=mp_dtype)
+    if config.master_weights and mp_dtype is None:
+        raise ValueError("master_weights=True requires mixed_precision (e.g. 'bf16' or 'fp16')")
+    stored_mode = mp_dtype is not None and config.master_weights
+    param_dtype = mp_dtype if stored_mode else None
+    input_dtype = mp_dtype if stored_mode else None
+    inputs = _resolve_inputs(config, dtype=input_dtype)
 
     # 2. Build the model and run the forward pass inside the meta-device
     #    context so every parameter and intermediate activation lands on
@@ -83,16 +94,19 @@ def profile(config: ProfileConfig) -> Report:
 
         flops = None
         flops_note: str | None = None
-        try:
-            with FlopCounterMode(display=False) as flop_counter:
-                if config.gradient_checkpointing:
-                    with GradientCheckpointingContext(tracker):
+        if FlopCounterMode is None:
+            flops_note = "FLOP counting unavailable: torch.utils.flop_counter requires torch >= 2.1"
+        else:
+            try:
+                with FlopCounterMode(display=False) as flop_counter:
+                    if config.gradient_checkpointing:
+                        with GradientCheckpointingContext(tracker):
+                            _run_forward(model, inputs, dtype=mp_dtype)
+                    else:
                         _run_forward(model, inputs, dtype=mp_dtype)
-                else:
-                    _run_forward(model, inputs, dtype=mp_dtype)
-            flops = flop_counter.get_total_flops()
-        except Exception as exc:
-            flops_note = f"FLOPs counting unavailable: {exc}"
+                flops = flop_counter.get_total_flops()
+            except Exception as exc:
+                flops_note = f"FLOPs counting unavailable: {exc}"
 
         # 3. Estimate backward saved-tensor memory on the meta device. Must
         #    stay inside the meta context so intermediate tensors are shape-only.
@@ -111,8 +125,10 @@ def profile(config: ProfileConfig) -> Report:
     #    run an actual forward+backward pass to measure saved tensors.
     if config.backward_mode == "cpu":
         cpu_model = build_model(config.model_factory, config.config_path)
-        cpu_inputs = _resolve_inputs(config, dtype=mp_dtype, device="cpu")
-        estimate = estimate_saved_tensors_cpu(cpu_model, cpu_inputs)
+        if stored_mode and mp_dtype is not None:
+            cpu_model = cpu_model.to(mp_dtype)
+        cpu_inputs = _resolve_inputs(config, dtype=input_dtype, device="cpu")
+        estimate = estimate_saved_tensors_cpu(cpu_model, cpu_inputs, autocast_dtype=mp_dtype)
         backward_bytes = estimate.bytes_used
         backward_pct = estimate.error_pct
 
@@ -121,7 +137,7 @@ def profile(config: ProfileConfig) -> Report:
     breakdown = memory_breakdown(
         model,
         optimizer=config.optimizer,
-        dtype=mp_dtype,
+        dtype=param_dtype,
         master_weights=config.master_weights,
         distributed_strategy=config.distributed_strategy,
         world_size=config.world_size,
@@ -193,7 +209,7 @@ def _run_forward(model: torch.nn.Module, inputs: Any, dtype: torch.dtype | None 
     elif isinstance(inputs, list | tuple):
         model(*inputs)
     elif isinstance(inputs, dict):
-        model(inputs)
+        model(**inputs)
     else:
         raise TypeError(f"Unsupported reconstructed input type: {type(inputs).__name__}")
 

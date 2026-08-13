@@ -14,7 +14,7 @@ import pytest
 import torch
 
 from vram_guard._types import BatchSchema, ProfileConfig, Report
-from vram_guard.capture import capture_batch_schema, save_sample_input
+from vram_guard.capture import capture_batch_schema, create_batch_schema, save_sample_input
 from vram_guard.core.profiler import profile
 
 
@@ -84,6 +84,7 @@ class TestProfileSimpleModelJson:
             "parameters",
             "gradients",
             "optimizer_states",
+            "optimizer_intermediates",
             "activations_forward",
             "activations_backward",
             "total",
@@ -99,6 +100,7 @@ class TestProfileSimpleModelJson:
             b["parameters"]
             + b["gradients"]
             + b["optimizer_states"]
+            + b["optimizer_intermediates"]
             + b["activations_forward"]
             + b["activations_backward"]
         )
@@ -122,6 +124,42 @@ class TestProfileTupleOutputModel:
         report: Report = profile(config)
         assert report.breakdown.total > 0
         assert report.breakdown.parameters > 0
+        assert report.breakdown.activations_forward > 0
+        assert report.formatted_output is not None
+        assert len(report.formatted_output) > 0
+
+
+# ------------------------------------------------------------------
+# Dict-input model (HF-style forward(**batch))
+# ------------------------------------------------------------------
+
+
+class TestProfileDictInputModel:
+    """Profiling a model whose forward takes named tensor kwargs (HF-style ``forward(**batch)``)."""
+
+    def test_dict_input_model_profiles_in_meta_mode(self) -> None:
+        config = ProfileConfig(
+            model_factory="tests._fixtures:build_dict_input_model",
+            batch_schema=create_batch_schema(input_ids=([2, 10], "int64"), attention_mask=([2, 10], "float32")),
+            optimizer="adamw",
+            output_format="markdown",
+        )
+        report: Report = profile(config)
+        assert report.breakdown.total > 0
+        assert report.breakdown.activations_forward > 0
+        assert report.formatted_output is not None
+        assert len(report.formatted_output) > 0
+
+    def test_dict_input_model_profiles_in_cpu_backward_mode(self) -> None:
+        config = ProfileConfig(
+            model_factory="tests._fixtures:build_dict_input_model",
+            batch_schema=create_batch_schema(input_ids=([2, 10], "int64"), attention_mask=([2, 10], "float32")),
+            optimizer="adamw",
+            output_format="markdown",
+            backward_mode="cpu",
+        )
+        report: Report = profile(config)
+        assert report.breakdown.total > 0
         assert report.breakdown.activations_forward > 0
         assert report.formatted_output is not None
         assert len(report.formatted_output) > 0
@@ -220,6 +258,24 @@ class TestProfileBackwardMode:
         assert breakdown["activations_backward_pct"] == 15
 
 
+class TestProfileBackwardCpuMixedPrecision:
+    """``backward_mode="cpu"`` combined with ``mixed_precision`` must succeed."""
+
+    @pytest.mark.parametrize("mp", ["bf16", "fp16"])
+    def test_cpu_mode_with_mixed_precision_succeeds(self, simple_model_batch_schema: BatchSchema, mp: str) -> None:
+        config = ProfileConfig(
+            model_factory="tests._fixtures:build_simple_model",
+            batch_schema=simple_model_batch_schema,
+            optimizer="adamw",
+            output_format="markdown",
+            backward_mode="cpu",
+            mixed_precision=mp,
+        )
+        report: Report = profile(config)
+        assert report.breakdown.activations_backward > 0
+        assert report.breakdown.activations_backward_pct == 5
+
+
 # ------------------------------------------------------------------
 # Error paths
 # ------------------------------------------------------------------
@@ -286,7 +342,7 @@ class TestProfileErrorPaths:
 class TestProfileMixedPrecision:
     """End-to-end mixed-precision profiling."""
 
-    def test_bf16_parameter_memory_is_half_fp32(self, simple_model_batch_schema: BatchSchema) -> None:
+    def test_bf16_keeps_parameters_fp32_native_amp(self, simple_model_batch_schema: BatchSchema) -> None:
         fp32_config = ProfileConfig(
             model_factory="tests._fixtures:build_simple_model",
             batch_schema=simple_model_batch_schema,
@@ -302,10 +358,16 @@ class TestProfileMixedPrecision:
         )
         fp32_report = profile(fp32_config)
         bf16_report = profile(bf16_config)
-        assert bf16_report.breakdown.parameters == fp32_report.breakdown.parameters // 2
-        assert bf16_report.breakdown.gradients == fp32_report.breakdown.gradients // 2
+        assert bf16_report.breakdown.parameters == fp32_report.breakdown.parameters
+        assert bf16_report.breakdown.gradients == fp32_report.breakdown.gradients
 
-    def test_bf16_with_master_weights_adds_fp32_copy(self, simple_model_batch_schema: BatchSchema) -> None:
+    def test_bf16_with_master_weights_stored_precision(self, simple_model_batch_schema: BatchSchema) -> None:
+        fp32_config = ProfileConfig(
+            model_factory="tests._fixtures:build_simple_model",
+            batch_schema=simple_model_batch_schema,
+            optimizer="adamw",
+            output_format="markdown",
+        )
         config = ProfileConfig(
             model_factory="tests._fixtures:build_simple_model",
             batch_schema=simple_model_batch_schema,
@@ -314,10 +376,36 @@ class TestProfileMixedPrecision:
             master_weights=True,
             output_format="markdown",
         )
+        fp32_report = profile(fp32_config)
         report = profile(config)
+        assert report.breakdown.parameters == fp32_report.breakdown.parameters // 2
         assert report.breakdown.master_weights > 0
         assert report.formatted_output is not None
         assert "Master Weights" in report.formatted_output
+
+    def test_master_weights_without_mixed_precision_raises(self, simple_model_batch_schema: BatchSchema) -> None:
+        config = ProfileConfig(
+            model_factory="tests._fixtures:build_simple_model",
+            batch_schema=simple_model_batch_schema,
+            optimizer="adamw",
+            master_weights=True,
+            output_format="markdown",
+        )
+        with pytest.raises(ValueError, match="master_weights=True requires"):
+            profile(config)
+
+    def test_master_weights_with_fp32_mixed_precision_raises(self, simple_model_batch_schema: BatchSchema) -> None:
+        # "fp32" parses to no effective mp dtype, so it must raise too.
+        config = ProfileConfig(
+            model_factory="tests._fixtures:build_simple_model",
+            batch_schema=simple_model_batch_schema,
+            optimizer="adamw",
+            mixed_precision="fp32",
+            master_weights=True,
+            output_format="markdown",
+        )
+        with pytest.raises(ValueError, match="master_weights=True requires"):
+            profile(config)
 
 
 class TestProfileSampleMode:
@@ -403,3 +491,13 @@ class TestMetaDeviceForward:
         report: Report = profile(config)
         assert report.breakdown.total > 0
         assert report.formatted_output is not None
+
+
+class TestProfileFlopCounterUnavailable:
+    def test_flop_counter_none_notes_unavailable(
+        self, simple_profile_config: ProfileConfig, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr("vram_guard.core.profiler.FlopCounterMode", None)
+        report: Report = profile(simple_profile_config)
+        assert report.breakdown.flops is None
+        assert any("requires torch >= 2.1" in note for note in report.notes)

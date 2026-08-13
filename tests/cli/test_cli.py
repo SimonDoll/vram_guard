@@ -93,6 +93,44 @@ class TestProfileSampleMode:
         assert "Total" in result.stdout  # type: ignore[union-attr]
 
 
+class TestProfileShapeOverride:
+    def test_shape_overrides_profile_config_batch_schema(self, script_runner: ScriptRunner, tmp_path: Path) -> None:
+        yaml_path = tmp_path / "profile_4x10.yaml"
+        yaml_path.write_text(
+            "model_factory: tests._fixtures:build_simple_model\n"
+            "batch_schema:\n"
+            "  shape: [4, 10]\n"
+            "  dtype: torch.float32\n"
+            "input_mode: schema\n"
+            "input_path: tests/_fixtures/batch.json\n"
+            "optimizer: adamw\n"
+            "output_format: markdown\n",
+            encoding="utf-8",
+        )
+        override_result = script_runner.run(
+            ["vguard", "profile", "--profile-config", str(yaml_path), "--shape", "2,10", "--format", "json"]
+        )
+        assert override_result.returncode == 0, override_result.stderr  # type: ignore[union-attr]
+        override_data = json.loads(override_result.stdout)  # type: ignore[union-attr]
+
+        plain_result = script_runner.run(
+            ["vguard", "profile", "--factory", _FACTORY, "--shape", "2,10", "--format", "json"]
+        )
+        assert plain_result.returncode == 0, plain_result.stderr  # type: ignore[union-attr]
+        plain_data = json.loads(plain_result.stdout)  # type: ignore[union-attr]
+
+        assert override_data["breakdown"] == plain_data["breakdown"]
+
+
+class TestProfilePickleHint:
+    def test_pickle_input_suggests_sample_mode(self, script_runner: ScriptRunner, tmp_path: Path) -> None:
+        sample_path = tmp_path / "sample.pkl"
+        save_sample_input(torch.randn(2, 10), sample_path)
+        result = script_runner.run(["vguard", "profile", "--factory", _FACTORY, "--input", str(sample_path)])
+        assert result.returncode != 0
+        assert "--mode sample" in result.stderr
+
+
 class TestProfileOptimizer:
     def test_sgd_optimizer_is_accepted(self, script_runner: ScriptRunner) -> None:
         result = _run_profile(script_runner, "schema", _BATCH_JSON, "--optimizer", "sgd")
@@ -172,16 +210,17 @@ class TestProfileMixedPrecision:
         result = _run_profile(script_runner, "schema", _BATCH_JSON, "--mixed-precision", "bf16")
         assert result.returncode == 0  # type: ignore[union-attr]
 
-    def test_mixed_precision_bf16_halves_parameter_memory(self, script_runner: ScriptRunner) -> None:
+    def test_mixed_precision_bf16_keeps_parameters_fp32(self, script_runner: ScriptRunner) -> None:
         fp32_result = _run_profile(script_runner, "schema", _BATCH_JSON, "--format", "json")
         bf16_result = _run_profile(
             script_runner, "schema", _BATCH_JSON, "--format", "json", "--mixed-precision", "bf16"
         )
         fp32_data = json.loads(fp32_result.stdout)  # type: ignore[union-attr]
         bf16_data = json.loads(bf16_result.stdout)  # type: ignore[union-attr]
-        assert bf16_data["breakdown"]["parameters"] == fp32_data["breakdown"]["parameters"] // 2
+        assert bf16_data["breakdown"]["parameters"] == fp32_data["breakdown"]["parameters"]
 
     def test_master_weights_adds_memory(self, script_runner: ScriptRunner) -> None:
+        fp32_result = _run_profile(script_runner, "schema", _BATCH_JSON, "--format", "json")
         result = _run_profile(
             script_runner,
             "schema",
@@ -193,7 +232,14 @@ class TestProfileMixedPrecision:
             "--master-weights",
         )
         data = json.loads(result.stdout)  # type: ignore[union-attr]
+        fp32_data = json.loads(fp32_result.stdout)  # type: ignore[union-attr]
         assert data["breakdown"]["master_weights"] > 0
+        assert data["breakdown"]["parameters"] == fp32_data["breakdown"]["parameters"] // 2
+
+    def test_master_weights_alone_is_rejected(self, script_runner: ScriptRunner) -> None:
+        result = _run_profile(script_runner, "schema", _BATCH_JSON, "--master-weights")
+        assert result.returncode != 0  # type: ignore[union-attr]
+        assert "master_weights=True requires" in result.stderr  # type: ignore[union-attr]
 
     def test_invalid_mixed_precision_is_rejected(self, script_runner: ScriptRunner) -> None:
         result = _run_profile(script_runner, "schema", _BATCH_JSON, "--mixed-precision", "int8")
