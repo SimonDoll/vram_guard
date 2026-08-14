@@ -503,6 +503,7 @@ class TestProfileFlopCounterUnavailable:
         assert any("requires torch >= 2.1" in note for note in report.notes)
 
 
+
 # ------------------------------------------------------------------
 # Single-pass forward (T3 / #11)
 # ------------------------------------------------------------------
@@ -591,6 +592,11 @@ class TestProfileSinglePass:
         assert created, "profile() must construct an ActivationTracker"
         # Linear(10→20): 2*20*4 = 160; ReLU: 2*20*4 = 160; Linear(20→1): 2*1*4 = 8
         assert created[0].per_layer_memory() == {"0": 160, "1": 160, "2": 8}
+
+
+# Per-layer activation breakdown (T4 / #9)
+# ------------------------------------------------------------------
+
 
 class TestProfilePerLayer:
     """End-to-end per-layer activation breakdown surfacing."""
