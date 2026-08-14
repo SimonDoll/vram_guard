@@ -65,9 +65,15 @@ Output:
 | Parameters              | 964 B (964.00 B)    |
 | Gradients               | 964 B (964.00 B)    |
 | Optimizer States        | 1,928 B (1.88 KiB)  |
-| Activations (Forward)   | 328 B (328.00 B)    |
-| Activations (Backward)  | 164 B (164.00 B) ±15% |
-| **Total**               | 5,312 B (5.19 KiB)  |
+| Optimizer Intermediates | 964 B (964.00 B)    |
+| Activations (Forward)   | 320 B (320.00 B)    |
+| Activations (Backward)  | 1,280 B (1.25 KiB) ±15% |
+| FLOPs                   | 880 (880.00 FLOPs)  |
+| **Total**               | 6,420 B (6.27 KiB)  |
+| **Realistic Peak**      | 4,820 B (4.71 KiB)  |
+
+### Notes
+- Realistic Peak is phase-based (max(forward activations, optimizer step intermediates)). Actual GPU VRAM may be higher due to CUDA context, memory fragmentation, or cuDNN/NCCL workspace buffers.
 ```
 
 JSON output:
