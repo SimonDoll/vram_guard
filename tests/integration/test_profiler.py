@@ -502,6 +502,7 @@ class TestProfileFlopCounterUnavailable:
         assert report.breakdown.flops is None
         assert any("requires torch >= 2.1" in note for note in report.notes)
 
+
 # Per-layer activation breakdown (T4 / #9)
 # ------------------------------------------------------------------
 
@@ -567,4 +568,3 @@ class TestProfilePerLayer:
         output = report.formatted_output or ""
         assert "### Per-layer activation breakdown" in output
         assert "| Module | Bytes |" in output
-
