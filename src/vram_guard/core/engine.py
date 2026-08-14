@@ -12,6 +12,7 @@ from torch import nn
 from vram_guard._types import MemoryBreakdown
 from vram_guard.core.distributed import apply_sharding
 from vram_guard.core.optimizers import optimizer_intermediate_memory, optimizer_memory
+from vram_guard.core.quantization import QuantizationFormat, detect_format, is_packed_4bit, quantized_parameter_bytes
 
 
 def _dtype_bytes(dtype: torch.dtype) -> int:
@@ -30,11 +31,20 @@ def _dtype_bytes(dtype: torch.dtype) -> int:
     return torch.iinfo(dtype).bits // 8
 
 
+def _owning_module(model: nn.Module, name: str) -> nn.Module:
+    """Return the module that directly owns the parameter named *name*."""
+    if "." in name:
+        module_name, _ = name.rsplit(".", 1)
+        return model.get_submodule(module_name)
+    return model
+
+
 def parameter_memory(model: nn.Module, dtype: torch.dtype | None = None) -> int:
     """Compute total memory occupied by model parameters in bytes.
 
-    Automatically inspects each parameter's dtype (e.g. torch.int8, torch.float8_e4m3fn)
-    and module type (bitsandbytes / AWQ / GPTQ layers) to calculate accurate quantized parameter memory.
+    Quantized parameters (fp8, int8, and 4-bit formats) are detected
+    automatically and delegated to :mod:`vram_guard.core.quantization`; all
+    other parameters use the standard element-size accounting.
 
     Args:
         model: A PyTorch module (typically on the ``meta`` device).
@@ -45,21 +55,20 @@ def parameter_memory(model: nn.Module, dtype: torch.dtype | None = None) -> int:
     """
     total = 0
     for name, p in model.named_parameters():
-        p_dtype = p.dtype
-        # Auto-detect quantized dtypes (int8, int4, fp8)
-        if p_dtype in (torch.int8, torch.uint8):
-            # Int8 quantization (1 byte / element + scale metadata)
-            total += p.numel() + ((p.numel() + 127) // 128 * 4)
-        elif str(p_dtype).startswith("torch.float8"):
-            # FP8 quantization (1 byte / element + scale metadata)
-            total += p.numel() + ((p.numel() + 127) // 128 * 4)
-        elif "4bit" in name.lower() or "int4" in name.lower():
-            # Int4 packed representation (0.5 bytes / element + scale metadata)
-            total += (p.numel() // 2) + ((p.numel() + 127) // 128 * 4)
-        elif dtype is not None:
-            total += p.numel() * _dtype_bytes(dtype)
-        else:
-            total += p.numel() * p.element_size()
+        fmt = detect_format(name, p.dtype)
+        if fmt is None:
+            # Non-quantized parameter: standard path (dtype override, then element size).
+            if dtype is not None:
+                total += p.numel() * _dtype_bytes(dtype)
+            else:
+                total += p.numel() * p.element_size()
+            continue
+        num_elements = p.numel()
+        if fmt is QuantizationFormat.INT4 and is_packed_4bit(_owning_module(model, name)):
+            # bnb Params4bit tensors are already 2x-packed: numel is half the
+            # original element count.
+            num_elements *= 2
+        total += quantized_parameter_bytes(num_elements, fmt)
     return total
 
 
