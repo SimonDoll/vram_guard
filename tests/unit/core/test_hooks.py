@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import pytest
 import torch
 import torch.nn as nn
+import torch.utils.checkpoint
 
 from tests._fixtures import build_checkpointed_model, build_tuple_output_model
+from vram_guard.core import checkpointing
 from vram_guard.core.checkpointing import GradientCheckpointingContext
 from vram_guard.core.hooks import ActivationTracker
 
@@ -240,3 +243,74 @@ def test_checkpointing_keeps_block_output() -> None:
     # Peak should be at least block output + head output = 168
     assert tracker.get_activation_memory() >= 160 + 8
     tracker.detach()
+
+
+def test_checkpoint_restored_after_exception() -> None:
+    """The checkpoint patch is restored even when the forward raises."""
+    orig = torch.utils.checkpoint.checkpoint
+    tracker = ActivationTracker()
+    with pytest.raises(RuntimeError):
+        with GradientCheckpointingContext(tracker):
+            raise RuntimeError("boom")
+    assert torch.utils.checkpoint.checkpoint is orig
+
+
+def test_checkpoint_restored_after_normal_exit() -> None:
+    """The checkpoint patch is restored after a normal context exit."""
+    orig = torch.utils.checkpoint.checkpoint
+    tracker = ActivationTracker()
+    with GradientCheckpointingContext(tracker):
+        assert torch.utils.checkpoint.checkpoint is not orig
+    assert torch.utils.checkpoint.checkpoint is orig
+
+
+def test_checkpoint_sequential_patched_and_restored() -> None:
+    """checkpoint_sequential is patched during the context and restored after."""
+    orig = torch.utils.checkpoint.checkpoint_sequential
+    tracker = ActivationTracker()
+    with GradientCheckpointingContext(tracker):
+        assert torch.utils.checkpoint.checkpoint_sequential is not orig
+    assert torch.utils.checkpoint.checkpoint_sequential is orig
+
+
+def test_checkpoint_sequential_marks_checkpointed_block() -> None:
+    """A checkpoint_sequential block retains only its boundary activations."""
+    model = nn.Sequential(
+        nn.Linear(10, 10),
+        nn.Sequential(nn.Linear(10, 20), nn.ReLU(), nn.Linear(20, 10)),
+        nn.Linear(10, 1),
+    )
+    block = model[1]
+    tracker = ActivationTracker()
+    tracker.attach(model)
+
+    with GradientCheckpointingContext(tracker):
+        torch.utils.checkpoint.checkpoint_sequential(block, 2, torch.randn(2, 10))
+
+    checkpointed_peak = tracker.get_activation_memory()
+    tracker.detach()
+
+    tracker = ActivationTracker()
+    tracker.attach(model)
+    block(torch.randn(2, 10))
+    baseline_peak = tracker.get_activation_memory()
+    tracker.detach()
+
+    assert checkpointed_peak < baseline_peak
+
+
+def test_enter_partial_failure_does_not_leak_contextvar(monkeypatch: pytest.MonkeyPatch) -> None:
+    """If a patch step fails inside __enter__, the contextvar is rolled back."""
+    orig = torch.utils.checkpoint.checkpoint
+    tracker = ActivationTracker()
+
+    def _boom(*args: object, **kwargs: object) -> object:
+        raise RuntimeError("patch construction failed")
+
+    monkeypatch.setattr(checkpointing, "_make_patched_checkpoint", _boom)
+    with pytest.raises(RuntimeError, match="patch construction failed"):
+        with GradientCheckpointingContext(tracker):
+            pass
+
+    assert checkpointing._active_tracker.get() is None
+    assert torch.utils.checkpoint.checkpoint is orig
