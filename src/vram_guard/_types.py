@@ -50,6 +50,7 @@ class ProfileConfig:
     world_size: int = 1
     gradient_checkpointing: bool = False
     backward_mode: str = "meta"
+    per_layer: bool = False
 
 
 @dataclass(frozen=True)
@@ -71,6 +72,7 @@ class MemoryBreakdown:
     master_weights: int = 0
     flops: int | None = None
     world_size: int = 1
+    per_layer_memory: dict[str, int] | None = None
 
     @property
     def total(self) -> int:

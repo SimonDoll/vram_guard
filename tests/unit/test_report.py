@@ -113,3 +113,51 @@ def test_format_report_rejects_invalid_format() -> None:
     report = Report(breakdown=MemoryBreakdown())
     with pytest.raises(ValueError, match="Unsupported format"):
         format_report(report, format="csv")
+
+
+# ------------------------------------------------------------------
+#  Per-layer activation breakdown
+# ------------------------------------------------------------------
+
+
+def test_markdown_includes_per_layer_section_when_present() -> None:
+    breakdown = MemoryBreakdown(
+        parameters=100,
+        gradients=100,
+        optimizer_states=200,
+        activations_forward=50,
+        per_layer_memory={"0": 160, "1": 160},
+    )
+    report = Report(breakdown=breakdown)
+    output = format_report(report, format="markdown")
+    assert "### Per-layer activation breakdown" in output
+    assert "| Module | Bytes |" in output
+    assert "| 0 | 160 B (160.00 B) |" in output
+    assert "| 1 | 160 B (160.00 B) |" in output
+
+
+def test_markdown_omits_per_layer_section_when_absent(base_breakdown: MemoryBreakdown) -> None:
+    report = Report(breakdown=base_breakdown)
+    output = format_report(report, format="markdown")
+    assert "Per-layer activation breakdown" not in output
+
+
+def test_json_includes_per_layer_key_when_present() -> None:
+    breakdown = MemoryBreakdown(
+        parameters=100,
+        gradients=100,
+        optimizer_states=200,
+        activations_forward=50,
+        per_layer_memory={"0": 160, "1": 160},
+    )
+    report = Report(breakdown=breakdown)
+    output = format_report(report, format="json")
+    parsed = json.loads(output)
+    assert parsed["breakdown"]["per_layer"] == {"0": 160, "1": 160}
+
+
+def test_json_omits_per_layer_key_when_absent(base_breakdown: MemoryBreakdown) -> None:
+    report = Report(breakdown=base_breakdown)
+    output = format_report(report, format="json")
+    parsed = json.loads(output)
+    assert "per_layer" not in parsed["breakdown"]

@@ -116,3 +116,15 @@ class TestMemoryBreakdown:
         # total includes optimizer_intermediates, so the optimizer phase
         # drives the peak and both bounds coincide.
         assert bd.peak_estimate == bd.total
+
+    def test_per_layer_memory_not_included_in_total_or_peak(self) -> None:
+        bd = MemoryBreakdown(
+            parameters=100,
+            gradients=100,
+            optimizer_states=200,
+            activations_forward=50,
+            per_layer_memory={"0": 160, "1": 160},
+        )
+        assert bd.total == 100 + 100 + 200 + 50
+        assert bd.peak_estimate == 400
+        assert bd.per_layer_memory == {"0": 160, "1": 160}

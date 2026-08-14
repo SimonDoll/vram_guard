@@ -117,6 +117,14 @@ def _format_markdown(report: Report) -> str:
         lines.append(f"| **Cluster Realistic Peak** | {_format_memory_cell(b.cluster_peak_estimate)} |")
         lines.append(f"| **Cluster Total** | {_format_memory_cell(b.cluster_total)} |")
 
+    if b.per_layer_memory is not None:
+        lines.append("")
+        lines.append("### Per-layer activation breakdown")
+        lines.append("| Module | Bytes |")
+        lines.append("|---|---|")
+        for module_name, layer_bytes in b.per_layer_memory.items():
+            lines.append(f"| {module_name} | {_format_memory_cell(layer_bytes)} |")
+
     notes = list(report.notes)
     notes.append(
         "Realistic Peak is phase-based (max(forward activations, optimizer step intermediates)). "
@@ -161,6 +169,9 @@ def _format_json(report: Report) -> str:
     if b.flops is not None:
         breakdown["flops"] = b.flops
         human_readable["flops"] = human_readable_flops(b.flops)
+
+    if b.per_layer_memory is not None:
+        breakdown["per_layer"] = b.per_layer_memory
 
     if b.world_size > 1:
         breakdown["world_size"] = b.world_size
