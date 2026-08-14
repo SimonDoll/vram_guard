@@ -1,8 +1,25 @@
 # vram_guard
 
-PyTorch VRAM profiler. Estimate training memory on CPU via the meta device.
+Are you tired of queuing your large model job and letting it fail due to VRAM constraints?
 
-Profile any `nn.Module` without a GPU. The profiler builds your model on `torch.device("meta")`, runs a simulated forward pass with activation tracking, and computes the full training memory footprint: parameters, gradients, optimizer states, and peak activations.
+vram_guard estimates your model's training memory footprint **before you queue** — on CPU, via the meta device. It builds your `nn.Module` on `torch.device("meta")`, runs a simulated forward pass with activation tracking, and computes the full training memory requirement: parameters, gradients, optimizer states, and peak activations. No GPU needed, near-zero real RAM, and you know whether the job fits before you spend a single GPU-hour.
+
+## Features
+
+- **Meta-device estimation** — profile any `nn.Module` on CPU with near-zero real RAM; a model with billions of parameters costs nothing to simulate.
+- **Per-layer breakdown** — `vguard profile --per-layer` shows where activation memory goes, in the terminal and in JSON.
+- **Mixed precision** — model native AMP (`--mixed-precision`) and stored-precision mode with fp32 master weights (`--master-weights`).
+- **Gradient checkpointing** — simulate `--gradient-checkpointing` and watch the activation peak drop.
+- **Distributed strategies** — DeepSpeed ZeRO-1/2/3 and FSDP via `--distributed-strategy` and `--world-size`.
+- **Quantization-aware accounting** — auto-detects int8, 4-bit, and fp8 parameters (bitsandbytes, AWQ, GPTQ) and counts them at their quantized size.
+- **GPU calibration** — `vguard calibrate` runs the real forward/backward on a CUDA or ROCm GPU and diffs measured vs estimated VRAM.
+
+## Where to go next
+
+- [examples/](examples/) — Jupyter notebooks that walk through profiling a model with a batch schema and with a sample input.
+- [docs/vram-computation.md](docs/vram-computation.md) — how the memory math works.
+- [docs/per-layer-and-peft.md](docs/per-layer-and-peft.md) — per-layer breakdowns, PEFT/LoRA accounting, and Hugging Face models.
+- [docs/docker.md](docs/docker.md) — the base/dev Docker images and the ROCm calibration image.
 
 ## Install
 
@@ -124,6 +141,8 @@ docker run --rm -it -v "$(pwd):/workspace" -u dev vram_guard:dev bash  # interac
 ```
 
 See [docs/docker.md](docs/docker.md) for the two-image design: a runtime-only base image that owns the shared `/opt/venv`, and a dev image with your user mapped in.
+
+For GPU calibration on an AMD machine, a ROCm image (`docker/rocm.Dockerfile`) bundles the AMD torch wheel with gfx1201 kernels; `docker/calibrate.sh` builds it and runs `vguard calibrate` with GPU passthrough.
 
 ## Development
 
