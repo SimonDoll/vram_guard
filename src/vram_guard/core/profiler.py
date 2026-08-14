@@ -8,6 +8,7 @@ produce a :class:`Report`.
 from __future__ import annotations
 
 import dataclasses
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
@@ -82,31 +83,25 @@ def profile(config: ProfileConfig) -> Report:
 
         tracker = ActivationTracker()
         tracker.attach(model)
+        flops = None
+        flops_note: str | None = None
+        checkpoint_ctx = GradientCheckpointingContext(tracker) if config.gradient_checkpointing else nullcontext()
         try:
-            if config.gradient_checkpointing:
-                with GradientCheckpointingContext(tracker):
+            if FlopCounterMode is None:
+                flops_note = "FLOP counting unavailable: torch.utils.flop_counter requires torch >= 2.1"
+                with checkpoint_ctx:
                     _run_forward(model, inputs, dtype=mp_dtype)
             else:
-                _run_forward(model, inputs, dtype=mp_dtype)
+                try:
+                    with FlopCounterMode(display=False) as flop_counter:
+                        with checkpoint_ctx:
+                            _run_forward(model, inputs, dtype=mp_dtype)
+                    flops = flop_counter.get_total_flops()
+                except Exception as exc:
+                    flops_note = f"FLOPs counting unavailable: {exc}"
         finally:
             tracker.detach()
         activation_mem = tracker.get_activation_memory()
-
-        flops = None
-        flops_note: str | None = None
-        if FlopCounterMode is None:
-            flops_note = "FLOP counting unavailable: torch.utils.flop_counter requires torch >= 2.1"
-        else:
-            try:
-                with FlopCounterMode(display=False) as flop_counter:
-                    if config.gradient_checkpointing:
-                        with GradientCheckpointingContext(tracker):
-                            _run_forward(model, inputs, dtype=mp_dtype)
-                    else:
-                        _run_forward(model, inputs, dtype=mp_dtype)
-                flops = flop_counter.get_total_flops()
-            except Exception as exc:
-                flops_note = f"FLOPs counting unavailable: {exc}"
 
         # 3. Estimate backward saved-tensor memory on the meta device. Must
         #    stay inside the meta context so intermediate tensors are shape-only.
