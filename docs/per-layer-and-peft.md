@@ -47,14 +47,16 @@ vguard profile \
 {
   "breakdown": {
     "parameters": 964,
-    "activations_forward": 328,
+    "optimizer_intermediates": 964,
+    "activations_forward": 320,
     "per_layer": {
       "0": 160,
       "1": 160,
       "2": 8
     },
-    "total": 5312,
-    "peak_estimate": 5312
+    "total": 6420,
+    "peak_estimate": 4820,
+    "flops": 880
   }
 }
 ```
