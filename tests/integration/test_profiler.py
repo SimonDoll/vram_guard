@@ -503,7 +503,6 @@ class TestProfileFlopCounterUnavailable:
         assert any("requires torch >= 2.1" in note for note in report.notes)
 
 
-
 # ------------------------------------------------------------------
 # Single-pass forward (T3 / #11)
 # ------------------------------------------------------------------
