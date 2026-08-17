@@ -42,6 +42,28 @@ def build_simple_model(config_path: str | None = None) -> nn.Module:
     )
 
 
+def build_gpu_headroom_model(config_path: str | None = None) -> nn.Module:
+    """Return a realistically sized MLP for GPU-vs-estimate headroom tests.
+
+    The tiny :func:`build_simple_model` (964 B of parameters) is dwarfed on
+    ROCm by the caching-allocator and kernel-workspace fixed overhead
+    (~190 MB), so its measured peak cannot be compared against the estimate.
+    This model (estimate ~1.4 GB) dominates that overhead and the measured /
+    estimate ratio converges to ~1.1.
+
+    The *config_path* argument is accepted for signature compatibility with
+    :func:`vram_guard.builder.build_model` but is ignored.
+    """
+    del config_path  # unused
+    return nn.Sequential(
+        nn.Linear(512, 8192),
+        nn.ReLU(),
+        nn.Linear(8192, 8192),
+        nn.ReLU(),
+        nn.Linear(8192, 10),
+    )
+
+
 def build_conv_model(config_path: str | None = None) -> nn.Module:
     """Return a small CNN (Conv2d -> ReLU -> Flatten -> Linear).
 
@@ -125,7 +147,9 @@ class _CheckpointedModel(nn.Module):
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         x = self.stem(x)
-        x = torch.utils.checkpoint.checkpoint(self.block, x, use_reentrant=False)
+        checkpointed = torch.utils.checkpoint.checkpoint(self.block, x, use_reentrant=False)
+        assert isinstance(checkpointed, torch.Tensor), "checkpointed block must return a tensor"
+        x = checkpointed
         return self.head(x)
 
 
