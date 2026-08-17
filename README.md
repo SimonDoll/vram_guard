@@ -6,8 +6,18 @@ Profile any `nn.Module` without a GPU. The profiler builds your model on `torch.
 
 ## Install
 
+PyTorch is selected via extras — each maps to its own wheel index, so the same
+lockfile serves CPU, CUDA, and ROCm machines. Pick the one matching your setup:
+
 ```bash
-uv pip install -e .
+# CPU-only (default; what CI and the dev docker image use)
+uv pip install -e ".[cpu]"
+
+# NVIDIA GPU (CUDA 12.6 wheels from download.pytorch.org/whl/cu126)
+uv pip install -e ".[gpu_nvidia]"
+
+# AMD GPU (ROCm 7.1 wheels from download.pytorch.org/whl/rocm7.1)
+uv pip install -e ".[gpu_amd]"
 ```
 
 Requires Python 3.10+ and PyTorch 2.0+.
@@ -104,6 +114,17 @@ docker/build_base.sh
 docker run --rm vram_guard:base python -m vram_guard --help
 ```
 
+The Docker build selects the PyTorch build with the `GPU_BACKEND` env var —
+one of `cpu` (default), `gpu_nvidia`, or `gpu_amd`, matching the project extras:
+
+```bash
+GPU_BACKEND=gpu_amd docker/build_base.sh
+GPU_BACKEND=gpu_amd docker/build_dev.sh
+```
+
+The base and dev images must use the same `GPU_BACKEND`. The dev image defaults
+to `cpu`, so a plain `docker/build_dev.sh` is unaffected.
+
 For interactive development with the dev image (maps your host UID/GID into the `dev` user):
 
 ```bash
@@ -116,8 +137,11 @@ See [docs/docker.md](docs/docker.md) for the two-image design: a runtime-only ba
 ## Development
 
 ```bash
-# Run tests
-uv run pytest tests/unit tests/integration tests/cli
+# Run tests (GPU tests are deselected by default)
+uv run pytest
+
+# Include the GPU calibration suite (requires a CUDA/ROCm GPU)
+uv run pytest --gpu
 
 # Lint
 uv run ruff check .
@@ -128,6 +152,12 @@ uv run ruff format --check .
 # Type check
 uv run pyright
 ```
+
+The GPU tests under `tests/gpu/` run a real forward/backward/optimizer step on
+the device and compare the measured peak allocation against the profiler's
+offline estimate. They are marked `@pytest.mark.gpu` and only collected when
+`--gpu` is passed; the suite skips itself when no CUDA/ROCm device is
+available.
 
 ## Examples
 
