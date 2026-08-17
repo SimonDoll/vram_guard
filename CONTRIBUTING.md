@@ -15,12 +15,11 @@ source .venv/bin/activate
 
 ### Option 2: Docker
 
-Two images are provided. The base image is runtime-only; the dev image maps your host user into the container.
+Two images are provided. The base image is runtime-only; the dev image maps your host user into the container. `docker/build_docker.sh` builds both sequentially with the same `GPU_BACKEND` (default `cpu`):
 
 ```bash
-# Build both images
-docker/build_base.sh
-docker/build_dev.sh
+# Build both images (CPU torch; GPU: GPU_BACKEND=gpu_amd docker/build_docker.sh)
+docker/build_docker.sh
 
 # Run an interactive dev shell with the project mounted
 docker run --rm -it -v "$(pwd):/workspace" -u dev vram_guard:dev bash
@@ -36,7 +35,7 @@ Run the same checks that pre-commit runs:
 uv run ruff check .
 uv run ruff format --check .
 uv run pyright
-uv run pytest tests/unit tests/integration tests/cli
+uv run pytest
 ```
 
 ## Conventions

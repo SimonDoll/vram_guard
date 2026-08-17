@@ -6,24 +6,18 @@ Profile any `nn.Module` without a GPU. The profiler builds your model on `torch.
 
 ## Install
 
-PyTorch is selected via extras — each maps to its own wheel index, so the same
-lockfile serves CPU, CUDA, and ROCm machines. Pick the one matching your setup:
+The default install is CPU-only; GPU machines select their PyTorch build via
+an extra (each maps `torch` to its own wheel index, so one lockfile serves all
+three builds):
 
 ```bash
-# CPU-only (default; what CI and the dev docker image use)
-uv sync --extra cpu
-
-# NVIDIA GPU (CUDA 12.6 wheels from download.pytorch.org/whl/cu126)
-uv sync --extra gpu_nvidia
-
-# AMD GPU (ROCm 7.1 wheels from download.pytorch.org/whl/rocm7.1)
-uv sync --extra gpu_amd
+uv sync --extra cpu          # CPU-only (default; also what CI and the docker images use)
+uv sync --extra gpu_nvidia   # NVIDIA GPU (CUDA 12.6 wheels from download.pytorch.org/whl/cu126)
+uv sync --extra gpu_amd      # AMD GPU (ROCm 7.1 wheels from download.pytorch.org/whl/rocm7.1)
 ```
 
-> **Important:** `uv sync` alone installs **no PyTorch** — torch exists only via
-> the three extras (uv has no way to make an extra the default, and the extras
-> are mutually exclusive so the lockfile can pin all three wheel builds).
-> Always sync with an extra, or use the Makefile (`make sync`, default `cpu`).
+> Note: plain `uv sync` installs no torch — uv cannot default to an extra.
+> Always pass one explicitly.
 
 Requires Python 3.10+ and PyTorch 2.0+.
 
@@ -112,47 +106,26 @@ step. `--master-weights` without `--mixed-precision` is an error.
 
 ## Docker
 
-Quick start with the base image (builds from anywhere via `docker/build_base.sh`):
+`docker/build_docker.sh` builds both images sequentially with the same
+`GPU_BACKEND` (default `cpu`) — base first, dev second — so the shared
+`/opt/venv` always stays in sync:
 
 ```bash
-docker/build_base.sh
-docker run --rm vram_guard:base python -m vram_guard --help
+docker/build_docker.sh                      # CPU torch (default)
+GPU_BACKEND=gpu_amd docker/build_docker.sh  # ROCm torch in both images
 ```
 
-The Docker build selects the PyTorch build with the `GPU_BACKEND` env var —
-one of `cpu` (default), `gpu_nvidia`, or `gpu_amd`, matching the project extras:
+The base image is runtime-only (fixed UID/GID 1000); the dev image extends it
+with your host user mapped in and the dev tooling on top:
 
 ```bash
-GPU_BACKEND=gpu_amd docker/build_base.sh
-GPU_BACKEND=gpu_amd docker/build_dev.sh
-```
-
-The base and dev images must use the same `GPU_BACKEND`. The dev image defaults
-to `cpu`, so a plain `docker/build_dev.sh` is unaffected.
-
-For interactive development with the dev image (maps your host UID/GID into the `dev` user):
-
-```bash
-docker/build_dev.sh
-docker run --rm -it -v "$(pwd):/workspace" -u dev vram_guard:dev bash
+docker run --rm vram_guard:base python -m vram_guard --help            # runtime
+docker run --rm -it -v "$(pwd):/workspace" -u dev vram_guard:dev bash  # interactive dev
 ```
 
 See [docs/docker.md](docs/docker.md) for the two-image design: a runtime-only base image that owns the shared `/opt/venv`, and a dev image with your user mapped in.
 
 ## Development
-
-The Makefile wraps the uv workflow and always passes the torch extra:
-
-```bash
-make sync        # uv sync --extra cpu (GPU: make sync EXTRA=gpu_amd)
-make test        # CPU suite (GPU tests deselected by default)
-make test-gpu    # include the GPU calibration suite (needs CUDA/ROCm)
-make lint        # ruff check
-make format-check
-make typecheck   # pyright
-```
-
-Or directly with uv:
 
 ```bash
 # Run tests (GPU tests are deselected by default)
@@ -160,6 +133,11 @@ uv run pytest
 
 # Include the GPU calibration suite (requires a CUDA/ROCm GPU)
 uv run pytest --gpu
+
+# Lint / format / type check
+uv run ruff check .
+uv run ruff format --check .
+uv run pyright
 ```
 
 The GPU tests under `tests/gpu/` run a real forward/backward/optimizer step on

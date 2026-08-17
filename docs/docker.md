@@ -1,13 +1,13 @@
 # Docker
 
-Two images: a slim runtime **base** image that owns a shared `/opt/venv`, and a **dev** image that maps the host user into the container and can use that venv without any `chmod`. Two build scripts build either image from any directory.
+Two images: a slim runtime **base** image that owns a shared `/opt/venv`, and a **dev** image that maps the host user into the container and can use that venv without any `chmod`. `docker/build_docker.sh` builds both sequentially with the same `GPU_BACKEND`, so the two can never drift apart.
 
 ## Overview
 
-| Image | Tag | Build with | Purpose |
-|---|---|---|---|
-| `docker/base.Dockerfile` | `vram_guard:base` | `docker/build_base.sh` | Runtime-only profiler image; owns the shared venv |
-| `docker/dev.Dockerfile` | `vram_guard:dev` | `docker/build_dev.sh` | Interactive dev image; host UID/GID mapped to user `dev` |
+| Image | Tag | Purpose |
+|---|---|---|
+| `docker/base.Dockerfile` | `vram_guard:base` | Runtime-only profiler image; owns the shared venv |
+| `docker/dev.Dockerfile` | `vram_guard:dev` | Interactive dev image; host UID/GID mapped to user `dev` |
 
 ## Base image
 
@@ -18,7 +18,7 @@ The base image is the runtime-only profiler image. It owns the shared venv at `/
 - Creates `/opt/venv` and `/workspace` owned `user:base`, chmod 775 plus the setgid bit on the directories. Group `base` gets read/write; `setfacl` is applied as belt-and-suspenders.
 - Sets `UV_PROJECT_ENVIRONMENT=/opt/venv` and `PATH="/opt/venv/bin:$PATH"`. The venv lives at `/opt/venv`, NOT `/workspace/.venv`, so a host bind-mount of `/workspace` never shadows container tools.
 - Installs runtime deps only: `uv sync --locked --no-dev --extra "${GPU_BACKEND}"`. `CMD ["bash"]`.
-- Build with `docker/build_base.sh` (works from any directory; base UID/GID are fixed constants).
+- Built by `docker/build_docker.sh` (works from any directory; base UID/GID are fixed constants).
 
 ### GPU backend selection
 
@@ -36,15 +36,16 @@ to sync into `/opt/venv`.
 | `gpu_amd` | `gpu_amd` | `whl/rocm7.1` | AMD GPUs (ROCm 7.1) |
 
 ```bash
-GPU_BACKEND=gpu_amd docker/build_base.sh   # ROCm 7.1 torch in the base image
-GPU_BACKEND=gpu_amd docker/build_dev.sh    # dev image must match the base
+GPU_BACKEND=gpu_amd docker/build_docker.sh   # ROCm 7.1 torch in both images
 ```
 
-The dev image must be built with the same `GPU_BACKEND` as the base image — it
-inherits `/opt/venv` and re-syncs the same extra as the `dev` user.
+The single script builds the base image first, then the dev image, always with
+the same `GPU_BACKEND` — the dev image inherits `/opt/venv` from the base and
+re-syncs the same extra as the `dev` user, so base and dev can never drift
+apart. The default `cpu` keeps both images on plain CPU torch.
 
 ```bash
-docker/build_base.sh
+docker/build_docker.sh
 ```
 
 Run the profiler:
@@ -69,10 +70,10 @@ The dev image extends the base image and adds interactive tooling.
 - The venv auto-activates in interactive bash (`.bashrc` sources `/opt/venv/bin/activate`); `.inputrc` adds arrow-up/down history search.
 - `WORKDIR /workspace`; **no ENTRYPOINT** (a deliberate design decision — the base image's `CMD ["bash"]` and the dev image's own `CMD ["bash"]` give you an interactive shell directly).
 
-Build with `docker/build_dev.sh` (reads host `id -u`/`id -g` automatically; overridable via `USER_UID`/`USER_GID` env):
+Built by `docker/build_docker.sh` as the second step (reads host `id -u`/`id -g` automatically; overridable via `USER_UID`/`USER_GID` env):
 
 ```bash
-docker/build_dev.sh
+docker/build_docker.sh
 ```
 
 Run an interactive shell with the project mounted:
