@@ -11,14 +11,19 @@ lockfile serves CPU, CUDA, and ROCm machines. Pick the one matching your setup:
 
 ```bash
 # CPU-only (default; what CI and the dev docker image use)
-uv pip install -e ".[cpu]"
+uv sync --extra cpu
 
 # NVIDIA GPU (CUDA 12.6 wheels from download.pytorch.org/whl/cu126)
-uv pip install -e ".[gpu_nvidia]"
+uv sync --extra gpu_nvidia
 
 # AMD GPU (ROCm 7.1 wheels from download.pytorch.org/whl/rocm7.1)
-uv pip install -e ".[gpu_amd]"
+uv sync --extra gpu_amd
 ```
+
+> **Important:** `uv sync` alone installs **no PyTorch** — torch exists only via
+> the three extras (uv has no way to make an extra the default, and the extras
+> are mutually exclusive so the lockfile can pin all three wheel builds).
+> Always sync with an extra, or use the Makefile (`make sync`, default `cpu`).
 
 Requires Python 3.10+ and PyTorch 2.0+.
 
@@ -136,21 +141,25 @@ See [docs/docker.md](docs/docker.md) for the two-image design: a runtime-only ba
 
 ## Development
 
+The Makefile wraps the uv workflow and always passes the torch extra:
+
+```bash
+make sync        # uv sync --extra cpu (GPU: make sync EXTRA=gpu_amd)
+make test        # CPU suite (GPU tests deselected by default)
+make test-gpu    # include the GPU calibration suite (needs CUDA/ROCm)
+make lint        # ruff check
+make format-check
+make typecheck   # pyright
+```
+
+Or directly with uv:
+
 ```bash
 # Run tests (GPU tests are deselected by default)
 uv run pytest
 
 # Include the GPU calibration suite (requires a CUDA/ROCm GPU)
 uv run pytest --gpu
-
-# Lint
-uv run ruff check .
-
-# Format check
-uv run ruff format --check .
-
-# Type check
-uv run pyright
 ```
 
 The GPU tests under `tests/gpu/` run a real forward/backward/optimizer step on
