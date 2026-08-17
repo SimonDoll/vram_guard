@@ -7,6 +7,11 @@ FROM vram_guard:base
 ARG USER_UID=1000
 ARG USER_GID=1000
 
+# PyTorch build selection (project extra): cpu | gpu_nvidia | gpu_amd.
+# The dev image inherits the base image's /opt/venv, so this must match the
+# GPU_BACKEND the base image was built with. Default "cpu" = dev is unaffected.
+ARG GPU_BACKEND=cpu
+
 ENV UV_PROJECT_ENVIRONMENT=/opt/venv \
     BUN_INSTALL=/usr/local/bun \
     PATH="/opt/venv/bin:/usr/local/bun/bin:${PATH}"
@@ -60,7 +65,7 @@ RUN npm install -g opencode-ai
 # ---- Install OpenCode CLI and plugins as the dev user --------------------
 USER dev
 RUN --mount=type=cache,target=/home/user/.cache/uv,sharing=locked,uid=1000,gid=1000 \
-    uv sync --locked
+    uv sync --locked --extra "${GPU_BACKEND}"
 
 # Pre-install OpenCode plugins so the first container launch does not require network.
 # --ignore-scripts is required because oh-my-openagent's postinstall script invalidates

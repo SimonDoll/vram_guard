@@ -5,8 +5,9 @@
 ### Option 1: Local development with uv
 
 ```bash
-# Sync dependencies and create the virtual environment
-uv sync
+# Sync dependencies and create the virtual environment.
+# CPU torch by default; GPU machines use --extra gpu_nvidia or --extra gpu_amd
+uv sync --extra cpu
 
 # Activate the venv (optional — uv run also works)
 source .venv/bin/activate

@@ -17,8 +17,31 @@ The base image is the runtime-only profiler image. It owns the shared venv at `/
 - Creates group `base` (GID 1000) and user `user` (UID 1000).
 - Creates `/opt/venv` and `/workspace` owned `user:base`, chmod 775 plus the setgid bit on the directories. Group `base` gets read/write; `setfacl` is applied as belt-and-suspenders.
 - Sets `UV_PROJECT_ENVIRONMENT=/opt/venv` and `PATH="/opt/venv/bin:$PATH"`. The venv lives at `/opt/venv`, NOT `/workspace/.venv`, so a host bind-mount of `/workspace` never shadows container tools.
-- Installs runtime deps only: `uv sync --locked --no-dev`. `CMD ["bash"]`.
+- Installs runtime deps only: `uv sync --locked --no-dev --extra "${GPU_BACKEND}"`. `CMD ["bash"]`.
 - Build with `docker/build_base.sh` (works from any directory; base UID/GID are fixed constants).
+
+### GPU backend selection
+
+PyTorch is not a base dependency — it is chosen via the project extras
+(`cpu` | `gpu_nvidia` | `gpu_amd`), each mapping `torch` to its own wheel index
+in `pyproject.toml` (`download.pytorch.org/whl/cpu`, `/cu126`, `/rocm7.1`).
+`[tool.uv] conflicts` keeps the extras mutually exclusive, so one `uv.lock`
+pins all three torch variants. The `GPU_BACKEND` build arg selects which extra
+to sync into `/opt/venv`.
+
+| GPU_BACKEND | Extra installed | torch wheel source | Use for |
+|---|---|---|---|
+| `cpu` (default) | `cpu` | `whl/cpu` | CPU-only runtime; plain dev image |
+| `gpu_nvidia` | `gpu_nvidia` | `whl/cu126` | NVIDIA GPUs (CUDA 12.6) |
+| `gpu_amd` | `gpu_amd` | `whl/rocm7.1` | AMD GPUs (ROCm 7.1) |
+
+```bash
+GPU_BACKEND=gpu_amd docker/build_base.sh   # ROCm 7.1 torch in the base image
+GPU_BACKEND=gpu_amd docker/build_dev.sh    # dev image must match the base
+```
+
+The dev image must be built with the same `GPU_BACKEND` as the base image — it
+inherits `/opt/venv` and re-syncs the same extra as the `dev` user.
 
 ```bash
 docker/build_base.sh
@@ -41,7 +64,7 @@ The dev image extends the base image and adds interactive tooling.
   - Otherwise: creates a new `dev` user/group with the host IDs and hands over the base user's home.
 - Adds `dev` to the `base` group (this is what grants venv access).
 - Hands ownership of `/opt/venv` to `dev:base` so the dev user can install packages without runtime `chmod`.
-- Installs dev dependencies as the dev user: `uv sync --locked`.
+- Installs dev dependencies as the dev user: `uv sync --locked --extra "${GPU_BACKEND}"` (must match the base image's `GPU_BACKEND`; default `cpu` keeps the dev image CPU-only).
 - Passwordless sudo for `dev` (sudoers.d entry).
 - The venv auto-activates in interactive bash (`.bashrc` sources `/opt/venv/bin/activate`); `.inputrc` adds arrow-up/down history search.
 - `WORKDIR /workspace`; **no ENTRYPOINT** (a deliberate design decision — the base image's `CMD ["bash"]` and the dev image's own `CMD ["bash"]` give you an interactive shell directly).

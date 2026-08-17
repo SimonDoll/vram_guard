@@ -1,15 +1,42 @@
 version = 1
-revision = 2
+revision = 3
 requires-python = ">=3.10"
 resolution-markers = [
-    "python_full_version >= '3.14' and sys_platform != 'darwin'",
-    "python_full_version >= '3.12' and python_full_version < '3.14' and sys_platform != 'darwin'",
-    "python_full_version == '3.11.*' and sys_platform != 'darwin'",
-    "python_full_version >= '3.14' and sys_platform == 'darwin'",
-    "python_full_version >= '3.12' and python_full_version < '3.14' and sys_platform == 'darwin'",
-    "python_full_version == '3.11.*' and sys_platform == 'darwin'",
-    "python_full_version < '3.11' and sys_platform != 'darwin'",
-    "python_full_version < '3.11' and sys_platform == 'darwin'",
+    "python_full_version >= '3.14' and extra != 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia'",
+    "python_full_version >= '3.12' and python_full_version < '3.14' and extra != 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia'",
+    "python_full_version == '3.11.*' and extra != 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia'",
+    "python_full_version < '3.11' and extra != 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia'",
+    "python_full_version >= '3.14' and sys_platform != 'darwin' and extra == 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra != 'extra-10-vram-guard-gpu-nvidia'",
+    "python_full_version >= '3.12' and python_full_version < '3.14' and sys_platform != 'darwin' and extra == 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra != 'extra-10-vram-guard-gpu-nvidia'",
+    "python_full_version >= '3.14' and sys_platform == 'darwin' and extra == 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra != 'extra-10-vram-guard-gpu-nvidia'",
+    "python_full_version >= '3.12' and python_full_version < '3.14' and sys_platform == 'darwin' and extra == 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra != 'extra-10-vram-guard-gpu-nvidia'",
+    "python_full_version == '3.11.*' and sys_platform != 'darwin' and extra == 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra != 'extra-10-vram-guard-gpu-nvidia'",
+    "python_full_version == '3.11.*' and sys_platform == 'darwin' and extra == 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra != 'extra-10-vram-guard-gpu-nvidia'",
+    "python_full_version < '3.11' and sys_platform != 'darwin' and extra == 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra != 'extra-10-vram-guard-gpu-nvidia'",
+    "python_full_version < '3.11' and sys_platform == 'darwin' and extra == 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra != 'extra-10-vram-guard-gpu-nvidia'",
+    "python_full_version >= '3.14' and extra != 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-nvidia'",
+    "python_full_version >= '3.12' and python_full_version < '3.14' and extra != 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-nvidia'",
+    "python_full_version == '3.11.*' and extra != 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-nvidia'",
+    "python_full_version < '3.11' and extra != 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-nvidia'",
+]
+conflicts = [[
+    { package = "vram-guard", extra = "cpu" },
+    { package = "vram-guard", extra = "gpu-nvidia" },
+], [
+    { package = "vram-guard", extra = "cpu" },
+    { package = "vram-guard", extra = "gpu-amd" },
+], [
+    { package = "vram-guard", extra = "gpu-amd" },
+    { package = "vram-guard", extra = "gpu-nvidia" },
+]]
+
+[[package]]
+name = "amdsmi"
+version = "7.0.2"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/45/c1/330da195623ec7d9f699be2dbec98df364b1def9b48aa169f1abe369804f/amdsmi-7.0.2.tar.gz", hash = "sha256:3e622e48c630b889045a6f57387455cdf082066348718172dd8af6d275baf8f2", size = 61577, upload-time = "2025-10-11T05:17:44.898Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/2b/cf/bacc741d9926d662e76fd694f5bc63dd4c2471e32cedfb1c3cca7e47aa3c/amdsmi-7.0.2-py3-none-any.whl", hash = "sha256:db5aa757f8ed82dfd799c4d39e2828542678dc4e485b0ab7fabe5f398fec5652", size = 64366, upload-time = "2025-10-11T05:17:44.047Z" },
 ]
 
 [[package]]
@@ -23,9 +50,9 @@ name = "anyio"
 version = "4.14.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "exceptiongroup", marker = "python_full_version < '3.11'" },
+    { name = "exceptiongroup", marker = "python_full_version < '3.11' or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-amd') or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-nvidia') or (extra == 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia')" },
     { name = "idna" },
-    { name = "typing-extensions", marker = "python_full_version < '3.13'" },
+    { name = "typing-extensions", marker = "python_full_version < '3.13' or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-amd') or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-nvidia') or (extra == 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/61/cc/a381afa6efea9f496eff839d4a6a1aed3bfafc7b3ab4b0d1b243a12573dd/anyio-4.14.2.tar.gz", hash = "sha256:cfa139f3ed1a23ee8f88a145ddb5ac7605b8bbfd8592baacd7ce3d8bb4313c7f", size = 260176, upload-time = "2026-07-12T20:29:07.082Z" }
 wheels = [
@@ -116,7 +143,7 @@ name = "async-lru"
 version = "2.3.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "typing-extensions", marker = "python_full_version < '3.11'" },
+    { name = "typing-extensions", marker = "python_full_version < '3.11' or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-amd') or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-nvidia') or (extra == 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/e8/1f/989ecfef8e64109a489fff357450cb73fa73a865a92bd8c272170a6922c2/async_lru-2.3.0.tar.gz", hash = "sha256:89bdb258a0140d7313cf8f4031d816a042202faa61d0ab310a0a538baa1c24b6", size = 16332, upload-time = "2026-03-19T01:04:32.413Z" }
 wheels = [
@@ -185,7 +212,7 @@ name = "cffi"
 version = "2.1.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "pycparser", marker = "implementation_name != 'PyPy'" },
+    { name = "pycparser", marker = "implementation_name != 'PyPy' or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-amd') or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-nvidia') or (extra == 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/57/5f/ff100cae70ebe9d8df1c01a00e510e45d9adb5c1fdda84791b199141de97/cffi-2.1.0.tar.gz", hash = "sha256:efc1cdd798b1aaf39b4610bba7aad28c9bea9b910f25c784ccf9ec1fa719d1f9", size = 531036, upload-time = "2026-07-06T21:34:30.382Z" }
 wheels = [
@@ -391,7 +418,7 @@ name = "click"
 version = "8.4.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "colorama", marker = "sys_platform == 'win32'" },
+    { name = "colorama", marker = "sys_platform == 'win32' or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-amd') or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-nvidia') or (extra == 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/76/d4/81420972a676e8ffea40450d8c8c92943e7218a78fe9b64359836cc9876b/click-8.4.2.tar.gz", hash = "sha256:9a6cea6e60b17ebe0a44c5cc636d94f09bd66142c1cd7d8b4cd731c4917a15f6", size = 338000, upload-time = "2026-06-24T17:45:15.148Z" }
 wheels = [
@@ -414,6 +441,88 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/4c/13/7d740c5849255756bc17888787313b61fd38a0a8304fc4f073dfc46122aa/comm-0.2.3.tar.gz", hash = "sha256:2dc8048c10962d55d7ad693be1e7045d891b7ce8d999c97963a5e3e99c055971", size = 6319, upload-time = "2025-07-25T14:02:04.452Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/60/97/891a0971e1e4a8c5d2b20bbe0e524dc04548d2307fee33cdeba148fd4fc7/comm-0.2.3-py3-none-any.whl", hash = "sha256:c615d91d75f7f04f095b30d1c1711babd43bdc6419c1be9886a85f2f4e489417", size = 7294, upload-time = "2025-07-25T14:02:02.896Z" },
+]
+
+[[package]]
+name = "cuda-bindings"
+version = "12.9.7"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "cuda-pathfinder" },
+]
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/cd/2e/b1b14be5884519917f9df4d9106d3e16575c19fa847d13a3f6e9d272b5cd/cuda_bindings-12.9.7-cp310-cp310-manylinux_2_24_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:a318075ef3277ca2fdd7df5d4bf671388696b4f2b65e2c4483f1853517692e3b", size = 7127291, upload-time = "2026-05-27T18:44:02.409Z" },
+    { url = "https://files.pythonhosted.org/packages/82/1f/0809c53f694693d703c9efee0379875089db17ab50196845e08f6c686fd4/cuda_bindings-12.9.7-cp310-cp310-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:f95debd2c54c5f087462668511bcb2b1295baa389cd6de9e768212f3cab2bbe2", size = 7657751, upload-time = "2026-05-27T18:44:04.365Z" },
+    { url = "https://files.pythonhosted.org/packages/19/26/fdd044c00e8f20f783bcb8b9cce0144fbefacf6ed23a64318dc1c4d8db99/cuda_bindings-12.9.7-cp310-cp310-win_amd64.whl", hash = "sha256:62e245bfa4830d473b038d0d7e5ab9cc1b377a09d2bc9afceaf5c5bab96ab1c6", size = 7190277, upload-time = "2026-05-27T18:44:06.044Z" },
+    { url = "https://files.pythonhosted.org/packages/40/f3/f9d1095f90d2a4df24cfcafe7487fd9444c6dacb94e3722be6fedd8ac26c/cuda_bindings-12.9.7-cp311-cp311-manylinux_2_24_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:16043ef5b15ab88fe9954c5c2061b1d8007591b27f2c916331056de0ebc6187e", size = 7114834, upload-time = "2026-05-27T18:44:07.746Z" },
+    { url = "https://files.pythonhosted.org/packages/3a/8a/1251e1794b69865aacd5629936006b18ea0816a495de4ecea9a825556eb3/cuda_bindings-12.9.7-cp311-cp311-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:c6496a88d84b1209d6651b0370c19c26319e157c22f6d018bf9a358cd8049041", size = 7647147, upload-time = "2026-05-27T18:44:09.4Z" },
+    { url = "https://files.pythonhosted.org/packages/1e/39/158392f6572e6e0def70ca39029c46b75e02ea4a43c63ff7320b3d180a29/cuda_bindings-12.9.7-cp311-cp311-win_amd64.whl", hash = "sha256:c392ffa5010ef4073bfd9dfff4d1ae56032094ed52d3d732014f8e41a73e6b59", size = 7218081, upload-time = "2026-05-27T18:44:11.104Z" },
+    { url = "https://files.pythonhosted.org/packages/32/45/557d4ed1fa54f0c7db8aee083229f624990d69f7d00f55477eed5c7e169a/cuda_bindings-12.9.7-cp312-cp312-manylinux_2_24_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:0666d3c082ef8f4b2d670950589373550e9f3bf564d635dd883f24a0b40402ff", size = 7071026, upload-time = "2026-05-27T18:44:13.356Z" },
+    { url = "https://files.pythonhosted.org/packages/91/97/e3c6e58ece26a053419ba0a18444b5443cfc64451bbf37f84e8143b8bdca/cuda_bindings-12.9.7-cp312-cp312-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:4c7ef48c5e13ae90f3b2ecfb72f8e99ac43c8f4c43e67e1325b8aae331453687", size = 7611059, upload-time = "2026-05-27T18:44:15.252Z" },
+    { url = "https://files.pythonhosted.org/packages/6d/39/afaa3de4d491a55af8961081e0b69c08d51bfbe471c359a7bddb4a28ca41/cuda_bindings-12.9.7-cp312-cp312-win_amd64.whl", hash = "sha256:3c089aaf4f5f570ec50244c68f5a2b00a2c9a8e01e04219fd2e36e340be0d88b", size = 7400841, upload-time = "2026-05-27T18:44:17.164Z" },
+    { url = "https://files.pythonhosted.org/packages/eb/7b/f1575e41e1a17dc2f2a408b2e8e864c9324e41e3e23f6401e5efc54c152a/cuda_bindings-12.9.7-cp313-cp313-manylinux_2_24_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:266379e4942051f544a8e7ea1a30ead8d7e8199b6b30fcdc8917cae2bf614e61", size = 6978549, upload-time = "2026-05-27T18:44:18.839Z" },
+    { url = "https://files.pythonhosted.org/packages/9d/dc/62d62eb4f91eb721bcf46da51b13e9872ccd8fa7e60eb8ba7b7baeac72c6/cuda_bindings-12.9.7-cp313-cp313-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:59cf4a37b0d662ba15037c9ceebe1a306ebf2c01a8235a09be13cd07094fdb74", size = 7457675, upload-time = "2026-05-27T18:44:20.637Z" },
+    { url = "https://files.pythonhosted.org/packages/43/b2/753fe88151001d0dc23f56a8e119fe06b991b0d1a885fa02f9852b12f523/cuda_bindings-12.9.7-cp313-cp313-win_amd64.whl", hash = "sha256:5bd89dcb78475a6d8a4620ea94b74edf0cbbeacee6d1622d8f94452c1e8d3f15", size = 7360097, upload-time = "2026-05-27T18:44:22.405Z" },
+    { url = "https://files.pythonhosted.org/packages/f9/77/94d9b85f26add6fe9c9cb7c4ec3b96bc598f7ea5cfbd7490cc0a36adf5be/cuda_bindings-12.9.7-cp313-cp313t-manylinux_2_24_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:2dbcd4801954eb3508f4dc2fa0d0c8eb93eb3f45326fd61be2731418c371e7a0", size = 6870886, upload-time = "2026-05-27T18:44:24.164Z" },
+    { url = "https://files.pythonhosted.org/packages/04/dd/3ec34b569e1b990b11276feba306bf8f446656cc38e8ed0f49b5facfeffa/cuda_bindings-12.9.7-cp313-cp313t-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:3747ea132642416786a8e31bf229032df3a7856911ae5426a7be53d032df183d", size = 7345663, upload-time = "2026-05-27T18:44:26.333Z" },
+    { url = "https://files.pythonhosted.org/packages/b8/c8/d79a20ba396e7ab2dfdd4b72b62356972b25b88aee2ded49a70c797ddea1/cuda_bindings-12.9.7-cp313-cp313t-win_amd64.whl", hash = "sha256:64f7ade7a7a3b69001489753acc21706d9dbda32db8deb68a767a0a0aab30b68", size = 7780136, upload-time = "2026-05-27T18:44:28.121Z" },
+    { url = "https://files.pythonhosted.org/packages/68/e4/075052d42872cf8162da53f14447a4b8abc004c3750e4b724ee502428da0/cuda_bindings-12.9.7-cp314-cp314-manylinux_2_24_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:775960ac9e530717f3b48e165cc6f68684fa9a4141764fd923e4c1a9820acc73", size = 7060090, upload-time = "2026-05-27T18:44:30.281Z" },
+    { url = "https://files.pythonhosted.org/packages/ec/cd/3289c810a4d45e5364a3387a74b4c9b6f6f57ee96ae0e5b537cc61dec242/cuda_bindings-12.9.7-cp314-cp314-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:3c47ec1a7a441d91aab32339951df7a1be53451121a12c094bba51467717a35a", size = 7504419, upload-time = "2026-05-27T18:44:31.992Z" },
+    { url = "https://files.pythonhosted.org/packages/5b/a0/c429fdcfa5aae181415504c5085ea5944f782b417dd16a7f2a14be0da80d/cuda_bindings-12.9.7-cp314-cp314-win_amd64.whl", hash = "sha256:1e2a4f2ec5b67408c04bb4fbed45d214b66de1f00ee2e972865cacb8708d4e1e", size = 7493876, upload-time = "2026-05-27T18:44:33.618Z" },
+    { url = "https://files.pythonhosted.org/packages/11/43/472a6281c3d94e71687e27c657a8f60718d3579b4d94c41deea503165f8a/cuda_bindings-12.9.7-cp314-cp314t-manylinux_2_24_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:00a833d399b31071fab4cf3de2929840ae462dc4848116eeff033d09219e7116", size = 6899146, upload-time = "2026-05-27T18:44:35.556Z" },
+    { url = "https://files.pythonhosted.org/packages/2b/13/10c1d0b32a9da65142d213e0733d748457fb3fd066aee4317335266f15c6/cuda_bindings-12.9.7-cp314-cp314t-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:11aeafa2b33995f890086b3fb0f062075176d956e9b6a6fe1a699dddc413f6ad", size = 7369087, upload-time = "2026-05-27T18:44:37.359Z" },
+    { url = "https://files.pythonhosted.org/packages/33/10/c71a07cd2a1d4db119bada1848b4752a874ccfe4927d419bfdd05f250920/cuda_bindings-12.9.7-cp314-cp314t-win_amd64.whl", hash = "sha256:ece8dfbc22e6de96a26940ab9887eb3cfe1fc1bc3966169391cdb866bb82bb64", size = 8208198, upload-time = "2026-05-27T18:44:39.053Z" },
+]
+
+[[package]]
+name = "cuda-pathfinder"
+version = "1.6.0"
+source = { registry = "https://pypi.org/simple" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/fc/b4/d088047afe39827556df21118cac9ffd20cc3f968c99a7681494d1eb333c/cuda_pathfinder-1.6.0-py3-none-any.whl", hash = "sha256:1503af579d8379c24bdd65528379bc57039b0455be9f5f9686cf8e473a1fce51", size = 54591, upload-time = "2026-07-21T15:03:56.224Z" },
+]
+
+[[package]]
+name = "cuda-toolkit"
+version = "12.6.3"
+source = { registry = "https://pypi.org/simple" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/ad/88/2dbc37975fffb874418b14380418a1b99cb36f2101fd1d08c54e06ee8c95/cuda_toolkit-12.6.3-py2.py3-none-any.whl", hash = "sha256:79d8605baeb6c2f695761e0efb54bc62dbc3c9e32eb0742df7669c07befaa8f7", size = 2288, upload-time = "2025-08-13T02:03:05.283Z" },
+]
+
+[package.optional-dependencies]
+cublas = [
+    { name = "nvidia-cublas-cu12", marker = "sys_platform == 'linux' or sys_platform == 'win32'" },
+]
+cudart = [
+    { name = "nvidia-cuda-runtime-cu12", marker = "sys_platform == 'linux' or sys_platform == 'win32'" },
+]
+cufft = [
+    { name = "nvidia-cufft-cu12", marker = "sys_platform == 'linux' or sys_platform == 'win32'" },
+]
+cufile = [
+    { name = "nvidia-cufile-cu12", marker = "sys_platform == 'linux'" },
+]
+cupti = [
+    { name = "nvidia-cuda-cupti-cu12", marker = "sys_platform == 'linux' or sys_platform == 'win32'" },
+]
+curand = [
+    { name = "nvidia-curand-cu12", marker = "sys_platform == 'linux' or sys_platform == 'win32'" },
+]
+cusolver = [
+    { name = "nvidia-cusolver-cu12", marker = "sys_platform == 'linux' or sys_platform == 'win32'" },
+]
+cusparse = [
+    { name = "nvidia-cusparse-cu12", marker = "sys_platform == 'linux' or sys_platform == 'win32'" },
+]
+nvjitlink = [
+    { name = "nvidia-nvjitlink-cu12", marker = "sys_platform == 'linux' or sys_platform == 'win32'" },
+]
+nvrtc = [
+    { name = "nvidia-cuda-nvrtc-cu12", marker = "sys_platform == 'linux' or sys_platform == 'win32'" },
+]
+nvtx = [
+    { name = "nvidia-nvtx-cu12", marker = "sys_platform == 'linux' or sys_platform == 'win32'" },
 ]
 
 [[package]]
@@ -477,7 +586,7 @@ name = "exceptiongroup"
 version = "1.3.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "typing-extensions", marker = "python_full_version < '3.11'" },
+    { name = "typing-extensions", marker = "python_full_version < '3.11' or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-amd') or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-nvidia') or (extra == 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/50/79/66800aadf48771f6b62f7eb014e352e5d06856655206165d775e675a02c9/exceptiongroup-1.3.1.tar.gz", hash = "sha256:8b412432c6055b0b7d14c310000ae93352ed6754f70fa8f7c34141f91c4e3219", size = 30371, upload-time = "2025-11-21T23:01:54.787Z" }
 wheels = [
@@ -612,11 +721,11 @@ name = "ipykernel"
 version = "7.3.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "appnope", marker = "sys_platform == 'darwin'" },
+    { name = "appnope", marker = "sys_platform == 'darwin' or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-amd') or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-nvidia') or (extra == 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia')" },
     { name = "comm" },
     { name = "debugpy" },
-    { name = "ipython", version = "8.39.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
-    { name = "ipython", version = "9.16.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
+    { name = "ipython", version = "8.39.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11' or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-amd') or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-nvidia') or (extra == 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia')" },
+    { name = "ipython", version = "9.16.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11' or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-amd') or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-nvidia') or (extra == 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia')" },
     { name = "jupyter-client" },
     { name = "jupyter-core" },
     { name = "matplotlib-inline" },
@@ -637,21 +746,23 @@ name = "ipython"
 version = "8.39.0"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
-    "python_full_version < '3.11' and sys_platform != 'darwin'",
-    "python_full_version < '3.11' and sys_platform == 'darwin'",
+    "python_full_version < '3.11' and extra != 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia'",
+    "python_full_version < '3.11' and sys_platform != 'darwin' and extra == 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra != 'extra-10-vram-guard-gpu-nvidia'",
+    "python_full_version < '3.11' and sys_platform == 'darwin' and extra == 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra != 'extra-10-vram-guard-gpu-nvidia'",
+    "python_full_version < '3.11' and extra != 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-nvidia'",
 ]
 dependencies = [
-    { name = "colorama", marker = "python_full_version < '3.11' and sys_platform == 'win32'" },
-    { name = "decorator", marker = "python_full_version < '3.11'" },
-    { name = "exceptiongroup", marker = "python_full_version < '3.11'" },
-    { name = "jedi", marker = "python_full_version < '3.11'" },
-    { name = "matplotlib-inline", marker = "python_full_version < '3.11'" },
-    { name = "pexpect", marker = "python_full_version < '3.11' and sys_platform != 'emscripten' and sys_platform != 'win32'" },
-    { name = "prompt-toolkit", marker = "python_full_version < '3.11'" },
-    { name = "pygments", marker = "python_full_version < '3.11'" },
-    { name = "stack-data", marker = "python_full_version < '3.11'" },
-    { name = "traitlets", marker = "python_full_version < '3.11'" },
-    { name = "typing-extensions", marker = "python_full_version < '3.11'" },
+    { name = "colorama", marker = "(python_full_version < '3.11' and sys_platform == 'win32') or (python_full_version >= '3.11' and extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-amd') or (python_full_version >= '3.11' and extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-nvidia') or (python_full_version >= '3.11' and extra == 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia') or (sys_platform != 'win32' and extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-amd') or (sys_platform != 'win32' and extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-nvidia') or (sys_platform != 'win32' and extra == 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia')" },
+    { name = "decorator", marker = "python_full_version < '3.11' or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-amd') or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-nvidia') or (extra == 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia')" },
+    { name = "exceptiongroup", marker = "python_full_version < '3.11' or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-amd') or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-nvidia') or (extra == 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia')" },
+    { name = "jedi", marker = "python_full_version < '3.11' or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-amd') or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-nvidia') or (extra == 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia')" },
+    { name = "matplotlib-inline", marker = "python_full_version < '3.11' or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-amd') or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-nvidia') or (extra == 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia')" },
+    { name = "pexpect", marker = "(python_full_version < '3.11' and sys_platform != 'emscripten' and sys_platform != 'win32') or (python_full_version >= '3.11' and extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-amd') or (python_full_version >= '3.11' and extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-nvidia') or (python_full_version >= '3.11' and extra == 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia') or (sys_platform == 'emscripten' and extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-amd') or (sys_platform == 'emscripten' and extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-nvidia') or (sys_platform == 'emscripten' and extra == 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia') or (sys_platform == 'win32' and extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-amd') or (sys_platform == 'win32' and extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-nvidia') or (sys_platform == 'win32' and extra == 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia')" },
+    { name = "prompt-toolkit", marker = "python_full_version < '3.11' or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-amd') or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-nvidia') or (extra == 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia')" },
+    { name = "pygments", marker = "python_full_version < '3.11' or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-amd') or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-nvidia') or (extra == 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia')" },
+    { name = "stack-data", marker = "python_full_version < '3.11' or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-amd') or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-nvidia') or (extra == 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia')" },
+    { name = "traitlets", marker = "python_full_version < '3.11' or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-amd') or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-nvidia') or (extra == 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia')" },
+    { name = "typing-extensions", marker = "python_full_version < '3.11' or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-amd') or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-nvidia') or (extra == 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/40/18/f8598d287006885e7136451fdea0755af4ebcbfe342836f24deefaed1164/ipython-8.39.0.tar.gz", hash = "sha256:4110ae96012c379b8b6db898a07e186c40a2a1ef5d57a7fa83166047d9da7624", size = 5513971, upload-time = "2026-03-27T10:02:13.94Z" }
 wheels = [
@@ -663,25 +774,31 @@ name = "ipython"
 version = "9.16.1"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
-    "python_full_version >= '3.14' and sys_platform != 'darwin'",
-    "python_full_version >= '3.12' and python_full_version < '3.14' and sys_platform != 'darwin'",
-    "python_full_version == '3.11.*' and sys_platform != 'darwin'",
-    "python_full_version >= '3.14' and sys_platform == 'darwin'",
-    "python_full_version >= '3.12' and python_full_version < '3.14' and sys_platform == 'darwin'",
-    "python_full_version == '3.11.*' and sys_platform == 'darwin'",
+    "python_full_version >= '3.14' and extra != 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia'",
+    "python_full_version >= '3.12' and python_full_version < '3.14' and extra != 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia'",
+    "python_full_version == '3.11.*' and extra != 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia'",
+    "python_full_version >= '3.14' and sys_platform != 'darwin' and extra == 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra != 'extra-10-vram-guard-gpu-nvidia'",
+    "python_full_version >= '3.12' and python_full_version < '3.14' and sys_platform != 'darwin' and extra == 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra != 'extra-10-vram-guard-gpu-nvidia'",
+    "python_full_version >= '3.14' and sys_platform == 'darwin' and extra == 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra != 'extra-10-vram-guard-gpu-nvidia'",
+    "python_full_version >= '3.12' and python_full_version < '3.14' and sys_platform == 'darwin' and extra == 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra != 'extra-10-vram-guard-gpu-nvidia'",
+    "python_full_version == '3.11.*' and sys_platform != 'darwin' and extra == 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra != 'extra-10-vram-guard-gpu-nvidia'",
+    "python_full_version == '3.11.*' and sys_platform == 'darwin' and extra == 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra != 'extra-10-vram-guard-gpu-nvidia'",
+    "python_full_version >= '3.14' and extra != 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-nvidia'",
+    "python_full_version >= '3.12' and python_full_version < '3.14' and extra != 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-nvidia'",
+    "python_full_version == '3.11.*' and extra != 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-nvidia'",
 ]
 dependencies = [
-    { name = "colorama", marker = "python_full_version >= '3.11' and sys_platform == 'win32'" },
-    { name = "ipython-pygments-lexers", marker = "python_full_version >= '3.11'" },
-    { name = "jedi", marker = "python_full_version >= '3.11'" },
-    { name = "matplotlib-inline", marker = "python_full_version >= '3.11'" },
-    { name = "pexpect", marker = "python_full_version >= '3.11' and sys_platform != 'emscripten' and sys_platform != 'win32'" },
-    { name = "prompt-toolkit", marker = "python_full_version >= '3.11'" },
-    { name = "psutil", marker = "python_full_version >= '3.11' and sys_platform != 'cygwin' and sys_platform != 'emscripten'" },
-    { name = "pygments", marker = "python_full_version >= '3.11'" },
-    { name = "stack-data", marker = "python_full_version >= '3.11'" },
-    { name = "traitlets", marker = "python_full_version >= '3.11'" },
-    { name = "typing-extensions", marker = "python_full_version == '3.11.*'" },
+    { name = "colorama", marker = "(python_full_version >= '3.11' and sys_platform == 'win32') or (python_full_version < '3.11' and extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-amd') or (python_full_version < '3.11' and extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-nvidia') or (python_full_version < '3.11' and extra == 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia') or (sys_platform != 'win32' and extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-amd') or (sys_platform != 'win32' and extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-nvidia') or (sys_platform != 'win32' and extra == 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia')" },
+    { name = "ipython-pygments-lexers", marker = "python_full_version >= '3.11' or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-amd') or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-nvidia') or (extra == 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia')" },
+    { name = "jedi", marker = "python_full_version >= '3.11' or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-amd') or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-nvidia') or (extra == 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia')" },
+    { name = "matplotlib-inline", marker = "python_full_version >= '3.11' or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-amd') or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-nvidia') or (extra == 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia')" },
+    { name = "pexpect", marker = "(python_full_version >= '3.11' and sys_platform != 'emscripten' and sys_platform != 'win32') or (python_full_version < '3.11' and extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-amd') or (python_full_version < '3.11' and extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-nvidia') or (python_full_version < '3.11' and extra == 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia') or (sys_platform == 'emscripten' and extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-amd') or (sys_platform == 'emscripten' and extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-nvidia') or (sys_platform == 'emscripten' and extra == 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia') or (sys_platform == 'win32' and extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-amd') or (sys_platform == 'win32' and extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-nvidia') or (sys_platform == 'win32' and extra == 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia')" },
+    { name = "prompt-toolkit", marker = "python_full_version >= '3.11' or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-amd') or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-nvidia') or (extra == 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia')" },
+    { name = "psutil", marker = "(python_full_version >= '3.11' and sys_platform != 'cygwin' and sys_platform != 'emscripten') or (python_full_version < '3.11' and extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-amd') or (python_full_version < '3.11' and extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-nvidia') or (python_full_version < '3.11' and extra == 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia') or (sys_platform == 'cygwin' and extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-amd') or (sys_platform == 'cygwin' and extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-nvidia') or (sys_platform == 'cygwin' and extra == 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia') or (sys_platform == 'emscripten' and extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-amd') or (sys_platform == 'emscripten' and extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-nvidia') or (sys_platform == 'emscripten' and extra == 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia')" },
+    { name = "pygments", marker = "python_full_version >= '3.11' or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-amd') or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-nvidia') or (extra == 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia')" },
+    { name = "stack-data", marker = "python_full_version >= '3.11' or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-amd') or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-nvidia') or (extra == 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia')" },
+    { name = "traitlets", marker = "python_full_version >= '3.11' or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-amd') or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-nvidia') or (extra == 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia')" },
+    { name = "typing-extensions", marker = "python_full_version == '3.11.*' or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-amd') or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-nvidia') or (extra == 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/06/96/b150fe7e25a5a29ae9ac1374e71488639605d39a1ea4abb74c9ce33af235/ipython-9.16.1.tar.gz", hash = "sha256:5a3d1f9a47ff216d6cf9cf863124f6a2c1a198d1354c546a4d24a370a283b64c", size = 4515302, upload-time = "2026-08-03T08:36:15.571Z" }
 wheels = [
@@ -693,7 +810,7 @@ name = "ipython-pygments-lexers"
 version = "1.1.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "pygments", marker = "python_full_version >= '3.11'" },
+    { name = "pygments", marker = "python_full_version >= '3.11' or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-amd') or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-nvidia') or (extra == 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/ef/4c/5dd1d8af08107f88c7f741ead7a40854b8ac24ddf9ae850afbcf698aa552/ipython_pygments_lexers-1.1.1.tar.gz", hash = "sha256:09c0138009e56b6854f9535736f4171d855c8c08a563a0dcd8022f78355c7e81", size = 8393, upload-time = "2025-01-17T11:24:34.505Z" }
 wheels = [
@@ -762,8 +879,8 @@ dependencies = [
     { name = "attrs" },
     { name = "jsonschema-specifications" },
     { name = "referencing" },
-    { name = "rpds-py", version = "0.30.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
-    { name = "rpds-py", version = "2026.6.3", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
+    { name = "rpds-py", version = "0.30.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11' or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-amd') or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-nvidia') or (extra == 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia')" },
+    { name = "rpds-py", version = "2026.6.3", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11' or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-amd') or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-nvidia') or (extra == 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/b3/fc/e067678238fa451312d4c62bf6e6cf5ec56375422aee02f9cb5f909b3047/jsonschema-4.26.0.tar.gz", hash = "sha256:0c26707e2efad8aa1bfc5b7ce170f3fccc2e4918ff85989ba9ffa9facb2be326", size = 366583, upload-time = "2026-01-07T13:41:07.246Z" }
 wheels = [
@@ -801,7 +918,7 @@ version = "1.2.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "jupyter-core" },
-    { name = "tomli", marker = "python_full_version < '3.11'" },
+    { name = "tomli", marker = "python_full_version < '3.11' or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-amd') or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-nvidia') or (extra == 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia')" },
     { name = "traitlets" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/3e/f2/b5545d15ebb1611893f3b72cf4cb648479356560620884c529bef1205550/jupyter_builder-1.2.1.tar.gz", hash = "sha256:05772287000a550b6e363812a6f5a197865e758d61833464225e9cfaf5966b56", size = 977454, upload-time = "2026-07-31T16:16:40.293Z" }
@@ -884,10 +1001,10 @@ dependencies = [
     { name = "jupyter-server-terminals" },
     { name = "nbconvert" },
     { name = "nbformat" },
-    { name = "overrides", marker = "python_full_version < '3.12'" },
+    { name = "overrides", marker = "python_full_version < '3.12' or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-amd') or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-nvidia') or (extra == 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia')" },
     { name = "packaging" },
     { name = "prometheus-client" },
-    { name = "pywinpty", marker = "os_name == 'nt' and sys_platform != 'darwin'" },
+    { name = "pywinpty", marker = "(os_name == 'nt' and sys_platform != 'darwin') or (os_name == 'nt' and extra != 'extra-10-vram-guard-cpu') or (os_name != 'nt' and extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-amd') or (os_name != 'nt' and extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-nvidia') or (os_name != 'nt' and extra == 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia') or (sys_platform == 'darwin' and extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-amd') or (sys_platform == 'darwin' and extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-nvidia')" },
     { name = "pyzmq" },
     { name = "send2trash" },
     { name = "terminado" },
@@ -905,7 +1022,7 @@ name = "jupyter-server-terminals"
 version = "0.5.4"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "pywinpty", marker = "os_name == 'nt' and sys_platform != 'darwin'" },
+    { name = "pywinpty", marker = "(os_name == 'nt' and sys_platform != 'darwin') or (os_name == 'nt' and extra != 'extra-10-vram-guard-cpu') or (os_name != 'nt' and extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-amd') or (os_name != 'nt' and extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-nvidia') or (os_name != 'nt' and extra == 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia') or (sys_platform == 'darwin' and extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-amd') or (sys_platform == 'darwin' and extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-nvidia')" },
     { name = "terminado" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/f4/a7/bcd0a9b0cbba88986fe944aaaf91bfda603e5a50bda8ed15123f381a3b2f/jupyter_server_terminals-0.5.4.tar.gz", hash = "sha256:bbda128ed41d0be9020349f9f1f2a4ab9952a73ed5f5ac9f1419794761fb87f5", size = 31770, upload-time = "2026-01-14T16:53:20.213Z" }
@@ -929,10 +1046,10 @@ dependencies = [
     { name = "jupyterlab-server" },
     { name = "notebook-shim" },
     { name = "packaging" },
-    { name = "tomli", marker = "python_full_version < '3.11'" },
+    { name = "tomli", marker = "python_full_version < '3.11' or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-amd') or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-nvidia') or (extra == 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia')" },
     { name = "tornado" },
     { name = "traitlets" },
-    { name = "typing-extensions", marker = "python_full_version < '3.12'" },
+    { name = "typing-extensions", marker = "python_full_version < '3.12' or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-amd') or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-nvidia') or (extra == 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/7a/7f/51c0c856ab286bdaf5709cf61ed13584ed9d4bee906479707da45b11b353/jupyterlab-4.6.2.tar.gz", hash = "sha256:e18ce8b34f3de350e93cd5b2c4f3ae884cbe266eb76bf5d6825a4ed34c13bcff", size = 28183650, upload-time = "2026-07-21T12:05:24.051Z" }
 wheels = [
@@ -1077,7 +1194,7 @@ name = "mistune"
 version = "3.3.4"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "typing-extensions", marker = "python_full_version < '3.11'" },
+    { name = "typing-extensions", marker = "python_full_version < '3.11' or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-amd') or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-nvidia') or (extra == 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/7b/92/328a294a6de83bacb95bed01f04e0eaff4e3616ee359fc821a5dfc539b02/mistune-3.3.4.tar.gz", hash = "sha256:58b5c96d6fcb61190dfe5fae498d2b2065f99cf61e9649418fd54cf1ada86dfe", size = 121426, upload-time = "2026-07-22T05:22:30.89Z" }
 wheels = [
@@ -1162,8 +1279,10 @@ name = "networkx"
 version = "3.4.2"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
-    "python_full_version < '3.11' and sys_platform != 'darwin'",
-    "python_full_version < '3.11' and sys_platform == 'darwin'",
+    "python_full_version < '3.11' and extra != 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia'",
+    "python_full_version < '3.11' and sys_platform != 'darwin' and extra == 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra != 'extra-10-vram-guard-gpu-nvidia'",
+    "python_full_version < '3.11' and sys_platform == 'darwin' and extra == 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra != 'extra-10-vram-guard-gpu-nvidia'",
+    "python_full_version < '3.11' and extra != 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-nvidia'",
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/fd/1d/06475e1cd5264c0b870ea2cc6fdb3e37177c1e565c43f56ff17a10e3937f/networkx-3.4.2.tar.gz", hash = "sha256:307c3669428c5362aab27c8a1260aa8f47c4e91d3891f48be0141738d8d053e1", size = 2151368, upload-time = "2024-10-21T12:39:38.695Z" }
 wheels = [
@@ -1175,12 +1294,18 @@ name = "networkx"
 version = "3.6.1"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
-    "python_full_version >= '3.14' and sys_platform != 'darwin'",
-    "python_full_version >= '3.12' and python_full_version < '3.14' and sys_platform != 'darwin'",
-    "python_full_version == '3.11.*' and sys_platform != 'darwin'",
-    "python_full_version >= '3.14' and sys_platform == 'darwin'",
-    "python_full_version >= '3.12' and python_full_version < '3.14' and sys_platform == 'darwin'",
-    "python_full_version == '3.11.*' and sys_platform == 'darwin'",
+    "python_full_version >= '3.14' and extra != 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia'",
+    "python_full_version >= '3.12' and python_full_version < '3.14' and extra != 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia'",
+    "python_full_version == '3.11.*' and extra != 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia'",
+    "python_full_version >= '3.14' and sys_platform != 'darwin' and extra == 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra != 'extra-10-vram-guard-gpu-nvidia'",
+    "python_full_version >= '3.12' and python_full_version < '3.14' and sys_platform != 'darwin' and extra == 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra != 'extra-10-vram-guard-gpu-nvidia'",
+    "python_full_version >= '3.14' and sys_platform == 'darwin' and extra == 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra != 'extra-10-vram-guard-gpu-nvidia'",
+    "python_full_version >= '3.12' and python_full_version < '3.14' and sys_platform == 'darwin' and extra == 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra != 'extra-10-vram-guard-gpu-nvidia'",
+    "python_full_version == '3.11.*' and sys_platform != 'darwin' and extra == 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra != 'extra-10-vram-guard-gpu-nvidia'",
+    "python_full_version == '3.11.*' and sys_platform == 'darwin' and extra == 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra != 'extra-10-vram-guard-gpu-nvidia'",
+    "python_full_version >= '3.14' and extra != 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-nvidia'",
+    "python_full_version >= '3.12' and python_full_version < '3.14' and extra != 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-nvidia'",
+    "python_full_version == '3.11.*' and extra != 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-nvidia'",
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/6a/51/63fe664f3908c97be9d2e4f1158eb633317598cfa6e1fc14af5383f17512/networkx-3.6.1.tar.gz", hash = "sha256:26b7c357accc0c8cde558ad486283728b65b6a95d85ee1cd66bafab4c8168509", size = 2517025, upload-time = "2025-12-08T17:02:39.908Z" }
 wheels = [
@@ -1213,8 +1338,10 @@ name = "numpy"
 version = "2.2.6"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
-    "python_full_version < '3.11' and sys_platform != 'darwin'",
-    "python_full_version < '3.11' and sys_platform == 'darwin'",
+    "python_full_version < '3.11' and extra != 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia'",
+    "python_full_version < '3.11' and sys_platform != 'darwin' and extra == 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra != 'extra-10-vram-guard-gpu-nvidia'",
+    "python_full_version < '3.11' and sys_platform == 'darwin' and extra == 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra != 'extra-10-vram-guard-gpu-nvidia'",
+    "python_full_version < '3.11' and extra != 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-nvidia'",
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/76/21/7d2a95e4bba9dc13d043ee156a356c0a8f0c6309dff6b21b4d71a073b8a8/numpy-2.2.6.tar.gz", hash = "sha256:e29554e2bef54a90aa5cc07da6ce955accb83f21ab5de01a62c8478897b264fd", size = 20276440, upload-time = "2025-05-17T22:38:04.611Z" }
 wheels = [
@@ -1279,8 +1406,10 @@ name = "numpy"
 version = "2.4.6"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
-    "python_full_version == '3.11.*' and sys_platform != 'darwin'",
-    "python_full_version == '3.11.*' and sys_platform == 'darwin'",
+    "python_full_version == '3.11.*' and extra != 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia'",
+    "python_full_version == '3.11.*' and sys_platform != 'darwin' and extra == 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra != 'extra-10-vram-guard-gpu-nvidia'",
+    "python_full_version == '3.11.*' and sys_platform == 'darwin' and extra == 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra != 'extra-10-vram-guard-gpu-nvidia'",
+    "python_full_version == '3.11.*' and extra != 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-nvidia'",
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/d0/ad/fed0499ce6a338d2a03ebae59cd15093910c8875328855781952abf6c2fe/numpy-2.4.6.tar.gz", hash = "sha256:f3a3570c4a2a16746ac2c31a7c7c7b0c186b95ce902e33db6f28094ed7387dda", size = 20735807, upload-time = "2026-05-18T23:37:14.07Z" }
 wheels = [
@@ -1362,10 +1491,14 @@ name = "numpy"
 version = "2.5.2"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
-    "python_full_version >= '3.14' and sys_platform != 'darwin'",
-    "python_full_version >= '3.12' and python_full_version < '3.14' and sys_platform != 'darwin'",
-    "python_full_version >= '3.14' and sys_platform == 'darwin'",
-    "python_full_version >= '3.12' and python_full_version < '3.14' and sys_platform == 'darwin'",
+    "python_full_version >= '3.14' and extra != 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia'",
+    "python_full_version >= '3.12' and python_full_version < '3.14' and extra != 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia'",
+    "python_full_version >= '3.14' and sys_platform != 'darwin' and extra == 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra != 'extra-10-vram-guard-gpu-nvidia'",
+    "python_full_version >= '3.12' and python_full_version < '3.14' and sys_platform != 'darwin' and extra == 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra != 'extra-10-vram-guard-gpu-nvidia'",
+    "python_full_version >= '3.14' and sys_platform == 'darwin' and extra == 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra != 'extra-10-vram-guard-gpu-nvidia'",
+    "python_full_version >= '3.12' and python_full_version < '3.14' and sys_platform == 'darwin' and extra == 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra != 'extra-10-vram-guard-gpu-nvidia'",
+    "python_full_version >= '3.14' and extra != 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-nvidia'",
+    "python_full_version >= '3.12' and python_full_version < '3.14' and extra != 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-nvidia'",
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/9a/80/db0b4559e57ec36362bedbb05530a87fafbcb6067708c946967a41d449e7/numpy-2.5.2.tar.gz", hash = "sha256:d482d171c406ae88c5b19cad3b6a1c4c5209f886ab74bc44c2c865c23f52d860", size = 20773161, upload-time = "2026-08-09T13:48:27.962Z" }
 wheels = [
@@ -1434,6 +1567,190 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/42/06/6e11443f7b64ee376c860506091103bf68f92d2cab9e8d96d4501babf07c/numpy-2.5.2-cp315-cp315t-win32.whl", hash = "sha256:7354826bc6f8f69402e9b7fe28d15fcd34feebd74f856f111585c5b0c9fb0251", size = 6269775, upload-time = "2026-08-09T13:48:17.543Z" },
     { url = "https://files.pythonhosted.org/packages/f1/18/195d6b86cd72dbbc501edfa778005fa6b87afd34c153e46028cd3a0938f4/numpy-2.5.2-cp315-cp315t-win_amd64.whl", hash = "sha256:e5651f3f87add730ee6608d915009e19c911fba0cb000c7e3ea994b7d768eb12", size = 12782559, upload-time = "2026-08-09T13:48:21.023Z" },
     { url = "https://files.pythonhosted.org/packages/b4/07/458c344f0f0c178f4481dad5cca790626ffe4c34eabf9467069d06ee4999/numpy-2.5.2-cp315-cp315t-win_arm64.whl", hash = "sha256:5f8e00be2ec6f45f4e8a41a527f68d44a7d96fee92a650e4d8b1326f77f61e6e", size = 10748103, upload-time = "2026-08-09T13:48:24.21Z" },
+]
+
+[[package]]
+name = "nvidia-cublas-cu12"
+version = "12.6.4.1"
+source = { registry = "https://pypi.org/simple" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/af/eb/ff4b8c503fa1f1796679dce648854d58751982426e4e4b37d6fce49d259c/nvidia_cublas_cu12-12.6.4.1-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:08ed2686e9875d01b58e3cb379c6896df8e76c75e0d4a7f7dace3d7b6d9ef8eb", size = 393138322, upload-time = "2024-11-20T17:40:25.65Z" },
+    { url = "https://files.pythonhosted.org/packages/97/0d/f1f0cadbf69d5b9ef2e4f744c9466cb0a850741d08350736dfdb4aa89569/nvidia_cublas_cu12-12.6.4.1-py3-none-manylinux_2_27_aarch64.whl", hash = "sha256:235f728d6e2a409eddf1df58d5b0921cf80cfa9e72b9f2775ccb7b4a87984668", size = 390794615, upload-time = "2024-11-20T17:39:52.715Z" },
+    { url = "https://files.pythonhosted.org/packages/84/f7/985e9bdbe3e0ac9298fcc8cfa51a392862a46a0ffaccbbd56939b62a9c83/nvidia_cublas_cu12-12.6.4.1-py3-none-win_amd64.whl", hash = "sha256:9e4fa264f4d8a4eb0cdbd34beadc029f453b3bafae02401e999cf3d5a5af75f8", size = 434535301, upload-time = "2024-11-20T17:50:41.681Z" },
+]
+
+[[package]]
+name = "nvidia-cuda-cupti-cu12"
+version = "12.6.80"
+source = { registry = "https://pypi.org/simple" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/e6/8b/2f6230cb715646c3a9425636e513227ce5c93c4d65823a734f4bb86d43c3/nvidia_cuda_cupti_cu12-12.6.80-py3-none-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:166ee35a3ff1587f2490364f90eeeb8da06cd867bd5b701bf7f9a02b78bc63fc", size = 8236764, upload-time = "2024-11-20T17:35:41.03Z" },
+    { url = "https://files.pythonhosted.org/packages/25/0f/acb326ac8fd26e13c799e0b4f3b2751543e1834f04d62e729485872198d4/nvidia_cuda_cupti_cu12-12.6.80-py3-none-manylinux2014_aarch64.whl", hash = "sha256:358b4a1d35370353d52e12f0a7d1769fc01ff74a191689d3870b2123156184c4", size = 8236756, upload-time = "2024-10-01T16:57:45.507Z" },
+    { url = "https://files.pythonhosted.org/packages/49/60/7b6497946d74bcf1de852a21824d63baad12cd417db4195fc1bfe59db953/nvidia_cuda_cupti_cu12-12.6.80-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:6768bad6cab4f19e8292125e5f1ac8aa7d1718704012a0e3272a6f61c4bce132", size = 8917980, upload-time = "2024-11-20T17:36:04.019Z" },
+    { url = "https://files.pythonhosted.org/packages/a5/24/120ee57b218d9952c379d1e026c4479c9ece9997a4fb46303611ee48f038/nvidia_cuda_cupti_cu12-12.6.80-py3-none-manylinux2014_x86_64.whl", hash = "sha256:a3eff6cdfcc6a4c35db968a06fcadb061cbc7d6dde548609a941ff8701b98b73", size = 8917972, upload-time = "2024-10-01T16:58:06.036Z" },
+    { url = "https://files.pythonhosted.org/packages/1c/81/7796f096afaf726796b1b648f3bc80cafc61fe7f77f44a483c89e6c5ef34/nvidia_cuda_cupti_cu12-12.6.80-py3-none-win_amd64.whl", hash = "sha256:bbe6ae76e83ce5251b56e8c8e61a964f757175682bbad058b170b136266ab00a", size = 5724175, upload-time = "2024-10-01T17:09:47.955Z" },
+]
+
+[[package]]
+name = "nvidia-cuda-nvrtc-cu12"
+version = "12.6.85"
+source = { registry = "https://pypi.org/simple" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/f5/31/ffb400c5ae99daf09687aa6c42831c5d824f71c4851363ed2a4a1ac52bab/nvidia_cuda_nvrtc_cu12-12.6.85-py3-none-manylinux2010_x86_64.manylinux_2_12_x86_64.whl", hash = "sha256:800927308ccc5dd6246d3f61f7fcef2ed7ec4e59e199090d360d3293f78bd5a2", size = 23649944, upload-time = "2024-11-20T17:38:06.511Z" },
+    { url = "https://files.pythonhosted.org/packages/48/ab/476146f59ff5ef5bd6e62c187097d859ea78b5752d19c6c3f9be5f90dafc/nvidia_cuda_nvrtc_cu12-12.6.85-py3-none-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:3f3134f50963882373063901657554f230bedf6039d30b09f6be55c64c993a37", size = 23162872, upload-time = "2024-11-20T17:37:42.967Z" },
+    { url = "https://files.pythonhosted.org/packages/0c/f7/472414aee887d626373d0b2140a59ac4308e3eaed815060e5410fc83305a/nvidia_cuda_nvrtc_cu12-12.6.85-py3-none-win_amd64.whl", hash = "sha256:a419e2c95e75b88b602f8bb66f82a6c5651e8475a509841c958486b1b71510bf", size = 39026436, upload-time = "2024-11-20T17:49:13.633Z" },
+]
+
+[[package]]
+name = "nvidia-cuda-runtime-cu12"
+version = "12.6.77"
+source = { registry = "https://pypi.org/simple" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/8f/ea/590b2ac00d772a8abd1c387a92b46486d2679ca6622fd25c18ff76265663/nvidia_cuda_runtime_cu12-12.6.77-py3-none-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:6116fad3e049e04791c0256a9778c16237837c08b27ed8c8401e2e45de8d60cd", size = 908052, upload-time = "2024-11-20T17:35:19.905Z" },
+    { url = "https://files.pythonhosted.org/packages/b7/3d/159023799677126e20c8fd580cca09eeb28d5c5a624adc7f793b9aa8bbfa/nvidia_cuda_runtime_cu12-12.6.77-py3-none-manylinux2014_aarch64.whl", hash = "sha256:d461264ecb429c84c8879a7153499ddc7b19b5f8d84c204307491989a365588e", size = 908040, upload-time = "2024-10-01T16:57:22.221Z" },
+    { url = "https://files.pythonhosted.org/packages/e1/23/e717c5ac26d26cf39a27fbc076240fad2e3b817e5889d671b67f4f9f49c5/nvidia_cuda_runtime_cu12-12.6.77-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:ba3b56a4f896141e25e19ab287cd71e52a6a0f4b29d0d31609f60e3b4d5219b7", size = 897690, upload-time = "2024-11-20T17:35:30.697Z" },
+    { url = "https://files.pythonhosted.org/packages/f0/62/65c05e161eeddbafeca24dc461f47de550d9fa8a7e04eb213e32b55cfd99/nvidia_cuda_runtime_cu12-12.6.77-py3-none-manylinux2014_x86_64.whl", hash = "sha256:a84d15d5e1da416dd4774cb42edf5e954a3e60cc945698dc1d5be02321c44dc8", size = 897678, upload-time = "2024-10-01T16:57:33.821Z" },
+    { url = "https://files.pythonhosted.org/packages/fa/76/4c80fa138333cc975743fd0687a745fccb30d167f906f13c1c7f9a85e5ea/nvidia_cuda_runtime_cu12-12.6.77-py3-none-win_amd64.whl", hash = "sha256:86c58044c824bf3c173c49a2dbc7a6c8b53cb4e4dca50068be0bf64e9dab3f7f", size = 891773, upload-time = "2024-10-01T17:09:26.362Z" },
+]
+
+[[package]]
+name = "nvidia-cudnn-cu12"
+version = "9.10.2.21"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "nvidia-cublas-cu12" },
+]
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/fa/41/e79269ce215c857c935fd86bcfe91a451a584dfc27f1e068f568b9ad1ab7/nvidia_cudnn_cu12-9.10.2.21-py3-none-manylinux_2_27_aarch64.whl", hash = "sha256:c9132cc3f8958447b4910a1720036d9eff5928cc3179b0a51fb6d167c6cc87d8", size = 705026878, upload-time = "2025-06-06T21:52:51.348Z" },
+    { url = "https://files.pythonhosted.org/packages/ba/51/e123d997aa098c61d029f76663dedbfb9bc8dcf8c60cbd6adbe42f76d049/nvidia_cudnn_cu12-9.10.2.21-py3-none-manylinux_2_27_x86_64.whl", hash = "sha256:949452be657fa16687d0930933f032835951ef0892b37d2d53824d1a84dc97a8", size = 706758467, upload-time = "2025-06-06T21:54:08.597Z" },
+    { url = "https://files.pythonhosted.org/packages/3d/90/0bd6e586701b3a890fd38aa71c387dab4883d619d6e5ad912ccbd05bfd67/nvidia_cudnn_cu12-9.10.2.21-py3-none-win_amd64.whl", hash = "sha256:c6288de7d63e6cf62988f0923f96dc339cea362decb1bf5b3141883392a7d65e", size = 692992268, upload-time = "2025-06-06T21:55:18.114Z" },
+]
+
+[[package]]
+name = "nvidia-cufft-cu12"
+version = "11.3.0.4"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "nvidia-nvjitlink-cu12" },
+]
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/1f/37/c50d2b2f2c07e146776389e3080f4faf70bcc4fa6e19d65bb54ca174ebc3/nvidia_cufft_cu12-11.3.0.4-py3-none-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:d16079550df460376455cba121db6564089176d9bac9e4f360493ca4741b22a6", size = 200164144, upload-time = "2024-11-20T17:40:58.288Z" },
+    { url = "https://files.pythonhosted.org/packages/ce/f5/188566814b7339e893f8d210d3a5332352b1409815908dad6a363dcceac1/nvidia_cufft_cu12-11.3.0.4-py3-none-manylinux2014_aarch64.whl", hash = "sha256:8510990de9f96c803a051822618d42bf6cb8f069ff3f48d93a8486efdacb48fb", size = 200164135, upload-time = "2024-10-01T17:03:24.212Z" },
+    { url = "https://files.pythonhosted.org/packages/8f/16/73727675941ab8e6ffd86ca3a4b7b47065edcca7a997920b831f8147c99d/nvidia_cufft_cu12-11.3.0.4-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:ccba62eb9cef5559abd5e0d54ceed2d9934030f51163df018532142a8ec533e5", size = 200221632, upload-time = "2024-11-20T17:41:32.357Z" },
+    { url = "https://files.pythonhosted.org/packages/60/de/99ec247a07ea40c969d904fc14f3a356b3e2a704121675b75c366b694ee1/nvidia_cufft_cu12-11.3.0.4-py3-none-manylinux2014_x86_64.whl", hash = "sha256:768160ac89f6f7b459bee747e8d175dbf53619cfe74b2a5636264163138013ca", size = 200221622, upload-time = "2024-10-01T17:03:58.79Z" },
+    { url = "https://files.pythonhosted.org/packages/b4/38/36fd800cec8f6e89b7c1576edaaf8076e69ec631644cdbc1b5f2e2b5a9df/nvidia_cufft_cu12-11.3.0.4-py3-none-win_amd64.whl", hash = "sha256:6048ebddfb90d09d2707efb1fd78d4e3a77cb3ae4dc60e19aab6be0ece2ae464", size = 199356881, upload-time = "2024-10-01T17:13:01.861Z" },
+]
+
+[[package]]
+name = "nvidia-cufile-cu12"
+version = "1.11.1.6"
+source = { registry = "https://pypi.org/simple" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/b2/66/cc9876340ac68ae71b15c743ddb13f8b30d5244af344ec8322b449e35426/nvidia_cufile_cu12-1.11.1.6-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:cc23469d1c7e52ce6c1d55253273d32c565dd22068647f3aa59b3c6b005bf159", size = 1142103, upload-time = "2024-11-20T17:42:11.83Z" },
+    { url = "https://files.pythonhosted.org/packages/17/bf/cc834147263b929229ce4aadd62869f0b195e98569d4c28b23edc72b85d9/nvidia_cufile_cu12-1.11.1.6-py3-none-manylinux_2_27_aarch64.whl", hash = "sha256:8f57a0051dcf2543f6dc2b98a98cb2719c37d3cee1baba8965d57f3bbc90d4db", size = 1066155, upload-time = "2024-11-20T17:41:49.376Z" },
+]
+
+[[package]]
+name = "nvidia-curand-cu12"
+version = "10.3.7.77"
+source = { registry = "https://pypi.org/simple" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/42/ac/36543605358a355632f1a6faa3e2d5dfb91eab1e4bc7d552040e0383c335/nvidia_curand_cu12-10.3.7.77-py3-none-manylinux2014_aarch64.whl", hash = "sha256:6e82df077060ea28e37f48a3ec442a8f47690c7499bff392a5938614b56c98d8", size = 56289881, upload-time = "2024-10-01T17:04:18.981Z" },
+    { url = "https://files.pythonhosted.org/packages/73/1b/44a01c4e70933637c93e6e1a8063d1e998b50213a6b65ac5a9169c47e98e/nvidia_curand_cu12-10.3.7.77-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:a42cd1344297f70b9e39a1e4f467a4e1c10f1da54ff7a85c12197f6c652c8bdf", size = 56279010, upload-time = "2024-11-20T17:42:50.958Z" },
+    { url = "https://files.pythonhosted.org/packages/4a/aa/2c7ff0b5ee02eaef890c0ce7d4f74bc30901871c5e45dee1ae6d0083cd80/nvidia_curand_cu12-10.3.7.77-py3-none-manylinux2014_x86_64.whl", hash = "sha256:99f1a32f1ac2bd134897fc7a203f779303261268a65762a623bf30cc9fe79117", size = 56279000, upload-time = "2024-10-01T17:04:45.274Z" },
+    { url = "https://files.pythonhosted.org/packages/a6/02/5362a9396f23f7de1dd8a64369e87c85ffff8216fc8194ace0fa45ba27a5/nvidia_curand_cu12-10.3.7.77-py3-none-manylinux_2_27_aarch64.whl", hash = "sha256:7b2ed8e95595c3591d984ea3603dd66fe6ce6812b886d59049988a712ed06b6e", size = 56289882, upload-time = "2024-11-20T17:42:25.222Z" },
+    { url = "https://files.pythonhosted.org/packages/a9/a8/0cd0cec757bd4b4b4ef150fca62ec064db7d08a291dced835a0be7d2c147/nvidia_curand_cu12-10.3.7.77-py3-none-win_amd64.whl", hash = "sha256:6d6d935ffba0f3d439b7cd968192ff068fafd9018dbf1b85b37261b13cfc9905", size = 55783873, upload-time = "2024-10-01T17:13:30.377Z" },
+]
+
+[[package]]
+name = "nvidia-cusolver-cu12"
+version = "11.7.1.2"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "nvidia-cublas-cu12" },
+    { name = "nvidia-cusparse-cu12" },
+    { name = "nvidia-nvjitlink-cu12" },
+]
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/93/17/dbe1aa865e4fdc7b6d4d0dd308fdd5aaab60f939abfc0ea1954eac4fb113/nvidia_cusolver_cu12-11.7.1.2-py3-none-manylinux2014_aarch64.whl", hash = "sha256:0ce237ef60acde1efc457335a2ddadfd7610b892d94efee7b776c64bb1cac9e0", size = 157833628, upload-time = "2024-10-01T17:05:05.591Z" },
+    { url = "https://files.pythonhosted.org/packages/f0/6e/c2cf12c9ff8b872e92b4a5740701e51ff17689c4d726fca91875b07f655d/nvidia_cusolver_cu12-11.7.1.2-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:e9e49843a7707e42022babb9bcfa33c29857a93b88020c4e4434656a655b698c", size = 158229790, upload-time = "2024-11-20T17:43:43.211Z" },
+    { url = "https://files.pythonhosted.org/packages/9f/81/baba53585da791d043c10084cf9553e074548408e04ae884cfe9193bd484/nvidia_cusolver_cu12-11.7.1.2-py3-none-manylinux2014_x86_64.whl", hash = "sha256:6cf28f17f64107a0c4d7802be5ff5537b2130bfc112f25d5a30df227058ca0e6", size = 158229780, upload-time = "2024-10-01T17:05:39.875Z" },
+    { url = "https://files.pythonhosted.org/packages/7c/5f/07d0ba3b7f19be5a5ec32a8679fc9384cfd9fc6c869825e93be9f28d6690/nvidia_cusolver_cu12-11.7.1.2-py3-none-manylinux_2_27_aarch64.whl", hash = "sha256:dbbe4fc38ec1289c7e5230e16248365e375c3673c9c8bac5796e2e20db07f56e", size = 157833630, upload-time = "2024-11-20T17:43:16.77Z" },
+    { url = "https://files.pythonhosted.org/packages/d4/53/fff50a0808df7113d77e3bbc7c2b7eaed6f57d5eb80fbe93ead2aea1e09a/nvidia_cusolver_cu12-11.7.1.2-py3-none-win_amd64.whl", hash = "sha256:6813f9d8073f555444a8705f3ab0296d3e1cb37a16d694c5fc8b862a0d8706d7", size = 149287877, upload-time = "2024-10-01T17:13:49.804Z" },
+]
+
+[[package]]
+name = "nvidia-cusparse-cu12"
+version = "12.5.4.2"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "nvidia-nvjitlink-cu12" },
+]
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/eb/eb/6681efd0aa7df96b4f8067b3ce7246833dd36830bb4cec8896182773db7d/nvidia_cusparse_cu12-12.5.4.2-py3-none-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:d25b62fb18751758fe3c93a4a08eff08effedfe4edf1c6bb5afd0890fe88f887", size = 216451147, upload-time = "2024-11-20T17:44:18.055Z" },
+    { url = "https://files.pythonhosted.org/packages/d3/56/3af21e43014eb40134dea004e8d0f1ef19d9596a39e4d497d5a7de01669f/nvidia_cusparse_cu12-12.5.4.2-py3-none-manylinux2014_aarch64.whl", hash = "sha256:7aa32fa5470cf754f72d1116c7cbc300b4e638d3ae5304cfa4a638a5b87161b1", size = 216451135, upload-time = "2024-10-01T17:06:03.826Z" },
+    { url = "https://files.pythonhosted.org/packages/06/1e/b8b7c2f4099a37b96af5c9bb158632ea9e5d9d27d7391d7eb8fc45236674/nvidia_cusparse_cu12-12.5.4.2-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:7556d9eca156e18184b94947ade0fba5bb47d69cec46bf8660fd2c71a4b48b73", size = 216561367, upload-time = "2024-11-20T17:44:54.824Z" },
+    { url = "https://files.pythonhosted.org/packages/43/ac/64c4316ba163e8217a99680c7605f779accffc6a4bcd0c778c12948d3707/nvidia_cusparse_cu12-12.5.4.2-py3-none-manylinux2014_x86_64.whl", hash = "sha256:23749a6571191a215cb74d1cdbff4a86e7b19f1200c071b3fcf844a5bea23a2f", size = 216561357, upload-time = "2024-10-01T17:06:29.861Z" },
+    { url = "https://files.pythonhosted.org/packages/45/ef/876ad8e4260e1128e6d4aac803d9d51baf3791ebdb4a9b8d9b8db032b4b0/nvidia_cusparse_cu12-12.5.4.2-py3-none-win_amd64.whl", hash = "sha256:4acb8c08855a26d737398cba8fb6f8f5045d93f82612b4cfd84645a2332ccf20", size = 213712630, upload-time = "2024-10-01T17:14:23.779Z" },
+]
+
+[[package]]
+name = "nvidia-cusparselt-cu12"
+version = "0.7.1"
+source = { registry = "https://pypi.org/simple" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/73/b9/598f6ff36faaece4b3c50d26f50e38661499ff34346f00e057760b35cc9d/nvidia_cusparselt_cu12-0.7.1-py3-none-manylinux2014_aarch64.whl", hash = "sha256:8878dce784d0fac90131b6817b607e803c36e629ba34dc5b433471382196b6a5", size = 283835557, upload-time = "2025-02-26T00:16:54.265Z" },
+    { url = "https://files.pythonhosted.org/packages/56/79/12978b96bd44274fe38b5dde5cfb660b1d114f70a65ef962bcbbed99b549/nvidia_cusparselt_cu12-0.7.1-py3-none-manylinux2014_x86_64.whl", hash = "sha256:f1bb701d6b930d5a7cea44c19ceb973311500847f81b634d802b7b539dc55623", size = 287193691, upload-time = "2025-02-26T00:15:44.104Z" },
+    { url = "https://files.pythonhosted.org/packages/2f/d8/a6b0d0d0c2435e9310f3e2bb0d9c9dd4c33daef86aa5f30b3681defd37ea/nvidia_cusparselt_cu12-0.7.1-py3-none-win_amd64.whl", hash = "sha256:f67fbb5831940ec829c9117b7f33807db9f9678dc2a617fbe781cac17b4e1075", size = 271020911, upload-time = "2025-02-26T00:14:47.204Z" },
+]
+
+[[package]]
+name = "nvidia-ml-py"
+version = "13.610.43"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/f0/b5/a8fbc356f768fa5c9cfd646668fd7d34bf55bdd1c6e20754642a64d930d4/nvidia_ml_py-13.610.43.tar.gz", hash = "sha256:65437eb73d68d0c62c931ca4d45038472faff03bd0b8729abba4b899f70d60f2", size = 52109, upload-time = "2026-06-01T18:54:08.829Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/23/45/caa600acfab94560807a20a64b5830d2cd3c3202b7f1328644d70b7d6bd8/nvidia_ml_py-13.610.43-py3-none-any.whl", hash = "sha256:f13c72698edef492f985cc225f14faafe68ae065a2e407f45bdf6f4b9b43fde8", size = 53163, upload-time = "2026-06-01T18:54:07.704Z" },
+]
+
+[[package]]
+name = "nvidia-nccl-cu12"
+version = "2.29.3"
+source = { registry = "https://pypi.org/simple" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/28/cf/bcf8bb0c0030b1b9a345331f6281c37d2a8669758521eb93c382f6f87c8f/nvidia_nccl_cu12-2.29.3-py3-none-manylinux_2_18_aarch64.whl", hash = "sha256:6351b79dc7d2cc3d654ea1523616b9eeded71fe9c8da66b71eef9a5d1b2adad4", size = 289708535, upload-time = "2026-02-03T21:10:58.804Z" },
+    { url = "https://files.pythonhosted.org/packages/31/5a/cac7d231f322b66caa16fd4b136ebc8e4b18b2805811c2d58dc47210cdea/nvidia_nccl_cu12-2.29.3-py3-none-manylinux_2_18_x86_64.whl", hash = "sha256:35ad42e7d5d722a83c36a3a478e281c20a5646383deaf1b9ed1a9ab7d61bed53", size = 289760316, upload-time = "2026-02-03T21:11:37.899Z" },
+]
+
+[[package]]
+name = "nvidia-nvjitlink-cu12"
+version = "12.6.85"
+source = { registry = "https://pypi.org/simple" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/9d/d7/c5383e47c7e9bf1c99d5bd2a8c935af2b6d705ad831a7ec5c97db4d82f4f/nvidia_nvjitlink_cu12-12.6.85-py3-none-manylinux2010_x86_64.manylinux_2_12_x86_64.whl", hash = "sha256:eedc36df9e88b682efe4309aa16b5b4e78c2407eac59e8c10a6a47535164369a", size = 19744971, upload-time = "2024-11-20T17:46:53.366Z" },
+    { url = "https://files.pythonhosted.org/packages/31/db/dc71113d441f208cdfe7ae10d4983884e13f464a6252450693365e166dcf/nvidia_nvjitlink_cu12-12.6.85-py3-none-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:cf4eaa7d4b6b543ffd69d6abfb11efdeb2db48270d94dfd3a452c24150829e41", size = 19270338, upload-time = "2024-11-20T17:46:29.758Z" },
+    { url = "https://files.pythonhosted.org/packages/89/76/93c1467b1387387440a4d25102d86b7794535449b689f8e2dc22c1c8ff7f/nvidia_nvjitlink_cu12-12.6.85-py3-none-win_amd64.whl", hash = "sha256:e61120e52ed675747825cdd16febc6a0730537451d867ee58bee3853b1b13d1c", size = 161908572, upload-time = "2024-11-20T17:52:40.124Z" },
+]
+
+[[package]]
+name = "nvidia-nvshmem-cu12"
+version = "3.4.5"
+source = { registry = "https://pypi.org/simple" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/1d/6a/03aa43cc9bd3ad91553a88b5f6fb25ed6a3752ae86ce2180221962bc2aa5/nvidia_nvshmem_cu12-3.4.5-py3-none-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:0b48363fc6964dede448029434c6abed6c5e37f823cb43c3bcde7ecfc0457e15", size = 138936938, upload-time = "2025-09-06T00:32:05.589Z" },
+    { url = "https://files.pythonhosted.org/packages/b5/09/6ea3ea725f82e1e76684f0708bbedd871fc96da89945adeba65c3835a64c/nvidia_nvshmem_cu12-3.4.5-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:042f2500f24c021db8a06c5eec2539027d57460e1c1a762055a6554f72c369bd", size = 139103095, upload-time = "2025-09-06T00:32:31.266Z" },
+]
+
+[[package]]
+name = "nvidia-nvtx-cu12"
+version = "12.6.77"
+source = { registry = "https://pypi.org/simple" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/b9/93/80f8a520375af9d7ee44571a6544653a176e53c2b8ccce85b97b83c2491b/nvidia_nvtx_cu12-12.6.77-py3-none-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:f44f8d86bb7d5629988d61c8d3ae61dddb2015dee142740536bc7481b022fe4b", size = 90549, upload-time = "2024-11-20T17:38:17.387Z" },
+    { url = "https://files.pythonhosted.org/packages/2b/53/36e2fd6c7068997169b49ffc8c12d5af5e5ff209df6e1a2c4d373b3a638f/nvidia_nvtx_cu12-12.6.77-py3-none-manylinux2014_aarch64.whl", hash = "sha256:adcaabb9d436c9761fca2b13959a2d237c5f9fd406c8e4b723c695409ff88059", size = 90539, upload-time = "2024-10-01T17:00:27.179Z" },
+    { url = "https://files.pythonhosted.org/packages/56/9a/fff8376f8e3d084cd1530e1ef7b879bb7d6d265620c95c1b322725c694f4/nvidia_nvtx_cu12-12.6.77-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:b90bed3df379fa79afbd21be8e04a0314336b8ae16768b58f2d34cb1d04cd7d2", size = 89276, upload-time = "2024-11-20T17:38:27.621Z" },
+    { url = "https://files.pythonhosted.org/packages/9e/4e/0d0c945463719429b7bd21dece907ad0bde437a2ff12b9b12fee94722ab0/nvidia_nvtx_cu12-12.6.77-py3-none-manylinux2014_x86_64.whl", hash = "sha256:6574241a3ec5fdc9334353ab8c479fe75841dbe8f4532a8fc97ce63503330ba1", size = 89265, upload-time = "2024-10-01T17:00:38.172Z" },
+    { url = "https://files.pythonhosted.org/packages/f7/cd/98a447919d4ed14d407ac82b14b0a0c9c1dbfe81099934b1fc3bfd1e6316/nvidia_nvtx_cu12-12.6.77-py3-none-win_amd64.whl", hash = "sha256:2fb11a4af04a5e6c84073e6404d26588a34afd35379f0855a99797897efa75c0", size = 56434, upload-time = "2024-10-01T17:11:13.124Z" },
 ]
 
 [[package]]
@@ -1634,13 +1951,13 @@ name = "pytest"
 version = "9.1.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "colorama", marker = "sys_platform == 'win32'" },
-    { name = "exceptiongroup", marker = "python_full_version < '3.11'" },
+    { name = "colorama", marker = "sys_platform == 'win32' or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-amd') or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-nvidia') or (extra == 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia')" },
+    { name = "exceptiongroup", marker = "python_full_version < '3.11' or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-amd') or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-nvidia') or (extra == 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia')" },
     { name = "iniconfig" },
     { name = "packaging" },
     { name = "pluggy" },
     { name = "pygments" },
-    { name = "tomli", marker = "python_full_version < '3.11'" },
+    { name = "tomli", marker = "python_full_version < '3.11' or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-amd') or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-nvidia') or (extra == 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/e4/47/b9efed96c114afcfa3c9d3fe98a76a1d14c74a9e266d397cf6eb64be5e01/pytest-9.1.1.tar.gz", hash = "sha256:1088fbde8f2b49d95a549a195707afa7a76a3ce9bcadc26b6d71f0ffda5fe313", size = 1636369, upload-time = "2026-06-19T10:58:32.857Z" }
 wheels = [
@@ -1690,6 +2007,20 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/f7/ff/3cc9165fd44106973cd7ac9facb674a65ed853494592541d339bdc9a30eb/python_json_logger-4.1.0.tar.gz", hash = "sha256:b396b9e3ed782b09ff9d6e4f1683d46c83ad0d35d2e407c09a9ebbf038f88195", size = 17573, upload-time = "2026-03-29T04:39:56.805Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/27/be/0631a861af4d1c875f096c07d34e9a63639560a717130e7a87cbc82b7e3f/python_json_logger-4.1.0-py3-none-any.whl", hash = "sha256:132994765cf75bf44554be9aa49b06ef2345d23661a96720262716438141b6b2", size = 15021, upload-time = "2026-03-29T04:39:55.266Z" },
+]
+
+[[package]]
+name = "pytorch-triton-rocm"
+version = "3.5.1"
+source = { registry = "https://download.pytorch.org/whl/rocm7.1" }
+wheels = [
+    { url = "https://download-r2.pytorch.org/whl/pytorch_triton_rocm-3.5.1-cp310-cp310-linux_x86_64.whl", upload-time = "2025-11-11T19:18:19Z" },
+    { url = "https://download-r2.pytorch.org/whl/pytorch_triton_rocm-3.5.1-cp311-cp311-linux_x86_64.whl", upload-time = "2025-11-11T19:18:19Z" },
+    { url = "https://download-r2.pytorch.org/whl/pytorch_triton_rocm-3.5.1-cp312-cp312-linux_x86_64.whl", upload-time = "2025-11-11T19:18:19Z" },
+    { url = "https://download-r2.pytorch.org/whl/pytorch_triton_rocm-3.5.1-cp313-cp313-linux_x86_64.whl", upload-time = "2025-11-11T19:18:19Z" },
+    { url = "https://download-r2.pytorch.org/whl/pytorch_triton_rocm-3.5.1-cp313-cp313t-linux_x86_64.whl", upload-time = "2025-11-11T19:18:19Z" },
+    { url = "https://download-r2.pytorch.org/whl/pytorch_triton_rocm-3.5.1-cp314-cp314-linux_x86_64.whl", upload-time = "2025-11-11T19:18:26Z" },
+    { url = "https://download-r2.pytorch.org/whl/pytorch_triton_rocm-3.5.1-cp314-cp314t-linux_x86_64.whl", upload-time = "2025-11-11T19:18:26Z" },
 ]
 
 [[package]]
@@ -1783,7 +2114,7 @@ name = "pyzmq"
 version = "27.1.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "cffi", marker = "implementation_name == 'pypy'" },
+    { name = "cffi", marker = "implementation_name == 'pypy' or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-amd') or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-nvidia') or (extra == 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/04/0b/3c9baedbdf613ecaa7aa07027780b8867f57b6293b6ee50de316c9f3222b/pyzmq-27.1.0.tar.gz", hash = "sha256:ac0765e3d44455adb6ddbf4417dcce460fc40a05978c08efdf2948072f6db540", size = 281750, upload-time = "2025-09-08T23:10:18.157Z" }
 wheels = [
@@ -1857,9 +2188,9 @@ version = "0.37.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "attrs" },
-    { name = "rpds-py", version = "0.30.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
-    { name = "rpds-py", version = "2026.6.3", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
-    { name = "typing-extensions", marker = "python_full_version < '3.13'" },
+    { name = "rpds-py", version = "0.30.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11' or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-amd') or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-nvidia') or (extra == 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia')" },
+    { name = "rpds-py", version = "2026.6.3", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11' or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-amd') or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-nvidia') or (extra == 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia')" },
+    { name = "typing-extensions", marker = "python_full_version < '3.13' or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-amd') or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-nvidia') or (extra == 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/22/f5/df4e9027acead3ecc63e50fe1e36aca1523e1719559c499951bb4b53188f/referencing-0.37.0.tar.gz", hash = "sha256:44aefc3142c5b842538163acb373e24cce6632bd54bdb01b21ad5863489f50d8", size = 78036, upload-time = "2025-10-13T15:30:48.871Z" }
 wheels = [
@@ -1919,8 +2250,10 @@ name = "rpds-py"
 version = "0.30.0"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
-    "python_full_version < '3.11' and sys_platform != 'darwin'",
-    "python_full_version < '3.11' and sys_platform == 'darwin'",
+    "python_full_version < '3.11' and extra != 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia'",
+    "python_full_version < '3.11' and sys_platform != 'darwin' and extra == 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra != 'extra-10-vram-guard-gpu-nvidia'",
+    "python_full_version < '3.11' and sys_platform == 'darwin' and extra == 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra != 'extra-10-vram-guard-gpu-nvidia'",
+    "python_full_version < '3.11' and extra != 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-nvidia'",
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/20/af/3f2f423103f1113b36230496629986e0ef7e199d2aa8392452b484b38ced/rpds_py-0.30.0.tar.gz", hash = "sha256:dd8ff7cf90014af0c0f787eea34794ebf6415242ee1d6fa91eaba725cc441e84", size = 69469, upload-time = "2025-11-30T20:24:38.837Z" }
 wheels = [
@@ -2045,12 +2378,18 @@ name = "rpds-py"
 version = "2026.6.3"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
-    "python_full_version >= '3.14' and sys_platform != 'darwin'",
-    "python_full_version >= '3.12' and python_full_version < '3.14' and sys_platform != 'darwin'",
-    "python_full_version == '3.11.*' and sys_platform != 'darwin'",
-    "python_full_version >= '3.14' and sys_platform == 'darwin'",
-    "python_full_version >= '3.12' and python_full_version < '3.14' and sys_platform == 'darwin'",
-    "python_full_version == '3.11.*' and sys_platform == 'darwin'",
+    "python_full_version >= '3.14' and extra != 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia'",
+    "python_full_version >= '3.12' and python_full_version < '3.14' and extra != 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia'",
+    "python_full_version == '3.11.*' and extra != 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia'",
+    "python_full_version >= '3.14' and sys_platform != 'darwin' and extra == 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra != 'extra-10-vram-guard-gpu-nvidia'",
+    "python_full_version >= '3.12' and python_full_version < '3.14' and sys_platform != 'darwin' and extra == 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra != 'extra-10-vram-guard-gpu-nvidia'",
+    "python_full_version >= '3.14' and sys_platform == 'darwin' and extra == 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra != 'extra-10-vram-guard-gpu-nvidia'",
+    "python_full_version >= '3.12' and python_full_version < '3.14' and sys_platform == 'darwin' and extra == 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra != 'extra-10-vram-guard-gpu-nvidia'",
+    "python_full_version == '3.11.*' and sys_platform != 'darwin' and extra == 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra != 'extra-10-vram-guard-gpu-nvidia'",
+    "python_full_version == '3.11.*' and sys_platform == 'darwin' and extra == 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra != 'extra-10-vram-guard-gpu-nvidia'",
+    "python_full_version >= '3.14' and extra != 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-nvidia'",
+    "python_full_version >= '3.12' and python_full_version < '3.14' and extra != 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-nvidia'",
+    "python_full_version == '3.11.*' and extra != 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-nvidia'",
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/aa/2a/9618a122aeb2a169a28b03889a2995fe297588964333d4a7d67bdf46e147/rpds_py-2026.6.3.tar.gz", hash = "sha256:1cebd1337c242e4ec2293e541f712b2da849b29f48f0c293684b71c0632625d4", size = 64051, upload-time = "2026-06-30T07:17:53.009Z" }
 wheels = [
@@ -2263,8 +2602,8 @@ name = "terminado"
 version = "0.18.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "ptyprocess", marker = "os_name != 'nt'" },
-    { name = "pywinpty", marker = "os_name == 'nt' and sys_platform != 'darwin'" },
+    { name = "ptyprocess", marker = "os_name != 'nt' or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-amd') or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-nvidia') or (extra == 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia')" },
+    { name = "pywinpty", marker = "(os_name == 'nt' and sys_platform != 'darwin') or (os_name == 'nt' and extra != 'extra-10-vram-guard-cpu') or (os_name != 'nt' and extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-amd') or (os_name != 'nt' and extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-nvidia') or (os_name != 'nt' and extra == 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia') or (sys_platform == 'darwin' and extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-amd') or (sys_platform == 'darwin' and extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-nvidia')" },
     { name = "tornado" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/8a/11/965c6fd8e5cc254f1fe142d547387da17a8ebfd75a3455f637c663fb38a0/terminado-0.18.1.tar.gz", hash = "sha256:de09f2c4b85de4765f7714688fff57d3e75bad1f909b589fde880460c753fd2e", size = 32701, upload-time = "2024-03-12T14:34:39.026Z" }
@@ -2352,8 +2691,8 @@ dependencies = [
     { name = "filelock", marker = "sys_platform == 'darwin'" },
     { name = "fsspec", marker = "sys_platform == 'darwin'" },
     { name = "jinja2", marker = "sys_platform == 'darwin'" },
-    { name = "networkx", version = "3.4.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11' and sys_platform == 'darwin'" },
-    { name = "networkx", version = "3.6.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11' and sys_platform == 'darwin'" },
+    { name = "networkx", version = "3.4.2", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version < '3.11' and sys_platform == 'darwin' and extra == 'extra-10-vram-guard-cpu') or (python_full_version >= '3.11' and extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-amd') or (python_full_version >= '3.11' and extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-nvidia') or (sys_platform != 'darwin' and extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-amd') or (sys_platform != 'darwin' and extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-nvidia') or (sys_platform != 'darwin' and extra == 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia') or (extra != 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia')" },
+    { name = "networkx", version = "3.6.1", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version >= '3.11' and sys_platform == 'darwin' and extra == 'extra-10-vram-guard-cpu') or (python_full_version < '3.11' and extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-amd') or (python_full_version < '3.11' and extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-nvidia') or (python_full_version < '3.11' and extra == 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia') or (sys_platform != 'darwin' and extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-amd') or (sys_platform != 'darwin' and extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-nvidia') or (sys_platform != 'darwin' and extra == 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia') or (extra != 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia')" },
     { name = "setuptools", marker = "sys_platform == 'darwin'" },
     { name = "sympy", marker = "sys_platform == 'darwin'" },
     { name = "typing-extensions", marker = "sys_platform == 'darwin'" },
@@ -2381,8 +2720,8 @@ dependencies = [
     { name = "filelock", marker = "sys_platform != 'darwin'" },
     { name = "fsspec", marker = "sys_platform != 'darwin'" },
     { name = "jinja2", marker = "sys_platform != 'darwin'" },
-    { name = "networkx", version = "3.4.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11' and sys_platform != 'darwin'" },
-    { name = "networkx", version = "3.6.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11' and sys_platform != 'darwin'" },
+    { name = "networkx", version = "3.4.2", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version < '3.11' and sys_platform != 'darwin' and extra == 'extra-10-vram-guard-cpu') or (python_full_version >= '3.11' and extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-amd') or (python_full_version >= '3.11' and extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-nvidia') or (sys_platform == 'darwin' and extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-amd') or (sys_platform == 'darwin' and extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-nvidia') or (extra != 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia')" },
+    { name = "networkx", version = "3.6.1", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version >= '3.11' and sys_platform != 'darwin' and extra == 'extra-10-vram-guard-cpu') or (python_full_version < '3.11' and extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-amd') or (python_full_version < '3.11' and extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-nvidia') or (python_full_version < '3.11' and extra == 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia') or (sys_platform == 'darwin' and extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-amd') or (sys_platform == 'darwin' and extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-nvidia') or (extra != 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia')" },
     { name = "setuptools", marker = "sys_platform != 'darwin'" },
     { name = "sympy", marker = "sys_platform != 'darwin'" },
     { name = "typing-extensions", marker = "sys_platform != 'darwin'" },
@@ -2422,6 +2761,90 @@ wheels = [
 ]
 
 [[package]]
+name = "torch"
+version = "2.13.0+cu126"
+source = { registry = "https://download.pytorch.org/whl/cu126" }
+resolution-markers = [
+    "python_full_version >= '3.14'",
+    "python_full_version >= '3.12' and python_full_version < '3.14'",
+    "python_full_version == '3.11.*'",
+    "python_full_version < '3.11'",
+]
+dependencies = [
+    { name = "cuda-bindings", marker = "python_full_version < '3.15' and sys_platform == 'linux'" },
+    { name = "cuda-toolkit", extra = ["cublas", "cudart", "cufft", "cufile", "cupti", "curand", "cusolver", "cusparse", "nvjitlink", "nvrtc", "nvtx"], marker = "(sys_platform == 'linux' and extra == 'extra-10-vram-guard-gpu-nvidia') or (extra == 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia') or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-amd') or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-nvidia')" },
+    { name = "filelock" },
+    { name = "fsspec" },
+    { name = "jinja2" },
+    { name = "networkx", version = "3.4.2", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version < '3.11' and extra == 'extra-10-vram-guard-gpu-nvidia') or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-amd') or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-nvidia') or (extra == 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia')" },
+    { name = "networkx", version = "3.6.1", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version >= '3.11' and extra == 'extra-10-vram-guard-gpu-nvidia') or (extra == 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia') or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-amd') or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-nvidia')" },
+    { name = "nvidia-cudnn-cu12", marker = "sys_platform == 'linux'" },
+    { name = "nvidia-cusparselt-cu12", marker = "sys_platform == 'linux'" },
+    { name = "nvidia-nccl-cu12", marker = "sys_platform == 'linux'" },
+    { name = "nvidia-nvshmem-cu12", marker = "sys_platform == 'linux'" },
+    { name = "setuptools" },
+    { name = "sympy" },
+    { name = "triton", marker = "python_full_version < '3.15' and sys_platform == 'linux'" },
+    { name = "typing-extensions" },
+]
+wheels = [
+    { url = "https://download-r2.pytorch.org/whl/cu126/torch-2.13.0%2Bcu126-cp310-cp310-manylinux_2_28_aarch64.whl", hash = "sha256:0c303b4bdf6257020b09551e0968cb25ce4781dd786f3ce329ad7def3d9564ff", upload-time = "2026-07-08T19:33:02Z" },
+    { url = "https://download-r2.pytorch.org/whl/cu126/torch-2.13.0%2Bcu126-cp310-cp310-manylinux_2_28_x86_64.whl", hash = "sha256:ce9a4d6b778af6be1f4a700b64a3c57bb01e98aeee69243c8731099fb6e4df29", upload-time = "2026-07-08T19:33:50Z" },
+    { url = "https://download-r2.pytorch.org/whl/cu126/torch-2.13.0%2Bcu126-cp310-cp310-win_amd64.whl", hash = "sha256:349ce4cc6d6f6027ce9274fb26bc696572398ec3700e09d8b110dc39ad6a1052", upload-time = "2026-07-08T19:35:40Z" },
+    { url = "https://download-r2.pytorch.org/whl/cu126/torch-2.13.0%2Bcu126-cp311-cp311-manylinux_2_28_aarch64.whl", hash = "sha256:83d4559903f2d04e9900ce0f3ca58b8659f9e74607dc27ba50aa8658c9a854fb", upload-time = "2026-07-08T19:37:25Z" },
+    { url = "https://download-r2.pytorch.org/whl/cu126/torch-2.13.0%2Bcu126-cp311-cp311-manylinux_2_28_x86_64.whl", hash = "sha256:0f4e49e334e24b552f694f6315e0676fb3f816fb0f727871b9c6d1f73784cc25", upload-time = "2026-07-08T19:38:03Z" },
+    { url = "https://download-r2.pytorch.org/whl/cu126/torch-2.13.0%2Bcu126-cp311-cp311-win_amd64.whl", hash = "sha256:8095729db14e7fd5178a39676fdd679208eff4041407ea34e3d898336c90f5c5", upload-time = "2026-07-08T19:40:16Z" },
+    { url = "https://download-r2.pytorch.org/whl/cu126/torch-2.13.0%2Bcu126-cp312-cp312-manylinux_2_28_aarch64.whl", hash = "sha256:24b2f3b177b3a715c30ab893a72db08dde2c55d070339d661347873b18adaa03", upload-time = "2026-07-08T19:42:12Z" },
+    { url = "https://download-r2.pytorch.org/whl/cu126/torch-2.13.0%2Bcu126-cp312-cp312-manylinux_2_28_x86_64.whl", hash = "sha256:8695f3c6b7966d44560275b90c5c28e5091ba33ddbb1ab33b2173782ca1e9145", upload-time = "2026-07-08T19:42:50Z" },
+    { url = "https://download-r2.pytorch.org/whl/cu126/torch-2.13.0%2Bcu126-cp312-cp312-win_amd64.whl", hash = "sha256:380081ea098bf2b9e727aa85205d94790d884d17c62df3bb00a4f6a1047010a2", upload-time = "2026-07-08T19:44:46Z" },
+    { url = "https://download-r2.pytorch.org/whl/cu126/torch-2.13.0%2Bcu126-cp313-cp313-manylinux_2_28_aarch64.whl", hash = "sha256:b2618235bacb29eea37357ce660aab5296d9729eacfd4629d50327382da11f7f", upload-time = "2026-07-08T19:46:32Z" },
+    { url = "https://download-r2.pytorch.org/whl/cu126/torch-2.13.0%2Bcu126-cp313-cp313-manylinux_2_28_x86_64.whl", hash = "sha256:4198c8d7478ab47ad2569309387d88b21fb553a1cf8ab06260fbd5a6ab9b9712", upload-time = "2026-07-08T19:47:07Z" },
+    { url = "https://download-r2.pytorch.org/whl/cu126/torch-2.13.0%2Bcu126-cp313-cp313-win_amd64.whl", hash = "sha256:cb91b2f91d053bb91e413459a13ec8b036ff348d03e411e9c29988cc6edb7b32", upload-time = "2026-07-08T19:48:48Z" },
+    { url = "https://download-r2.pytorch.org/whl/cu126/torch-2.13.0%2Bcu126-cp314-cp314-manylinux_2_28_aarch64.whl", hash = "sha256:a1b8a5bfe240d8dfdf2d4f0b70530552e1935050ccd57d4503f91829e3773370", upload-time = "2026-07-08T19:50:25Z" },
+    { url = "https://download-r2.pytorch.org/whl/cu126/torch-2.13.0%2Bcu126-cp314-cp314-manylinux_2_28_x86_64.whl", hash = "sha256:affd3b49a4e48aef895ffd9e196181bd505422d7c37b4a6f9afa76899d2acd3d", upload-time = "2026-07-08T19:50:59Z" },
+    { url = "https://download-r2.pytorch.org/whl/cu126/torch-2.13.0%2Bcu126-cp314-cp314-win_amd64.whl", hash = "sha256:136a8383b152dadc73d8944af9a796a76ff2038d59de666660d419a381b68078", upload-time = "2026-07-08T19:52:51Z" },
+    { url = "https://download-r2.pytorch.org/whl/cu126/torch-2.13.0%2Bcu126-cp314-cp314t-manylinux_2_28_aarch64.whl", hash = "sha256:50a984ba2624232f8a8f8db294124167df238f4ca7167da4d4708b19d2c7b9da", upload-time = "2026-07-08T19:54:28Z" },
+    { url = "https://download-r2.pytorch.org/whl/cu126/torch-2.13.0%2Bcu126-cp314-cp314t-manylinux_2_28_x86_64.whl", hash = "sha256:1318821b09feb4e4e55c16c09c2d5c7cbdc6589480f37a4bcff4187ed9b62344", upload-time = "2026-07-08T19:55:07Z" },
+    { url = "https://download-r2.pytorch.org/whl/cu126/torch-2.13.0%2Bcu126-cp314-cp314t-win_amd64.whl", hash = "sha256:f50c0df3604e118003b5e598855be74a5725593b402fa855cc645f1ee18ffa9f", upload-time = "2026-07-08T19:56:53Z" },
+    { url = "https://download-r2.pytorch.org/whl/cu126/torch-2.13.0%2Bcu126-cp315-cp315-manylinux_2_28_aarch64.whl", hash = "sha256:4e890303ca93958ab2cdca8352922ea04397ebd1aadeb34e8a2d350c17fad760", upload-time = "2026-07-08T19:58:36Z" },
+    { url = "https://download-r2.pytorch.org/whl/cu126/torch-2.13.0%2Bcu126-cp315-cp315-manylinux_2_28_x86_64.whl", hash = "sha256:ad14bf40b2fe04d88302e058bdd2349f7aa55baa21194fc839a186d332fc02bf", upload-time = "2026-07-08T19:59:13Z" },
+    { url = "https://download-r2.pytorch.org/whl/cu126/torch-2.13.0%2Bcu126-cp315-cp315t-manylinux_2_28_aarch64.whl", hash = "sha256:cf9aeb6f087bd3299e4833066bf2921178a52c5ce683346902a9b2963b6ad391", upload-time = "2026-07-08T19:59:50Z" },
+    { url = "https://download-r2.pytorch.org/whl/cu126/torch-2.13.0%2Bcu126-cp315-cp315t-manylinux_2_28_x86_64.whl", hash = "sha256:cbdcf95acc35f2b31958b98765294fc277306406eea49af14d436fe8723a9190", upload-time = "2026-07-08T20:00:27Z" },
+]
+
+[[package]]
+name = "torch"
+version = "2.13.0+rocm7.1"
+source = { registry = "https://download.pytorch.org/whl/rocm7.1" }
+resolution-markers = [
+    "python_full_version >= '3.14'",
+    "python_full_version >= '3.12' and python_full_version < '3.14'",
+    "python_full_version == '3.11.*'",
+    "python_full_version < '3.11'",
+]
+dependencies = [
+    { name = "filelock" },
+    { name = "fsspec" },
+    { name = "jinja2" },
+    { name = "networkx", version = "3.4.2", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version < '3.11' and extra == 'extra-10-vram-guard-gpu-amd') or (python_full_version < '3.11' and extra != 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-nvidia') or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-amd') or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-nvidia') or (extra == 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia')" },
+    { name = "networkx", version = "3.6.1", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version >= '3.11' and extra == 'extra-10-vram-guard-gpu-amd') or (python_full_version >= '3.11' and extra != 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-nvidia') or (extra == 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia') or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-amd') or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-nvidia')" },
+    { name = "setuptools" },
+    { name = "sympy" },
+    { name = "triton-rocm", marker = "python_full_version < '3.15' and sys_platform == 'linux'" },
+    { name = "typing-extensions" },
+]
+wheels = [
+    { url = "https://download-r2.pytorch.org/whl/rocm7.1/torch-2.13.0%2Brocm7.1-cp310-cp310-manylinux_2_28_x86_64.whl", upload-time = "2026-07-08T11:21:39Z" },
+    { url = "https://download-r2.pytorch.org/whl/rocm7.1/torch-2.13.0%2Brocm7.1-cp311-cp311-manylinux_2_28_x86_64.whl", upload-time = "2026-07-08T11:21:42Z" },
+    { url = "https://download-r2.pytorch.org/whl/rocm7.1/torch-2.13.0%2Brocm7.1-cp312-cp312-manylinux_2_28_x86_64.whl", upload-time = "2026-07-08T11:21:52Z" },
+    { url = "https://download-r2.pytorch.org/whl/rocm7.1/torch-2.13.0%2Brocm7.1-cp313-cp313-manylinux_2_28_x86_64.whl", upload-time = "2026-07-08T11:21:55Z" },
+    { url = "https://download-r2.pytorch.org/whl/rocm7.1/torch-2.13.0%2Brocm7.1-cp314-cp314-manylinux_2_28_x86_64.whl", upload-time = "2026-07-08T11:22:06Z" },
+    { url = "https://download-r2.pytorch.org/whl/rocm7.1/torch-2.13.0%2Brocm7.1-cp314-cp314t-manylinux_2_28_x86_64.whl", upload-time = "2026-07-08T11:23:59Z" },
+    { url = "https://download-r2.pytorch.org/whl/rocm7.1/torch-2.13.0%2Brocm7.1-cp315-cp315-manylinux_2_28_x86_64.whl", upload-time = "2026-07-08T11:24:02Z" },
+    { url = "https://download-r2.pytorch.org/whl/rocm7.1/torch-2.13.0%2Brocm7.1-cp315-cp315t-manylinux_2_28_x86_64.whl", upload-time = "2026-07-08T11:24:11Z" },
+]
+
+[[package]]
 name = "tornado"
 version = "6.5.7"
 source = { registry = "https://pypi.org/simple" }
@@ -2445,6 +2868,40 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/2c/2e/a7fbfe268c8a3b32546930c0297c101d65a4a14c304ad5790a9f478f0e4e/traitlets-5.16.1.tar.gz", hash = "sha256:ed900c2b631aa3a112811139fa97b8d2c3bad5e989656bba4b7e52c7852c18c1", size = 166137, upload-time = "2026-08-03T08:32:36.848Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/ad/66/0d785f0bc5e4315a96c989bb476d0fc07ea4f85132550c7b156ca2035d52/traitlets-5.16.1-py3-none-any.whl", hash = "sha256:f775618166caa0396c8e337099240f2bd3e5e917d203b2e6fbe21a58d3cb1f6b", size = 86211, upload-time = "2026-08-03T08:32:34.48Z" },
+]
+
+[[package]]
+name = "triton"
+version = "3.7.1"
+source = { registry = "https://pypi.org/simple" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/ec/ea/629cc37436ca5df93ce98956d09cd2ca1498bfee8ef4972d2fe48b9f958c/triton-3.7.1-cp310-cp310-manylinux_2_27_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:3daf64305d6cea88d3334c65ebc9bcd0c64c9564a977084366aa768d57cbcf64", size = 184551013, upload-time = "2026-06-17T20:03:37.551Z" },
+    { url = "https://files.pythonhosted.org/packages/15/76/c79c34311625227a288df3e483fc5cdf3d596624cbd4b4758c4cbdc14af3/triton-3.7.1-cp310-cp310-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:ee89fbf782ec2ad50391dd1cf26cbea4f4467154c37f4773026da8fc31c0f58e", size = 197596267, upload-time = "2026-06-17T19:53:06.898Z" },
+    { url = "https://files.pythonhosted.org/packages/7b/f9/19d842d06a08559534fa1eaab6ca551b1bcf40f06620bddec1babaa2772d/triton-3.7.1-cp311-cp311-manylinux_2_27_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:d4a0e1cd4c4a76370ed74a8432a53cea28716827d19e40ffc732233e35ceb3f6", size = 184664887, upload-time = "2026-06-17T20:03:42.913Z" },
+    { url = "https://files.pythonhosted.org/packages/cd/5e/fce69606f7f240297f163e25539906732b199530d486ce67ae319877e821/triton-3.7.1-cp311-cp311-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:6744957e9fd610a29680ec2346057d0c86948ed3812468670719f391e94b44a5", size = 197701306, upload-time = "2026-06-17T19:53:13.673Z" },
+    { url = "https://files.pythonhosted.org/packages/94/fa/f856e24deb462d5f18bd4b5a746957862ab9b6ee5834bda60605ec348366/triton-3.7.1-cp312-cp312-manylinux_2_27_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:9497f2e696ee368862a181a90b2dcc03ca978cc4f602abd67c7d81022a6988e1", size = 184692359, upload-time = "2026-06-17T20:03:48.288Z" },
+    { url = "https://files.pythonhosted.org/packages/c4/6f/fb96d15db6f36d6eae4cafb998c2e0353bf59d7c4ea1662d7497f269134a/triton-3.7.1-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:7e40869937a68206ec70d7f25bb7ec6433cb083f9135e1f36dbd318dc449a728", size = 197719725, upload-time = "2026-06-17T19:53:20.419Z" },
+    { url = "https://files.pythonhosted.org/packages/00/42/c5089d4d9327fcd1e862c599cc2927f39418f84dd11a84cb2ccff9d4787a/triton-3.7.1-cp313-cp313-manylinux_2_27_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:cdbfc09d9ec58bc5e68321525653220de7515c199e7a8097a97c85e62b52cd0a", size = 184694629, upload-time = "2026-06-17T20:03:53.444Z" },
+    { url = "https://files.pythonhosted.org/packages/07/42/2c3ac59253ae8892b6f307875263dd23dc875cdf732d3aea40d6d41fb7cb/triton-3.7.1-cp313-cp313-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:58c0e131da05134a2a4788ccbcc0c1105cf0f54c8e98f19e34cd465396dc15eb", size = 197729241, upload-time = "2026-06-17T19:53:27.801Z" },
+    { url = "https://files.pythonhosted.org/packages/40/71/e01aa7ad573883ed9456f130226babdec70b005e098c4d6226a6238e761b/triton-3.7.1-cp314-cp314-manylinux_2_27_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:fe4ea396a06171f1f1f58cbd39c70b09294398f7dd7c620939bab54ad6f934fa", size = 184705764, upload-time = "2026-06-17T20:03:59.064Z" },
+    { url = "https://files.pythonhosted.org/packages/a4/09/5683146fda6a2b569deb78ccfd8fbfea8bfe55f726b081c0a6bb18dd6f28/triton-3.7.1-cp314-cp314-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:2020153b08280415ec0da6607834e79166442147e78e144df06b508c75b186d2", size = 197729537, upload-time = "2026-06-17T19:53:35.516Z" },
+    { url = "https://files.pythonhosted.org/packages/e9/f8/448220c3092019f9fdfab39ec47985968181d67da34b44f6a7f6280a5cbb/triton-3.7.1-cp314-cp314t-manylinux_2_27_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:c58e4c61f0c73b5dba3b5d19b4a7093c32f90dc18b2a7f121a7c16ccd31107b7", size = 184814760, upload-time = "2026-06-17T20:04:04.984Z" },
+    { url = "https://files.pythonhosted.org/packages/f0/ac/229b7d4589d2e5937310e72c6d46e89599d16a4a12b479ffa1499fee8eb8/triton-3.7.1-cp314-cp314t-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:10ba85fa2cca4a2fbdeb36bf1cb082f2c252bda55bf9fccd74f65ec5bc647e68", size = 197824404, upload-time = "2026-06-17T19:53:42.772Z" },
+]
+
+[[package]]
+name = "triton-rocm"
+version = "3.7.1"
+source = { registry = "https://download.pytorch.org/whl/rocm7.1" }
+wheels = [
+    { url = "https://download-r2.pytorch.org/whl/triton_rocm-3.7.1-cp310-cp310-linux_x86_64.whl", hash = "sha256:2ead4c12362bd05ba311ca3caae4c746174088a5a58b3270bde9e269a55c97b2", upload-time = "2026-06-17T17:04:33Z" },
+    { url = "https://download-r2.pytorch.org/whl/triton_rocm-3.7.1-cp311-cp311-linux_x86_64.whl", hash = "sha256:bdbebb676e09dd50cdb3acba46c702de434baadd1b9eaca5ace9f9a038b9e37b", upload-time = "2026-06-17T17:04:53Z" },
+    { url = "https://download-r2.pytorch.org/whl/triton_rocm-3.7.1-cp312-cp312-linux_x86_64.whl", hash = "sha256:b200ade2418b8450e4e3e69c33c804e2cc07d1e36dc9678ac8ac1dd65f9e10e1", upload-time = "2026-06-17T17:05:14Z" },
+    { url = "https://download-r2.pytorch.org/whl/triton_rocm-3.7.1-cp313-cp313-linux_x86_64.whl", hash = "sha256:10f87eb1fc3fe4bbad89697c19a4e0cb8dff91e2610bd3c76a9f1fd18850d3f1", upload-time = "2026-06-17T17:05:37Z" },
+    { url = "https://download-r2.pytorch.org/whl/triton_rocm-3.7.1-cp314-cp314-linux_x86_64.whl", hash = "sha256:9165b042e35edd1201f5e579fa6074a783280b137287f47e4cdcd850c4633a54", upload-time = "2026-06-17T17:05:58Z" },
+    { url = "https://download-r2.pytorch.org/whl/triton_rocm-3.7.1-cp314-cp314t-linux_x86_64.whl", hash = "sha256:63f72fa709f2109f27438fe67a35147967d3ad1bb58fa318d9be19a45c0fb884", upload-time = "2026-06-17T17:06:22Z" },
+    { url = "https://download-r2.pytorch.org/whl/triton_rocm-3.7.1-cp315-cp315-linux_x86_64.whl", hash = "sha256:502892fc13cec6714aad5fdc757f4edcc67c61875de75003d9431d1b810ee12a", upload-time = "2026-06-17T17:06:42Z" },
+    { url = "https://download-r2.pytorch.org/whl/triton_rocm-3.7.1-cp315-cp315t-linux_x86_64.whl", hash = "sha256:fafbefa900e8e931ba8451727d1bc3c6e5819bd9cebf73a0756676b1d769a4aa", upload-time = "2026-06-17T17:07:27Z" },
 ]
 
 [[package]]
@@ -2492,7 +2949,7 @@ dependencies = [
     { name = "filelock" },
     { name = "platformdirs" },
     { name = "python-discovery" },
-    { name = "typing-extensions", marker = "python_full_version < '3.11'" },
+    { name = "typing-extensions", marker = "python_full_version < '3.11' or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-amd') or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-nvidia') or (extra == 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/ea/fa/18004e5cb15541ad2a68ff219c755233b012b12d4ec8663d06a258082bec/virtualenv-21.7.1.tar.gz", hash = "sha256:d0dbfaa5483487baea28d7210ef8d24c9d1bd0f10f449eeb215568825a9b334e", size = 5525237, upload-time = "2026-07-30T15:40:36.36Z" }
 wheels = [
@@ -2506,12 +2963,26 @@ source = { editable = "." }
 dependencies = [
     { name = "click" },
     { name = "hydra-core" },
-    { name = "numpy", version = "2.2.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
-    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version == '3.11.*'" },
-    { name = "numpy", version = "2.5.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
+    { name = "numpy", version = "2.2.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11' or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-amd') or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-nvidia') or (extra == 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia')" },
+    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version == '3.11.*' or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-amd') or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-nvidia') or (extra == 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia')" },
+    { name = "numpy", version = "2.5.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12' or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-amd') or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-nvidia') or (extra == 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia')" },
     { name = "omegaconf" },
-    { name = "torch", version = "2.13.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "sys_platform == 'darwin'" },
-    { name = "torch", version = "2.13.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "sys_platform != 'darwin'" },
+]
+
+[package.optional-dependencies]
+cpu = [
+    { name = "torch", version = "2.13.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform == 'darwin' and extra == 'extra-10-vram-guard-cpu') or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-amd') or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-nvidia') or (extra == 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia')" },
+    { name = "torch", version = "2.13.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform != 'darwin' and extra == 'extra-10-vram-guard-cpu') or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-amd') or (extra == 'extra-10-vram-guard-cpu' and extra == 'extra-10-vram-guard-gpu-nvidia') or (extra == 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia')" },
+]
+gpu-amd = [
+    { name = "amdsmi" },
+    { name = "pytorch-triton-rocm", marker = "sys_platform == 'linux'" },
+    { name = "torch", version = "2.13.0+rocm7.1", source = { registry = "https://download.pytorch.org/whl/rocm7.1" } },
+    { name = "triton-rocm", marker = "sys_platform == 'linux'" },
+]
+gpu-nvidia = [
+    { name = "nvidia-ml-py" },
+    { name = "torch", version = "2.13.0+cu126", source = { registry = "https://download.pytorch.org/whl/cu126" } },
 ]
 
 [package.dev-dependencies]
@@ -2526,12 +2997,19 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "amdsmi", marker = "extra == 'gpu-amd'", specifier = ">=1.0" },
     { name = "click", specifier = ">=8.0" },
     { name = "hydra-core", specifier = ">=1.3" },
     { name = "numpy", specifier = ">=1.21" },
+    { name = "nvidia-ml-py", marker = "extra == 'gpu-nvidia'", specifier = ">=12" },
     { name = "omegaconf", specifier = ">=2.3" },
-    { name = "torch", specifier = ">=2.0", index = "https://download.pytorch.org/whl/cpu" },
+    { name = "pytorch-triton-rocm", marker = "sys_platform == 'linux' and extra == 'gpu-amd'", specifier = ">=3.5.1", index = "https://download.pytorch.org/whl/rocm7.1", conflict = { package = "vram-guard", extra = "gpu-amd" } },
+    { name = "torch", marker = "extra == 'cpu'", specifier = ">=2.0", index = "https://download.pytorch.org/whl/cpu", conflict = { package = "vram-guard", extra = "cpu" } },
+    { name = "torch", marker = "extra == 'gpu-amd'", specifier = ">=2.0", index = "https://download.pytorch.org/whl/rocm7.1", conflict = { package = "vram-guard", extra = "gpu-amd" } },
+    { name = "torch", marker = "extra == 'gpu-nvidia'", specifier = ">=2.0", index = "https://download.pytorch.org/whl/cu126", conflict = { package = "vram-guard", extra = "gpu-nvidia" } },
+    { name = "triton-rocm", marker = "sys_platform == 'linux' and extra == 'gpu-amd'", specifier = ">=3.6.0", index = "https://download.pytorch.org/whl/rocm7.1", conflict = { package = "vram-guard", extra = "gpu-amd" } },
 ]
+provides-extras = ["cpu", "gpu-nvidia", "gpu-amd"]
 
 [package.metadata.requires-dev]
 dev = [

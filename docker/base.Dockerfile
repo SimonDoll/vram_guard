@@ -13,12 +13,18 @@ ENV UV_LINK_MODE=copy \
 ARG USER_UID=1000
 ARG USER_GID=1000
 
+# PyTorch build selection: which project extra to install. Each extra maps torch
+# to its own wheel index in pyproject.toml (cpu | gpu_nvidia | gpu_amd); uv.lock
+# pins all three variants, so --extra just picks the one to sync into /opt/venv.
+# Default "cpu" keeps this image identical to a plain CPU torch install.
+ARG GPU_BACKEND=cpu
+
 WORKDIR /workspace
 
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,target=/var/lib/apt,sharing=locked \
     apt-get update && apt-get install -y --no-install-recommends \
-    libgomp1 acl \
+    libgomp1 acl libatomic1 \
     && rm -rf /var/lib/apt/lists/*
 
 # Create base user/group (uid/gid 1000)
@@ -36,11 +42,11 @@ RUN mkdir -p /opt/venv /workspace \
 # Install deps (cached layer)
 COPY pyproject.toml uv.lock ./
 RUN --mount=type=cache,target=/root/.cache/uv,sharing=locked \
-    uv venv /opt/venv && uv sync --locked --no-dev --no-install-project
+    uv venv /opt/venv && uv sync --locked --no-dev --no-install-project --extra "${GPU_BACKEND}"
 
 # Copy ALL project files (dockerignore already filters); then install project
 COPY . .
 RUN --mount=type=cache,target=/root/.cache/uv,sharing=locked \
-    uv sync --locked --no-dev
+    uv sync --locked --no-dev --extra "${GPU_BACKEND}"
 
 CMD ["bash"]
