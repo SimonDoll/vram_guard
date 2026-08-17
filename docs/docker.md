@@ -64,7 +64,7 @@ The dev image extends the base image and adds interactive tooling.
   - If host UID/GID == 1000/1000: renames the base `user` account to `dev` (home stays `/home/user`).
   - Otherwise: creates a new `dev` user/group with the host IDs and hands over the base user's home.
 - Adds `dev` to the `base` group (this is what grants venv access).
-- Hands ownership of `/opt/venv` to `dev:base` so the dev user can install packages without runtime `chmod`.
+- No `chown -R` of `/opt/venv`: the base image creates it with group-writable directories (775 + setgid + default ACL `g:base:rwx`), so group `base` can create/remove/replace files. `uv` writes package files 644 root-owned (group read-only in place), but install/upgrade/uninstall all work through the directory permissions; files the dev user creates are dev-owned 664.
 - Installs dev dependencies as the dev user: `uv sync --locked --extra "${GPU_BACKEND}"` (must match the base image's `GPU_BACKEND`; default `cpu` keeps the dev image CPU-only).
 - Passwordless sudo for `dev` (sudoers.d entry).
 - The venv auto-activates in interactive bash (`.bashrc` sources `/opt/venv/bin/activate`); `.inputrc` adds arrow-up/down history search.
@@ -86,10 +86,10 @@ docker run --rm -it -v "$(pwd):/workspace" -u dev vram_guard:dev bash
 
 This is the core design: no runtime `chmod` is needed.
 
-- `/opt/venv` and `/workspace` are owned `user:base` with mode 775 and the setgid bit. Every new file or directory inherits group `base`.
-- Any user who is a member of group `base` (the base `user` and any dev `dev`) gets full read/write access automatically.
+- `/opt/venv` and `/workspace` are owned `user:base` with mode 775 and the setgid bit. Every new file or directory inherits group `base`; the default ACL makes every new directory group-writable.
+- Any user who is a member of group `base` (the base `user` and any dev `dev`) gets full read/write access to the directories — which is what makes `uv pip install` work.
 - Verified behavior: a dev user with a completely different UID (e.g. 1005) can run `uv pip install <pkg>` into `/opt/venv` with no permission changes.
-- Note: Docker does not preserve POSIX ACL xattrs in image layers (an overlayfs limitation), so the `setfacl` lines in the Dockerfile are intentional belt-and-suspenders for filesystems that do preserve them. Group membership plus the setgid bit is the actual mechanism.
+- Mechanism: directories 775 + setgid + default ACL `g:base:rwx` are the entire mechanism (uv writes files 644 root-owned; replacing them only needs directory write — the default ACL makes umask irrelevant, verified: builds with and without `umask 002` produce byte-identical permissions). The `setfacl` xattrs do survive into child image layers (verified on Docker 28.3.2/BuildKit).
 
 ## Devcontainer
 
