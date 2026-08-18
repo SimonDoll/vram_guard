@@ -1,8 +1,29 @@
-# vram_guard
+# VRAM Guard
 
-PyTorch VRAM profiler. Estimate training memory on CPU via the meta device.
+<p align="center">
+  <img src="assets/logo.svg" alt="VRAM Guard" width="100%">
+</p>
 
-Profile any `nn.Module` without a GPU. The profiler builds your model on `torch.device("meta")`, runs a simulated forward pass with activation tracking, and computes the full training memory footprint: parameters, gradients, optimizer states, and peak activations.
+> **TL;DR** — you are tired of queuing large model jobs and letting them fail due to VRAM constraints. VRAM Guard estimates your model's training memory footprint **before you queue** — on CPU, via the meta device. No GPU needed, near-zero real RAM.
+
+VRAM Guard builds your `nn.Module` on `torch.device("meta")`, runs a simulated forward pass with activation tracking, and computes the full training memory requirement: parameters, gradients, optimizer states, and peak activations — so you know whether the job fits before you spend a single GPU-hour.
+
+## Features
+
+- **Meta-device estimation** — profile any `nn.Module` on CPU with near-zero real RAM; a model with billions of parameters costs nothing to simulate.
+- **Per-layer breakdown** — `vguard profile --per-layer` shows where activation memory goes, in the terminal and in JSON.
+- **Mixed precision** — model native AMP (`--mixed-precision`) and stored-precision mode with fp32 master weights (`--master-weights`).
+- **Gradient checkpointing** — simulate `--gradient-checkpointing` and watch the activation peak drop.
+- **Distributed strategies** — DeepSpeed ZeRO-1/2/3 and FSDP via `--distributed-strategy` and `--world-size`.
+- **Quantization-aware accounting** — auto-detects int8, 4-bit, and fp8 parameters (bitsandbytes, AWQ, GPTQ) and counts them at their quantized size.
+- **GPU-validated estimates** — `uv run pytest --gpu` runs a real forward/backward/optimizer step on CUDA or ROCm and diffs the measured peak against the offline estimate.
+
+## Where to go next
+
+- [examples/](examples/) — Jupyter notebooks that walk through profiling a model with a batch schema and with a sample input.
+- [docs/vram-computation.md](docs/vram-computation.md) — how the memory math works.
+- [docs/per-layer-and-peft.md](docs/per-layer-and-peft.md) — per-layer breakdowns, PEFT/LoRA accounting, and Hugging Face models.
+- [docs/docker.md](docs/docker.md) — the base/dev Docker images and GPU backend selection (CPU, NVIDIA, ROCm).
 
 ## Install
 
@@ -43,14 +64,20 @@ vguard profile \
 Output:
 
 ```
-| Component               | VRAM                |
-|-------------------------|---------------------|
-| Parameters              | 964 B (964.00 B)    |
-| Gradients               | 964 B (964.00 B)    |
-| Optimizer States        | 1,928 B (1.88 KiB)  |
-| Activations (Forward)   | 328 B (328.00 B)    |
-| Activations (Backward)  | 164 B (164.00 B) ±15% |
-| **Total**               | 5,312 B (5.19 KiB)  |
+| Component | VRAM |
+|---|---|
+| Parameters | 964 B (964.00 B) |
+| Gradients | 964 B (964.00 B) |
+| Optimizer States | 1,928 B (1.88 KiB) |
+| Optimizer Intermediates | 964 B (964.00 B) |
+| Activations (Forward) | 320 B (320.00 B) |
+| Activations (Backward) | 1,280 B (1.25 KiB) ±15% |
+| FLOPs | 880 (880.00 FLOPs) |
+| **Total** | 6,420 B (6.27 KiB) |
+| **Realistic Peak** | 4,820 B (4.71 KiB) |
+
+### Notes
+- Realistic Peak is phase-based (max(forward activations, optimizer step intermediates)). Actual GPU VRAM may be higher due to CUDA context, memory fragmentation, or cuDNN/NCCL workspace buffers.
 ```
 
 JSON output:
@@ -145,7 +172,3 @@ the device and compare the measured peak allocation against the profiler's
 offline estimate. They are marked `@pytest.mark.gpu` and only collected when
 `--gpu` is passed; the suite skips itself when no CUDA/ROCm device is
 available.
-
-## Examples
-
-See the [examples/](examples/) folder for Jupyter notebooks that walk through profiling a model with a batch schema and with a sample input.
