@@ -453,7 +453,7 @@ def test_forward_order_matches_sequential_execution() -> None:
 
     model(torch.randn(2, 10))
 
-    names = [name for name, _ in tracker._forward_order]
+    names = [name for name, _ in tracker.run_forward_order()]
     assert names == ["0", "1", "2", "3"]
     tracker.detach()
 
@@ -472,7 +472,7 @@ def test_forward_order_records_activation_bytes() -> None:
         ("2", 80),  # Linear(20,10): 2*10*4
         ("3", 80),  # ReLU: 2*10*4
     ]
-    assert tracker._forward_order == expected
+    assert tracker.run_forward_order() == expected
     tracker.detach()
 
 
@@ -485,7 +485,7 @@ def test_forward_order_includes_checkpointed_modules() -> None:
     with GradientCheckpointingContext(tracker):
         model(torch.randn(2, 10))
 
-    names = [name for name, _ in tracker._forward_order]
+    names = [name for name, _ in tracker.run_forward_order()]
     # stem, block.0 (Linear), block.1 (ReLU), block.2 (Linear), head
     assert "stem" in names
     assert "block.0" in names
@@ -497,17 +497,17 @@ def test_forward_order_includes_checkpointed_modules() -> None:
     tracker.detach()
 
 
-def test_forward_order_accumulates_across_passes() -> None:
-    """_forward_order grows with each forward pass."""
+def test_forward_order_consumed_per_run() -> None:
+    """run_forward_order() consumes one forward run; a second call returns []."""
     model = _build_linear_relu()
     tracker = ActivationTracker()
     tracker.attach(model)
 
     model(torch.randn(2, 10))
-    assert len(tracker._forward_order) == 2  # Linear, ReLU
+    first = tracker.run_forward_order()
+    assert first == [("0", 160), ("1", 160)]  # Linear, ReLU
 
-    model(torch.randn(2, 10))
-    assert len(tracker._forward_order) == 4  # Linear, ReLU, Linear, ReLU
+    assert tracker.run_forward_order() == []
     tracker.detach()
 
 
@@ -518,13 +518,13 @@ def test_forward_order_cleared_by_reset() -> None:
     tracker.attach(model)
 
     model(torch.randn(2, 10))
-    assert len(tracker._forward_order) == 2
+    assert len(tracker.run_forward_order()) == 2
 
     tracker.reset()
-    assert tracker._forward_order == []
+    assert tracker.run_forward_order() == []
 
     model(torch.randn(2, 10))
-    assert len(tracker._forward_order) == 2
+    assert len(tracker.run_forward_order()) == 2
     tracker.detach()
 
 
@@ -643,7 +643,7 @@ def test_forward_order_unchanged_with_graph() -> None:
         ("2", 80),
         ("3", 80),
     ]
-    assert tracker._forward_order == expected
+    assert tracker.run_forward_order() == expected
     tracker.detach()
 
 
@@ -922,7 +922,7 @@ def test_residual_forward_order_populated() -> None:
 
     model(torch.randn(2, 10))
 
-    assert tracker._forward_order == [
+    assert tracker.run_forward_order() == [
         ("linear1", 160),
         ("relu", 160),
         ("linear2", 80),
@@ -938,7 +938,7 @@ def test_attention_forward_order_populated() -> None:
 
     model(torch.randn(2, 8, 16))
 
-    assert tracker._forward_order == [
+    assert tracker.run_forward_order() == [
         ("embed", 1024),
         ("q_proj", 1024),
         ("k_proj", 1024),

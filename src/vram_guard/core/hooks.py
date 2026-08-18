@@ -224,6 +224,21 @@ class ActivationTracker:
         self._pending_inputs.clear()
         self._graph_managed.clear()
 
+    def run_forward_order(self) -> list[tuple[str, int]]:
+        """Return and consume the current forward-order trace.
+
+        Returns a copy of ``_forward_order`` — the ``(module_name,
+        activation_bytes)`` entries recorded during the most recent forward
+        run — and clears it, so each invocation consumes exactly one forward
+        run.  Also calls :meth:`finalize_forward` to drop any live tensors
+        whose only consumers were non-module nodes.  A second call returns
+        ``[]``.
+        """
+        order = list(self._forward_order)
+        self._forward_order.clear()
+        self.finalize_forward()
+        return order
+
     def per_layer_memory(self) -> dict[str, int]:
         """Return a mapping from module name to accumulated output bytes.
 
