@@ -172,7 +172,3 @@ the device and compare the measured peak allocation against the profiler's
 offline estimate. They are marked `@pytest.mark.gpu` and only collected when
 `--gpu` is passed; the suite skips itself when no CUDA/ROCm device is
 available.
-
-## Examples
-
-See the [examples/](examples/) folder for Jupyter notebooks that walk through profiling a model with a batch schema and with a sample input.
