@@ -6,9 +6,18 @@ Profile any `nn.Module` without a GPU. The profiler builds your model on `torch.
 
 ## Install
 
+The default install is CPU-only; GPU machines select their PyTorch build via
+an extra (each maps `torch` to its own wheel index, so one lockfile serves all
+three builds):
+
 ```bash
-uv pip install -e .
+uv sync --extra cpu          # CPU-only (default; also what CI and the docker images use)
+uv sync --extra gpu_nvidia   # NVIDIA GPU (CUDA 12.6 wheels from download.pytorch.org/whl/cu126)
+uv sync --extra gpu_amd      # AMD GPU (ROCm 7.1 wheels from download.pytorch.org/whl/rocm7.1)
 ```
+
+> Note: plain `uv sync` installs no torch — uv cannot default to an extra.
+> Always pass one explicitly.
 
 Requires Python 3.10+ and PyTorch 2.0+.
 
@@ -97,18 +106,21 @@ step. `--master-weights` without `--mixed-precision` is an error.
 
 ## Docker
 
-Quick start with the base image (builds from anywhere via `docker/build_base.sh`):
+`docker/build_docker.sh` builds both images sequentially with the same
+`GPU_BACKEND` (default `cpu`) — base first, dev second — so the shared
+`/opt/venv` always stays in sync:
 
 ```bash
-docker/build_base.sh
-docker run --rm vram_guard:base python -m vram_guard --help
+docker/build_docker.sh                      # CPU torch (default)
+GPU_BACKEND=gpu_amd docker/build_docker.sh  # ROCm torch in both images
 ```
 
-For interactive development with the dev image (maps your host UID/GID into the `dev` user):
+The base image is runtime-only (fixed UID/GID 1000); the dev image extends it
+with your host user mapped in and the dev tooling on top:
 
 ```bash
-docker/build_dev.sh
-docker run --rm -it -v "$(pwd):/workspace" -u dev vram_guard:dev bash
+docker run --rm vram_guard:base python -m vram_guard --help            # runtime
+docker run --rm -it -v "$(pwd):/workspace" -u dev vram_guard:dev bash  # interactive dev
 ```
 
 See [docs/docker.md](docs/docker.md) for the two-image design: a runtime-only base image that owns the shared `/opt/venv`, and a dev image with your user mapped in.
@@ -116,18 +128,23 @@ See [docs/docker.md](docs/docker.md) for the two-image design: a runtime-only ba
 ## Development
 
 ```bash
-# Run tests
-uv run pytest tests/unit tests/integration tests/cli
+# Run tests (GPU tests are deselected by default)
+uv run pytest
 
-# Lint
+# Include the GPU calibration suite (requires a CUDA/ROCm GPU)
+uv run pytest --gpu
+
+# Lint / format / type check
 uv run ruff check .
-
-# Format check
 uv run ruff format --check .
-
-# Type check
 uv run pyright
 ```
+
+The GPU tests under `tests/gpu/` run a real forward/backward/optimizer step on
+the device and compare the measured peak allocation against the profiler's
+offline estimate. They are marked `@pytest.mark.gpu` and only collected when
+`--gpu` is passed; the suite skips itself when no CUDA/ROCm device is
+available.
 
 ## Examples
 

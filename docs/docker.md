@@ -1,13 +1,13 @@
 # Docker
 
-Two images: a slim runtime **base** image that owns a shared `/opt/venv`, and a **dev** image that maps the host user into the container and can use that venv without any `chmod`. Two build scripts build either image from any directory.
+Two images: a slim runtime **base** image that owns a shared `/opt/venv`, and a **dev** image that maps the host user into the container and can use that venv without any `chmod`. `docker/build_docker.sh` builds both sequentially with the same `GPU_BACKEND`, so the two can never drift apart.
 
 ## Overview
 
-| Image | Tag | Build with | Purpose |
-|---|---|---|---|
-| `docker/base.Dockerfile` | `vram_guard:base` | `docker/build_base.sh` | Runtime-only profiler image; owns the shared venv |
-| `docker/dev.Dockerfile` | `vram_guard:dev` | `docker/build_dev.sh` | Interactive dev image; host UID/GID mapped to user `dev` |
+| Image | Tag | Purpose |
+|---|---|---|
+| `docker/base.Dockerfile` | `vram_guard:base` | Runtime-only profiler image; owns the shared venv |
+| `docker/dev.Dockerfile` | `vram_guard:dev` | Interactive dev image; host UID/GID mapped to user `dev` |
 
 ## Base image
 
@@ -17,11 +17,35 @@ The base image is the runtime-only profiler image. It owns the shared venv at `/
 - Creates group `base` (GID 1000) and user `user` (UID 1000).
 - Creates `/opt/venv` and `/workspace` owned `user:base`, chmod 775 plus the setgid bit on the directories. Group `base` gets read/write; `setfacl` is applied as belt-and-suspenders.
 - Sets `UV_PROJECT_ENVIRONMENT=/opt/venv` and `PATH="/opt/venv/bin:$PATH"`. The venv lives at `/opt/venv`, NOT `/workspace/.venv`, so a host bind-mount of `/workspace` never shadows container tools.
-- Installs runtime deps only: `uv sync --locked --no-dev`. `CMD ["bash"]`.
-- Build with `docker/build_base.sh` (works from any directory; base UID/GID are fixed constants).
+- Installs runtime deps only: `uv sync --locked --no-dev --extra "${GPU_BACKEND}"`. `CMD ["bash"]`.
+- Built by `docker/build_docker.sh` (works from any directory; base UID/GID are fixed constants).
+
+### GPU backend selection
+
+PyTorch is not a base dependency — it is chosen via the project extras
+(`cpu` | `gpu_nvidia` | `gpu_amd`), each mapping `torch` to its own wheel index
+in `pyproject.toml` (`download.pytorch.org/whl/cpu`, `/cu126`, `/rocm7.1`).
+`[tool.uv] conflicts` keeps the extras mutually exclusive, so one `uv.lock`
+pins all three torch variants. The `GPU_BACKEND` build arg selects which extra
+to sync into `/opt/venv`.
+
+| GPU_BACKEND | Extra installed | torch wheel source | Use for |
+|---|---|---|---|
+| `cpu` (default) | `cpu` | `whl/cpu` | CPU-only runtime; plain dev image |
+| `gpu_nvidia` | `gpu_nvidia` | `whl/cu126` | NVIDIA GPUs (CUDA 12.6) |
+| `gpu_amd` | `gpu_amd` | `whl/rocm7.1` | AMD GPUs (ROCm 7.1) |
 
 ```bash
-docker/build_base.sh
+GPU_BACKEND=gpu_amd docker/build_docker.sh   # ROCm 7.1 torch in both images
+```
+
+The single script builds the base image first, then the dev image, always with
+the same `GPU_BACKEND` — the dev image inherits `/opt/venv` from the base and
+re-syncs the same extra as the `dev` user, so base and dev can never drift
+apart. The default `cpu` keeps both images on plain CPU torch.
+
+```bash
+docker/build_docker.sh
 ```
 
 Run the profiler:
@@ -40,16 +64,16 @@ The dev image extends the base image and adds interactive tooling.
   - If host UID/GID == 1000/1000: renames the base `user` account to `dev` (home stays `/home/user`).
   - Otherwise: creates a new `dev` user/group with the host IDs and hands over the base user's home.
 - Adds `dev` to the `base` group (this is what grants venv access).
-- Hands ownership of `/opt/venv` to `dev:base` so the dev user can install packages without runtime `chmod`.
-- Installs dev dependencies as the dev user: `uv sync --locked`.
+- No `chown -R` of `/opt/venv`: the base image creates it with group-writable directories (775 + setgid + default ACL `g:base:rwx`), so group `base` can create/remove/replace files. `uv` writes package files 644 root-owned (group read-only in place), but install/upgrade/uninstall all work through the directory permissions; files the dev user creates are dev-owned 664.
+- Installs dev dependencies as the dev user: `uv sync --locked --extra "${GPU_BACKEND}"` (must match the base image's `GPU_BACKEND`; default `cpu` keeps the dev image CPU-only).
 - Passwordless sudo for `dev` (sudoers.d entry).
 - The venv auto-activates in interactive bash (`.bashrc` sources `/opt/venv/bin/activate`); `.inputrc` adds arrow-up/down history search.
 - `WORKDIR /workspace`; **no ENTRYPOINT** (a deliberate design decision — the base image's `CMD ["bash"]` and the dev image's own `CMD ["bash"]` give you an interactive shell directly).
 
-Build with `docker/build_dev.sh` (reads host `id -u`/`id -g` automatically; overridable via `USER_UID`/`USER_GID` env):
+Built by `docker/build_docker.sh` as the second step (reads host `id -u`/`id -g` automatically; overridable via `USER_UID`/`USER_GID` env):
 
 ```bash
-docker/build_dev.sh
+docker/build_docker.sh
 ```
 
 Run an interactive shell with the project mounted:
@@ -62,10 +86,10 @@ docker run --rm -it -v "$(pwd):/workspace" -u dev vram_guard:dev bash
 
 This is the core design: no runtime `chmod` is needed.
 
-- `/opt/venv` and `/workspace` are owned `user:base` with mode 775 and the setgid bit. Every new file or directory inherits group `base`.
-- Any user who is a member of group `base` (the base `user` and any dev `dev`) gets full read/write access automatically.
+- `/opt/venv` and `/workspace` are owned `user:base` with mode 775 and the setgid bit. Every new file or directory inherits group `base`; the default ACL makes every new directory group-writable.
+- Any user who is a member of group `base` (the base `user` and any dev `dev`) gets full read/write access to the directories — which is what makes `uv pip install` work.
 - Verified behavior: a dev user with a completely different UID (e.g. 1005) can run `uv pip install <pkg>` into `/opt/venv` with no permission changes.
-- Note: Docker does not preserve POSIX ACL xattrs in image layers (an overlayfs limitation), so the `setfacl` lines in the Dockerfile are intentional belt-and-suspenders for filesystems that do preserve them. Group membership plus the setgid bit is the actual mechanism.
+- Mechanism: directories 775 + setgid + default ACL `g:base:rwx` are the entire mechanism (uv writes files 644 root-owned; replacing them only needs directory write — the default ACL makes umask irrelevant, verified: builds with and without `umask 002` produce byte-identical permissions). The `setfacl` xattrs do survive into child image layers (verified on Docker 28.3.2/BuildKit).
 
 ## Devcontainer
 
