@@ -69,10 +69,6 @@ RUN --mount=type=cache,target=/home/user/.bun,sharing=locked,uid=1000,gid=1000,m
     mkdir -p /home/user/.cache/opencode/packages/oh-my-openagent@latest \
     && cd /home/user/.cache/opencode/packages/oh-my-openagent@latest \
     && printf '{"dependencies":{"oh-my-openagent":"latest"}}\n' > package.json \
-    && bun install --ignore-scripts \
-    && mkdir -p /home/user/.cache/opencode/packages/opencode-gemini-auth@latest \
-    && cd /home/user/.cache/opencode/packages/opencode-gemini-auth@latest \
-    && printf '{"dependencies":{"opencode-gemini-auth":"latest"}}\n' > package.json \
     && bun install --ignore-scripts
 
 # ---- Convenience helpers for the dev user ------------------------------------
