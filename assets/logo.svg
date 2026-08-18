@@ -2,6 +2,9 @@
   <title id="title">VRAM Guard</title>
   <desc id="desc">Minimal GPU shield logo with checkmark badge and VRAM Guard wordmark.</desc>
 
+  <!-- White background so the dark wordmark and GPU card stay readable in dark mode -->
+  <rect width="1200" height="320" fill="#ffffff"/>
+
   <defs>
     <linearGradient id="green" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0" stop-color="#22c55e"/>
