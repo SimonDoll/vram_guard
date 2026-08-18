@@ -12,14 +12,14 @@ vram_guard estimates your model's training memory footprint **before you queue**
 - **Gradient checkpointing** — simulate `--gradient-checkpointing` and watch the activation peak drop.
 - **Distributed strategies** — DeepSpeed ZeRO-1/2/3 and FSDP via `--distributed-strategy` and `--world-size`.
 - **Quantization-aware accounting** — auto-detects int8, 4-bit, and fp8 parameters (bitsandbytes, AWQ, GPTQ) and counts them at their quantized size.
-- **GPU calibration** — `vguard calibrate` runs the real forward/backward on a CUDA or ROCm GPU and diffs measured vs estimated VRAM.
+- **GPU-validated estimates** — `uv run pytest --gpu` runs a real forward/backward/optimizer step on CUDA or ROCm and diffs the measured peak against the offline estimate.
 
 ## Where to go next
 
 - [examples/](examples/) — Jupyter notebooks that walk through profiling a model with a batch schema and with a sample input.
 - [docs/vram-computation.md](docs/vram-computation.md) — how the memory math works.
 - [docs/per-layer-and-peft.md](docs/per-layer-and-peft.md) — per-layer breakdowns, PEFT/LoRA accounting, and Hugging Face models.
-- [docs/docker.md](docs/docker.md) — the base/dev Docker images and the ROCm calibration image.
+- [docs/docker.md](docs/docker.md) — the base/dev Docker images and GPU backend selection (CPU, NVIDIA, ROCm).
 
 ## Install
 
@@ -60,17 +60,17 @@ vguard profile \
 Output:
 
 ```
-| Component               | VRAM                |
-|-------------------------|---------------------|
-| Parameters              | 964 B (964.00 B)    |
-| Gradients               | 964 B (964.00 B)    |
-| Optimizer States        | 1,928 B (1.88 KiB)  |
-| Optimizer Intermediates | 964 B (964.00 B)    |
-| Activations (Forward)   | 320 B (320.00 B)    |
-| Activations (Backward)  | 1,280 B (1.25 KiB) ±15% |
-| FLOPs                   | 880 (880.00 FLOPs)  |
-| **Total**               | 6,420 B (6.27 KiB)  |
-| **Realistic Peak**      | 4,820 B (4.71 KiB)  |
+| Component | VRAM |
+|---|---|
+| Parameters | 964 B (964.00 B) |
+| Gradients | 964 B (964.00 B) |
+| Optimizer States | 1,928 B (1.88 KiB) |
+| Optimizer Intermediates | 964 B (964.00 B) |
+| Activations (Forward) | 320 B (320.00 B) |
+| Activations (Backward) | 1,280 B (1.25 KiB) ±15% |
+| FLOPs | 880 (880.00 FLOPs) |
+| **Total** | 6,420 B (6.27 KiB) |
+| **Realistic Peak** | 4,820 B (4.71 KiB) |
 
 ### Notes
 - Realistic Peak is phase-based (max(forward activations, optimizer step intermediates)). Actual GPU VRAM may be higher due to CUDA context, memory fragmentation, or cuDNN/NCCL workspace buffers.
@@ -147,8 +147,6 @@ docker run --rm -it -v "$(pwd):/workspace" -u dev vram_guard:dev bash  # interac
 ```
 
 See [docs/docker.md](docs/docker.md) for the two-image design: a runtime-only base image that owns the shared `/opt/venv`, and a dev image with your user mapped in.
-
-For GPU calibration on an AMD machine, a ROCm image (`docker/rocm.Dockerfile`) bundles the AMD torch wheel with gfx1201 kernels; `docker/calibrate.sh` builds it and runs `vguard calibrate` with GPU passthrough.
 
 ## Development
 
