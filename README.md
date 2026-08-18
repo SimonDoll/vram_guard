@@ -1,12 +1,12 @@
-# vram_guard
+# VRAM Guard
 
 <p align="center">
   <img src="assets/logo.svg" alt="VRAM Guard" width="100%">
 </p>
 
-> **TL;DR** — you are tired of queuing large model jobs and letting them fail due to VRAM constraints. vram_guard estimates your model's training memory footprint **before you queue** — on CPU, via the meta device. No GPU needed, near-zero real RAM.
+> **TL;DR** — you are tired of queuing large model jobs and letting them fail due to VRAM constraints. VRAM Guard estimates your model's training memory footprint **before you queue** — on CPU, via the meta device. No GPU needed, near-zero real RAM.
 
-vram_guard builds your `nn.Module` on `torch.device("meta")`, runs a simulated forward pass with activation tracking, and computes the full training memory requirement: parameters, gradients, optimizer states, and peak activations — so you know whether the job fits before you spend a single GPU-hour.
+VRAM Guard builds your `nn.Module` on `torch.device("meta")`, runs a simulated forward pass with activation tracking, and computes the full training memory requirement: parameters, gradients, optimizer states, and peak activations — so you know whether the job fits before you spend a single GPU-hour.
 
 ## Features
 
