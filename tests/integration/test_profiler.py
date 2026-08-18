@@ -257,6 +257,69 @@ class TestProfileBackwardMode:
         assert breakdown["activations_backward"] > 0
         assert breakdown["activations_backward_pct"] == 15
 
+    def test_meta_mode_populates_backward_peak(self, simple_model_batch_schema: BatchSchema) -> None:
+        config = ProfileConfig(
+            model_factory="tests._fixtures:build_simple_model",
+            batch_schema=simple_model_batch_schema,
+            optimizer="adamw",
+            output_format="markdown",
+            backward_mode="meta",
+        )
+        report: Report = profile(config)
+        assert report.breakdown.backward_peak is not None
+        assert report.breakdown.backward_peak > 0
+
+    def test_markdown_includes_backward_peak_row(self, simple_model_batch_schema: BatchSchema) -> None:
+        config = ProfileConfig(
+            model_factory="tests._fixtures:build_simple_model",
+            batch_schema=simple_model_batch_schema,
+            optimizer="adamw",
+            output_format="markdown",
+            backward_mode="meta",
+        )
+        report: Report = profile(config)
+        assert report.formatted_output is not None
+        assert "| Backward Peak |" in report.formatted_output
+
+    def test_json_includes_backward_peak_key(self, simple_model_batch_schema: BatchSchema) -> None:
+        config = ProfileConfig(
+            model_factory="tests._fixtures:build_simple_model",
+            batch_schema=simple_model_batch_schema,
+            optimizer="adamw",
+            output_format="json",
+            backward_mode="meta",
+        )
+        report: Report = profile(config)
+        parsed = json.loads(report.formatted_output)  # type: ignore[arg-type]
+        assert "backward_peak" in parsed["breakdown"]
+        assert "backward_peak" in parsed["human_readable"]
+
+
+# ------------------------------------------------------------------
+# Non-uniform model — backward peak (T7)
+# ------------------------------------------------------------------
+
+
+class TestProfileNonuniformModel:
+    """End-to-end profiling of ``build_nonuniform_model`` — backward peak."""
+
+    def test_backward_peak_populated_and_exceeds_uniform_approximation(self) -> None:
+        config = ProfileConfig(
+            model_factory="tests._fixtures:build_nonuniform_model",
+            batch_schema={"shape": [2, 10], "dtype": "torch.float32"},
+            optimizer="adamw",
+            output_format="markdown",
+            backward_mode="meta",
+        )
+        report: Report = profile(config)
+        b = report.breakdown
+        # Forward order (512, 512, 8192, 80) with per-layer gradients
+        # (2816, 16640, 266240, 41000) simulates a backward peak of 326696.
+        assert b.backward_peak is not None
+        assert b.backward_peak == 326_696
+        uniform_approximation = (b.activations_forward + b.gradients) // 2
+        assert b.backward_peak > uniform_approximation
+
 
 class TestProfileBackwardCpuMixedPrecision:
     """``backward_mode="cpu"`` combined with ``mixed_precision`` must succeed."""

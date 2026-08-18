@@ -24,10 +24,11 @@ from vram_guard._types import Report
 from vram_guard.builder import build_model
 from vram_guard.capture import load_sample_input
 from vram_guard.core.backward import estimate_saved_tensors_cpu, estimate_saved_tensors_meta
+from vram_guard.core.backward_peak import compute_backward_peak
 from vram_guard.core.checkpointing import GradientCheckpointingContext
 from vram_guard.core.config import ProfileConfig, validate_backward_mode, validate_output_format
 from vram_guard.core.devices import init_meta_weights
-from vram_guard.core.engine import memory_breakdown
+from vram_guard.core.engine import memory_breakdown, per_layer_gradient_memory
 from vram_guard.core.hooks import ActivationTracker
 from vram_guard.report import format_report
 
@@ -129,7 +130,9 @@ def profile(config: ProfileConfig) -> Report:
         backward_pct = estimate.error_pct
 
     # 5. Compute parameter / gradient / optimizer memory and splice
-    #    in the activation and backward counts.
+    #    in the activation and backward counts. The backward peak is
+    #    simulated from the per-layer gradient bytes and the forward
+    #    execution order recorded by the tracker.
     breakdown = memory_breakdown(
         model,
         optimizer=config.optimizer,
@@ -138,6 +141,8 @@ def profile(config: ProfileConfig) -> Report:
         distributed_strategy=config.distributed_strategy,
         world_size=config.world_size,
     )
+    per_layer_grads = per_layer_gradient_memory(model, dtype=param_dtype)
+    backward_peak = compute_backward_peak(tracker._forward_order, per_layer_grads)
     breakdown = dataclasses.replace(
         breakdown,
         activations_forward=activation_mem,
@@ -145,6 +150,7 @@ def profile(config: ProfileConfig) -> Report:
         activations_backward_pct=backward_pct,
         flops=flops,
         per_layer_memory=per_layer_mem,
+        backward_peak=backward_peak,
     )
 
     # 6. Format and return the report.

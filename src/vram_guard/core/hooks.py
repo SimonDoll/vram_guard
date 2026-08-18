@@ -3,12 +3,30 @@
 Provides :class:`ActivationTracker`, which registers forward hooks on every
 leaf module of a :class:`torch.nn.Module` and tracks peak activation memory.
 
-The tracker uses a liveness-based approximation: it maintains the set of
-tensors that are still alive during the forward pass and records the maximum
-live memory observed at any leaf module. This is closer to the true peak than
-summing every output, but it is still an approximation: it only tracks
-leaf-module inputs/outputs, and in non-sequential topologies where one output
-is consumed by many later modules it may be conservative.
+The tracker uses a reference-counted liveness approximation: it maintains a
+set of tensors that are still alive during the forward pass and records the
+maximum live memory observed at any leaf module. Each tensor in the live set
+carries a reference count; the count is incremented when a downstream consumer
+declares intent (pre-hook) and decremented when the consumer finishes without
+the tensor in its output. The tensor is freed only when its refcount reaches
+zero.
+
+When an optional consumer graph is available (built from
+``torch.fx.symbolic_trace``), the tracker initialises each output's refcount
+to the exact number of downstream consumers.  The pre-hook skips incrementing
+for graph-managed tensors, so each consumer's post-hook decrement brings the
+refcount one step closer to zero.  This gives correct liveness for fan-out
+topologies (e.g. residual connections, multi-head attention) where the dynamic
+fallback would free a shared tensor too early.
+
+Without a consumer graph the tracker uses a dynamic fallback: each pre-hook
+increments the refcount for input tensors already in the live set, and each
+post-hook decrements for inputs not present in the outputs.  This yields
+correct behavior for sequential topologies.
+
+Additionally, ``_forward_order`` records ``(module_name, activation_bytes)``
+for every leaf module in execution order, providing a reproducible trace of
+the forward pass.
 """
 
 from __future__ import annotations
@@ -35,15 +53,15 @@ def _extract_tensors(obj: object) -> list[torch.Tensor]:
     if isinstance(obj, torch.Tensor):
         return [obj]
     if isinstance(obj, tuple | list):
-        result: list[torch.Tensor] = []
+        list_result: list[torch.Tensor] = []
         for item in obj:
-            result.extend(_extract_tensors(item))
-        return result
+            list_result.extend(_extract_tensors(item))
+        return list_result
     if isinstance(obj, dict):
-        result: list[torch.Tensor] = []
+        dict_result: list[torch.Tensor] = []
         for value in obj.values():
-            result.extend(_extract_tensors(value))
-        return result
+            dict_result.extend(_extract_tensors(value))
+        return dict_result
     return []
 
 
@@ -57,10 +75,11 @@ class ActivationTracker:
 
     The tracker uses a forward pre-hook to record each leaf module's input
     tensor IDs and a forward post-hook to update a live set of output tensors.
-    The peak is computed as the live memory plus any new output bytes produced
-    by the module. Inputs that are not also present in the outputs are freed
-    (removed from the live set), while identity/residual pass-through tensors
-    stay alive.
+    Reference counts track how many downstream consumers still need each live
+    tensor; a tensor is freed only when its refcount reaches zero.
+
+    :attr:`_forward_order` records ``(module_name, activation_bytes)`` for
+    every leaf module in execution order.
 
     Example::
 
@@ -69,6 +88,7 @@ class ActivationTracker:
         tracker.attach(model)
         model(torch.empty(1, 10))
         print(tracker.get_activation_memory())  # peak activation bytes
+        print(tracker._forward_order)           # [(name, bytes), ...]
         tracker.detach()
     """
 
@@ -76,12 +96,16 @@ class ActivationTracker:
         """Initialize an activation tracker."""
         self._peak_bytes: int = 0
         self._live: dict[int, int] = {}
+        self._refcounts: dict[int, int] = {}
         self._pending_inputs: dict[int, list[int]] = {}
         self._per_layer: dict[str, int] = {}
         self._handles: list[RemovableHandle] = []
         self._module_name_map: dict[int, str] = {}
         self._all_module_names: dict[int, str] = {}
         self._checkpointed_names: set[str] = set()
+        self._forward_order: list[tuple[str, int]] = []
+        self._graph_consumer_counts: dict[str, int] | None = None
+        self._graph_managed: set[int] = set()
 
     # ------------------------------------------------------------------
     #  Public API
@@ -95,11 +119,19 @@ class ActivationTracker:
         hooks are removed and accumulated state is reset before re-attaching.
         Both a forward pre-hook and a forward hook are registered for each leaf.
 
+        If ``torch.fx.symbolic_trace`` succeeds, a consumer graph is built
+        and stored for use in the post-hook.  Tracing failures (dynamic
+        control flow, graph breaks) silently fall back to dynamic refcounting.
+
         Args:
             model: The PyTorch module to instrument.
         """
         self.detach()
         self.reset()
+
+        from vram_guard.core.dag import build_consumer_graph
+
+        self._graph_consumer_counts = build_consumer_graph(model)
 
         for name, module in model.named_modules():
             self._all_module_names[id(module)] = name
@@ -119,6 +151,7 @@ class ActivationTracker:
         self._handles.clear()
         self._module_name_map.clear()
         self._pending_inputs.clear()
+        self._graph_managed.clear()
 
     def get_activation_memory(self) -> int:
         """Return the peak activation memory observed in bytes.
@@ -132,9 +165,12 @@ class ActivationTracker:
         """Clear accumulated activation state, keeping hooks attached."""
         self._peak_bytes = 0
         self._live.clear()
+        self._refcounts.clear()
         self._pending_inputs.clear()
         self._per_layer.clear()
         self._checkpointed_names.clear()
+        self._forward_order.clear()
+        self._graph_managed.clear()
 
     def per_layer_memory(self) -> dict[str, int]:
         """Return a mapping from module name to accumulated output bytes.
@@ -158,10 +194,18 @@ class ActivationTracker:
             self._checkpointed_names.add(name)
 
     def add_live_tensors(self, obj: object) -> None:
-        """Add tensors from *obj* to the live set and update the peak."""
+        """Add tensors from *obj* to the live set and update the peak.
+
+        New tensors are added with a refcount of zero; downstream consumers
+        will increment the refcount via the pre-hook when they declare intent
+        to use them.
+        """
         tensors = _extract_tensors(obj)
         for t in tensors:
-            self._live[id(t)] = _tensor_bytes(t)
+            tid = id(t)
+            self._live[tid] = _tensor_bytes(t)
+            if tid not in self._refcounts:
+                self._refcounts[tid] = 0
         peak = sum(self._live.values())
         if peak > self._peak_bytes:
             self._peak_bytes = peak
@@ -171,19 +215,43 @@ class ActivationTracker:
     # ------------------------------------------------------------------
 
     def _peak_pre_hook(self, module: nn.Module, input: tuple[Any, ...]) -> None:
-        """Forward pre-hook callback — records input tensor IDs."""
-        self._pending_inputs[id(module)] = [id(t) for t in _extract_tensors(input)]
+        """Forward pre-hook callback — records input tensor IDs and increments refcounts.
+
+        When a consumer graph is available, refcount increments are skipped for
+        graph-managed tensors (the graph already accounts for all consumers).
+        External inputs that are not in the live set are never incremented.
+        """
+        tensors = _extract_tensors(input)
+        self._pending_inputs[id(module)] = [id(t) for t in tensors]
+        for t in tensors:
+            tid = id(t)
+            if tid in self._live and tid not in self._graph_managed:
+                self._refcounts[tid] = self._refcounts.get(tid, 0) + 1
 
     def _peak_hook(self, module: nn.Module, _input: object, output: object) -> None:
-        """Forward hook callback — updates live set and peak."""
+        """Forward hook callback — updates live set, refcounts, and peak.
+
+        When a consumer graph is available, output refcounts are initialized
+        from the graph's consumer counts (the full count, not count minus
+        one).  The pre-hook skips incrementing for graph-managed tensors, so
+        each consumer's post-hook decrement brings the refcount one step
+        closer to zero.  The tensor is freed only when the refcount reaches
+        zero — after *all* N consumers have processed it.
+
+        Without a graph, falls back to dynamic refcounting (T1 behavior).
+        """
         output_tensors = _extract_tensors(output)
         output_bytes_all = sum(_tensor_bytes(t) for t in output_tensors)
+
+        module_name = self._module_name_map.get(id(module), "unknown")
+        self._forward_order.append((module_name, output_bytes_all))
 
         if self._is_checkpointed(module):
             self._update_per_layer(module, output_bytes_all)
             return
 
         output_ids = {id(t) for t in output_tensors}
+        input_ids = self._pending_inputs.pop(id(module), [])
         output_bytes_new = sum(_tensor_bytes(t) for t in output_tensors if id(t) not in self._live)
 
         peak_during = sum(self._live.values()) + output_bytes_new
@@ -191,12 +259,27 @@ class ActivationTracker:
             self._peak_bytes = peak_during
 
         for t in output_tensors:
-            self._live[id(t)] = _tensor_bytes(t)
+            tid = id(t)
+            self._live[tid] = _tensor_bytes(t)
+            if self._graph_consumer_counts is not None:
+                count = self._graph_consumer_counts.get(module_name, 0)
+                # The pre-hook skips incrementing for graph-managed tensors,
+                # so we set the full consumer count.  Each consumer's
+                # post-hook decrements by one; the tensor is freed when the
+                # refcount reaches zero after the last consumer.
+                self._refcounts[tid] = count
+                self._graph_managed.add(tid)
+            elif tid not in self._refcounts:
+                self._refcounts[tid] = 0
 
-        input_ids = self._pending_inputs.pop(id(module), [])
         for input_id in input_ids:
             if input_id not in output_ids and input_id in self._live:
-                del self._live[input_id]
+                refcount = self._refcounts.get(input_id, 1)
+                if refcount <= 1:
+                    del self._live[input_id]
+                    self._refcounts.pop(input_id, None)
+                else:
+                    self._refcounts[input_id] = refcount - 1
 
         self._update_per_layer(module, output_bytes_all)
 

@@ -73,6 +73,7 @@ class MemoryBreakdown:
     flops: int | None = None
     world_size: int = 1
     per_layer_memory: dict[str, int] | None = None
+    backward_peak: int | None = None
 
     @property
     def total(self) -> int:
@@ -92,10 +93,11 @@ class MemoryBreakdown:
 
         Uses the HuggingFace/PyTorch phase model: peak is the larger of the
         forward phase (parameters, optimizer state, master weights, and all
-        activations/saved tensors) and the optimizer step phase (parameters,
-        optimizer state, master weights, gradients, and optimizer intermediates).
-        These two phases do not peak simultaneously, so this is never larger
-        than :attr:`total`.
+        activations/saved tensors), the backward simulation peak (when
+        :attr:`backward_peak` is available), and the optimizer step phase
+        (parameters, optimizer state, master weights, gradients, and optimizer
+        intermediates). These phases do not peak simultaneously, so this is
+        never larger than :attr:`total`.
         """
         return (
             self.parameters
@@ -103,6 +105,7 @@ class MemoryBreakdown:
             + self.optimizer_states
             + max(
                 self.activations_forward + self.activations_backward,
+                self.backward_peak or 0,
                 self.gradients + self.optimizer_intermediates,
             )
         )

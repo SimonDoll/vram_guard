@@ -11,6 +11,7 @@ from vram_guard.core.engine import (
     gradient_memory,
     memory_breakdown,
     parameter_memory,
+    per_layer_gradient_memory,
 )
 from vram_guard.core.optimizers import optimizer_memory
 
@@ -149,6 +150,60 @@ def test_gradient_memory_bf16_is_half_fp32() -> None:
     with init_meta_weights():
         model = nn.Linear(10, 20)
     assert gradient_memory(model, dtype=torch.bfloat16) == 440
+
+
+# ---------------------------------------------------------------------------
+# per_layer_gradient_memory
+# ---------------------------------------------------------------------------
+
+
+def test_per_layer_gradient_memory_sequential_totals() -> None:
+    # build_simple_model: Linear(10, 20) -> ReLU -> Linear(20, 1)
+    # "0" owns 220 fp32 elements (880 B), "2" owns 21 (84 B); ReLU owns none.
+    with init_meta_weights():
+        model = nn.Sequential(nn.Linear(10, 20), nn.ReLU(), nn.Linear(20, 1))
+    result = per_layer_gradient_memory(model)
+    assert result == {"0": 880, "2": 84}
+    assert sum(result.values()) == gradient_memory(model)
+
+
+def test_per_layer_gradient_memory_dtype_override() -> None:
+    with init_meta_weights():
+        model = nn.Sequential(nn.Linear(10, 20), nn.ReLU(), nn.Linear(20, 1))
+    result = per_layer_gradient_memory(model, dtype=torch.bfloat16)
+    assert result == {"0": 440, "2": 42}
+    assert sum(result.values()) == gradient_memory(model, dtype=torch.bfloat16)
+
+
+def test_per_layer_gradient_memory_frozen_params_excluded() -> None:
+    with init_meta_weights():
+        model = nn.Sequential(nn.Linear(10, 20), nn.Linear(20, 1))
+    model[0].requires_grad_(False)
+    result = per_layer_gradient_memory(model)
+    assert result == {"1": 84}
+    assert sum(result.values()) == gradient_memory(model)
+
+
+def test_per_layer_gradient_memory_no_trainable_params() -> None:
+    with init_meta_weights():
+        model = nn.Sequential(nn.Linear(10, 20), nn.Linear(20, 1))
+    for p in model.parameters():
+        p.requires_grad_(False)
+    assert per_layer_gradient_memory(model) == {}
+
+
+def test_per_layer_gradient_memory_nested_owning_modules() -> None:
+    # Nested Sequential: params map to their direct owning leaf module names.
+    # "0.0" Linear(10, 20): 220 elems, "0.1" Linear(20, 10): 210 elems,
+    # "1" Linear(10, 1): 11 elems.
+    with init_meta_weights():
+        model = nn.Sequential(
+            nn.Sequential(nn.Linear(10, 20), nn.Linear(20, 10)),
+            nn.Linear(10, 1),
+        )
+    result = per_layer_gradient_memory(model)
+    assert result == {"0.0": 880, "0.1": 840, "1": 44}
+    assert sum(result.values()) == gradient_memory(model)
 
 
 def test_memory_breakdown_bf16_keeps_params_and_grads_fp32_native_amp() -> None:

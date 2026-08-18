@@ -100,6 +100,8 @@ def _format_markdown(report: Report) -> str:
         if b.activations_backward_pct is not None:
             backward_cell = f"{backward_cell} ±{b.activations_backward_pct}%"
         rows.append(("Activations (Backward)", backward_cell))
+    if b.backward_peak is not None:
+        rows.append(("Backward Peak", _format_memory_cell(b.backward_peak)))
     if b.master_weights > 0:
         rows.append(("Master Weights", _format_memory_cell(b.master_weights)))
     if b.flops is not None:
@@ -166,6 +168,9 @@ def _format_json(report: Report) -> str:
         human_readable["activations_backward"] = human_readable_bytes(b.activations_backward)
         if b.activations_backward_pct is not None:
             breakdown["activations_backward_pct"] = b.activations_backward_pct
+    if b.backward_peak is not None:
+        breakdown["backward_peak"] = b.backward_peak
+        human_readable["backward_peak"] = human_readable_bytes(b.backward_peak)
     if b.flops is not None:
         breakdown["flops"] = b.flops
         human_readable["flops"] = human_readable_flops(b.flops)

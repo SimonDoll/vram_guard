@@ -109,6 +109,48 @@ def test_json_omits_backward_keys_when_zero(base_breakdown: MemoryBreakdown) -> 
     assert "activations_backward_pct" not in parsed["breakdown"]
 
 
+def test_json_includes_backward_peak_when_set() -> None:
+    breakdown = MemoryBreakdown(
+        parameters=100,
+        gradients=100,
+        optimizer_states=200,
+        activations_forward=50,
+        backward_peak=1_048_576,
+    )
+    report = Report(breakdown=breakdown)
+    output = format_report(report, format="json")
+    parsed = json.loads(output)
+    assert parsed["breakdown"]["backward_peak"] == 1_048_576
+    assert parsed["human_readable"]["backward_peak"] == "1.00 MiB"
+
+
+def test_json_omits_backward_peak_when_none(base_breakdown: MemoryBreakdown) -> None:
+    report = Report(breakdown=base_breakdown)
+    output = format_report(report, format="json")
+    parsed = json.loads(output)
+    assert "backward_peak" not in parsed["breakdown"]
+    assert "backward_peak" not in parsed["human_readable"]
+
+
+def test_markdown_includes_backward_peak_row_when_set() -> None:
+    breakdown = MemoryBreakdown(
+        parameters=100,
+        gradients=100,
+        optimizer_states=200,
+        activations_forward=50,
+        backward_peak=1_048_576,
+    )
+    report = Report(breakdown=breakdown)
+    output = format_report(report, format="markdown")
+    assert "| Backward Peak | 1,048,576 B (1.00 MiB) |" in output
+
+
+def test_markdown_omits_backward_peak_row_when_none(base_breakdown: MemoryBreakdown) -> None:
+    report = Report(breakdown=base_breakdown)
+    output = format_report(report, format="markdown")
+    assert "Backward Peak" not in output
+
+
 def test_format_report_rejects_invalid_format() -> None:
     report = Report(breakdown=MemoryBreakdown())
     with pytest.raises(ValueError, match="Unsupported format"):
