@@ -1,7 +1,7 @@
 """Pytest fixtures for the GPU comparison tests under ``tests/gpu``.
 
 These tests are deselected by default and run only with ``pytest --gpu``
-(see the root ``conftest.py``). The ``gpu`` marker is registered in
+(see ``tests/conftest.py``). The ``gpu`` marker is registered in
 ``pyproject.toml``.
 """
 
