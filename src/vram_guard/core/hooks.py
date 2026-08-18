@@ -19,10 +19,14 @@ refcount one step closer to zero.  This gives correct liveness for fan-out
 topologies (e.g. residual connections, multi-head attention) where the dynamic
 fallback would free a shared tensor too early.
 
-Without a consumer graph the tracker uses a dynamic fallback: each pre-hook
-increments the refcount for input tensors already in the live set, and each
-post-hook decrements for inputs not present in the outputs.  This yields
-correct behavior for sequential topologies.
+Without a consumer graph the tracker uses a conservative fallback: input
+tensors are never freed mid-pass, so every live tensor is retained until the
+end of the forward.  This yields a conservative upper bound on peak
+activation memory — shared fan-out tensors cannot be freed before their later
+consumers — at the cost of overcounting for sequential topologies.  The
+:attr:`used_fallback` property reports whether the last :meth:`attach`
+produced no consumer graph, and :meth:`finalize_forward` clears the per-run
+live state after a forward pass.
 
 The live set is keyed by *storage identity* (see :func:`_storage_key`), so
 views that alias the same underlying storage (``view``, ``transpose``,
@@ -91,6 +95,9 @@ def _storage_key(t: torch.Tensor) -> int:
     return ptr if ptr != 0 else id(t)
 
 
+# allow: SIZE_OK — single cohesive ActivationTracker class + helpers; the
+# dag-tensor-lifetime plan's serial hooks.py lane (T7/T8/T9) keeps adding to
+# this file, and splitting is a separate refactor task outside that scope.
 class ActivationTracker:
     """Tracks peak activation memory during a forward pass.
 
@@ -182,6 +189,16 @@ class ActivationTracker:
         """
         return self._peak_bytes
 
+    @property
+    def used_fallback(self) -> bool:
+        """Return True when the last :meth:`attach` produced no consumer graph.
+
+        When True, the tracker ran in conservative-fallback mode: input
+        tensors were retained until the end of the forward, so
+        :meth:`get_activation_memory` is a conservative upper bound.
+        """
+        return self._graph_consumer_counts is None
+
     def reset(self) -> None:
         """Clear accumulated activation state, keeping hooks attached."""
         self._peak_bytes = 0
@@ -191,6 +208,20 @@ class ActivationTracker:
         self._per_layer.clear()
         self._checkpointed_names.clear()
         self._forward_order.clear()
+        self._graph_managed.clear()
+
+    def finalize_forward(self) -> None:
+        """Clear per-run live state after a forward pass.
+
+        Clears ``_live``, ``_refcounts``, ``_pending_inputs``, and
+        ``_graph_managed`` so a new forward run starts from a clean slate.
+        ``_peak_bytes`` and ``per_layer_memory`` are preserved — they
+        accumulate across runs.  ``_forward_order`` is intentionally NOT
+        cleared here; per-run forward-order scoping is a separate concern.
+        """
+        self._live.clear()
+        self._refcounts.clear()
+        self._pending_inputs.clear()
         self._graph_managed.clear()
 
     def per_layer_memory(self) -> dict[str, int]:
@@ -259,7 +290,10 @@ class ActivationTracker:
         closer to zero.  The tensor is freed only when the refcount reaches
         zero — after *all* N consumers have processed it.
 
-        Without a graph, falls back to dynamic refcounting (T1 behavior).
+        Without a graph, input tensors are retained until the end of the
+        forward (conservative upper bound): the input-cleanup loop is
+        skipped entirely, so shared fan-out tensors cannot be freed before
+        their later consumers.
         """
         output_tensors = _extract_tensors(output)
         output_bytes_all = sum(_tensor_bytes(t) for t in output_tensors)
@@ -293,14 +327,15 @@ class ActivationTracker:
             elif tid not in self._refcounts:
                 self._refcounts[tid] = 0
 
-        for input_id in input_ids:
-            if input_id not in output_ids and input_id in self._live:
-                refcount = self._refcounts.get(input_id, 1)
-                if refcount <= 1:
-                    del self._live[input_id]
-                    self._refcounts.pop(input_id, None)
-                else:
-                    self._refcounts[input_id] = refcount - 1
+        if self._graph_consumer_counts is not None:
+            for input_id in input_ids:
+                if input_id not in output_ids and input_id in self._live:
+                    refcount = self._refcounts.get(input_id, 1)
+                    if refcount <= 1:
+                        del self._live[input_id]
+                        self._refcounts.pop(input_id, None)
+                    else:
+                        self._refcounts[input_id] = refcount - 1
 
         self._update_per_layer(module, output_bytes_all)
 

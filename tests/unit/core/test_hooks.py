@@ -720,6 +720,120 @@ def test_fan_out_shared_tensor_not_prematurely_freed() -> None:
 
 
 # ------------------------------------------------------------------
+#  Conservative fallback retention — untraceable models
+# ------------------------------------------------------------------
+
+
+class _UntraceableFanOutModel(nn.Module):
+    """Fan-out model whose forward branches on tensor data (untraceable).
+
+    The ``if h.sum() > 0`` branch on tensor data breaks
+    ``torch.fx.symbolic_trace``, so the tracker falls back to conservative
+    retention: the shared output is never freed mid-pass.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.shared = nn.Linear(10, 20)
+        self.branch_a = nn.Linear(20, 5)
+        self.branch_b = nn.Linear(20, 5)
+
+    def forward(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        h = self.shared(x)
+        if h.sum() > 0:
+            return self.branch_a(h), self.branch_b(h)
+        return self.branch_a(h), self.branch_b(h)
+
+
+def test_untraceable_fan_out_peak_is_conservative_upper_bound() -> None:
+    """Untraceable fan-out: peak >= true coexistence (shared retained).
+
+    The shared output (160 B) must stay in the live set through both
+    branches, so the peak is at least 160 + 40 + 40 = 240 B — the true
+    coexistence value.  The old dynamic fallback freed the shared output
+    after the first branch, reporting only 200 B.
+    """
+    model = _UntraceableFanOutModel()
+    tracker = ActivationTracker()
+    tracker.attach(model)
+
+    assert tracker.used_fallback is True
+    assert tracker._graph_consumer_counts is None
+
+    x = torch.randn(2, 10)
+    model(x)
+
+    # shared: 2*20*4 = 160, branch_a: 2*5*4 = 40, branch_b: 2*5*4 = 40
+    assert tracker.get_activation_memory() >= 160 + 40 + 40
+    tracker.detach()
+
+
+def test_used_fallback_false_for_traceable_model() -> None:
+    """build_simple_model traces, so used_fallback is False and peak is exact."""
+    model = build_simple_model()
+    tracker = ActivationTracker()
+    tracker.attach(model)
+
+    assert tracker.used_fallback is False
+    assert tracker._graph_consumer_counts is not None
+
+    model(torch.randn(2, 10))
+    assert tracker.get_activation_memory() == 320
+    tracker.detach()
+
+
+def test_used_fallback_reflects_last_attach() -> None:
+    """used_fallback reflects the most recent attach(), not history."""
+    tracker = ActivationTracker()
+
+    tracker.attach(build_simple_model())
+    assert tracker.used_fallback is False
+
+    tracker.attach(_UntraceableFanOutModel())
+    assert tracker.used_fallback is True
+
+    tracker.attach(build_simple_model())
+    assert tracker.used_fallback is False
+    tracker.detach()
+
+
+def test_finalize_forward_clears_live_state_preserves_peak() -> None:
+    """finalize_forward() clears live state but keeps peak and per-layer."""
+    model = _build_linear_relu()
+    tracker = ActivationTracker()
+    tracker.attach(model)
+
+    model(torch.randn(2, 10))
+    assert tracker.get_activation_memory() == 320
+    assert tracker.per_layer_memory() != {}
+    assert len(tracker._live) > 0
+    assert len(tracker._refcounts) > 0
+
+    tracker.finalize_forward()
+
+    assert tracker._live == {}
+    assert tracker._refcounts == {}
+    assert tracker._pending_inputs == {}
+    assert tracker.get_activation_memory() == 320  # preserved
+    assert tracker.per_layer_memory() != {}  # preserved
+    tracker.detach()
+
+
+def test_finalize_forward_allows_new_forward_pass() -> None:
+    """After finalize_forward(), a new forward pass rebuilds live state."""
+    model = _build_linear_relu()
+    tracker = ActivationTracker()
+    tracker.attach(model)
+
+    model(torch.randn(2, 10))
+    tracker.finalize_forward()
+
+    model(torch.randn(2, 10))
+    assert tracker.get_activation_memory() == 320
+    tracker.detach()
+
+
+# ------------------------------------------------------------------
 #  Branching topologies — residual and attention fixtures
 # ------------------------------------------------------------------
 
