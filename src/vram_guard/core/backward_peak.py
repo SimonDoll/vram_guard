@@ -1,9 +1,13 @@
 """Backward-pass peak memory simulation for non-uniform layer sizes.
 
-Pure function module. Given the forward execution order of a model (module
-name, output activation bytes) and per-layer gradient bytes, simulate the
-backward pass in reverse execution order and return the peak coexistence of
-remaining activations plus accumulated gradients.
+Pure function module. Given the per-layer activation bytes **live at the
+backward start** — the activation tracker's live set at the forward peak —
+and per-layer gradient bytes, simulate the backward pass in reverse execution
+order and return the peak coexistence of remaining live activations plus
+accumulated gradients. Live-set semantics intentionally drop activations that
+are not simultaneously alive at the forward peak (checkpointed modules,
+already-freed intermediates), which lowers the reported peak for sequential
+models — the intended moderate unification.
 """
 
 from __future__ import annotations
@@ -15,17 +19,35 @@ def compute_backward_peak(
 ) -> int:
     """Simulate the backward pass and return the peak memory in bytes.
 
+    ``forward_order`` is the per-layer activation bytes **live at the backward
+    start** — the activation tracker's live set at the moment the forward peak
+    was reached, NOT the full leaf execution order. Consequently
+    ``sum(activation for _, activation in forward_order)`` equals the forward
+    peak, not the sum of all leaf outputs. Layers whose activations are not
+    simultaneously alive at the forward peak are absent from ``forward_order``
+    (their activations were already freed or never retained), so the reverse
+    walk never visits them and their gradients do not contribute to the peak.
+    This intentional lowering (e.g. 964 -> 880 for build_simple_model and
+    326696 -> 282880 for build_nonuniform_model) is the intended moderate
+    unification of the backward peak with the tracker's actual forward peak.
+
     The backward pass processes layers in reverse execution order. Before it
-    starts, every forward activation coexists in memory, so ``remaining``
-    starts at the sum of all activation bytes. Each step frees the current
-    layer's activation and produces its gradient; gradients already produced
-    by processed layers persist, so a running cumulative is maintained. The
-    peak is the maximum of the initial forward coexistence and every backward
-    step's ``remaining activations + cumulative gradients``.
+    starts, every live forward activation coexists in memory, so ``remaining``
+    starts at the sum of all live activation bytes. Each step frees the
+    current layer's activation and produces its gradient; gradients already
+    produced by processed layers persist, so a running cumulative is
+    maintained. The peak is the maximum of the initial forward coexistence and
+    every backward step's ``remaining activations + cumulative gradients``.
 
     Args:
-        forward_order: Execution order of leaf modules during the forward
-            pass, as ``(module_name, activation_bytes)`` pairs.
+        forward_order: Per-layer activation bytes live at the backward start
+            (the tracker's live set at the forward peak), as
+            ``(module_name, activation_bytes)`` pairs. Note the semantic
+            split: ``run_forward_order()`` returns the full forward order
+            *including* checkpointed modules, but ``per_layer_live_at_peak()``
+            excludes them — checkpointed activations are recomputed during the
+            backward pass and are never live — so only the latter satisfies
+            this contract.
         per_layer_gradient: Mapping from module name to gradient bytes for
             that layer. Missing names contribute zero gradient bytes.
 

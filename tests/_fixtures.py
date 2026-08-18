@@ -233,12 +233,15 @@ class _MultiHeadAttentionModel(nn.Module):
         k = self.k_proj(x)
         v = self.v_proj(x)
         # Split into num_heads heads and run scaled dot-product attention.
-        q = q.view(-1, self.num_heads, self.head_dim).transpose(0, 1)
-        k = k.view(-1, self.num_heads, self.head_dim).transpose(0, 1)
-        v = v.view(-1, self.num_heads, self.head_dim).transpose(0, 1)
+        # Shape-unpacking q.shape exercises metadata introspection: the
+        # consumer graph must not count it as a consumer of q_proj.
+        b, s, _ = q.shape
+        q = q.view(b, s, self.num_heads, self.head_dim).transpose(1, 2)
+        k = k.view(b, s, self.num_heads, self.head_dim).transpose(1, 2)
+        v = v.view(b, s, self.num_heads, self.head_dim).transpose(1, 2)
         scores = torch.matmul(q, k.transpose(-2, -1)) / (self.head_dim**0.5)
         weights = torch.softmax(scores, dim=-1)
-        attn = torch.matmul(weights, v).transpose(0, 1).reshape(-1, 16)
+        attn = torch.matmul(weights, v).transpose(1, 2).reshape(b * s, -1)
         return self.out_proj(attn)
 
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import torch
 import torch.nn as nn
 
+from tests._fixtures import build_multi_head_attention_model
 from vram_guard.core.dag import build_consumer_graph
 
 # ------------------------------------------------------------------
@@ -136,3 +137,59 @@ def test_build_consumer_graph_fan_out_counts_correctly() -> None:
     assert result["shared"] == 2  # consumed by branch_a and branch_b
     assert result["branch_a"] == 0  # terminal (tuple element)
     assert result["branch_b"] == 0  # terminal (tuple element)
+
+
+# ------------------------------------------------------------------
+#  Tests — shape-introspection ops do not inflate consumer counts
+# ------------------------------------------------------------------
+
+
+class _MetadataIntrospectionModel(nn.Module):
+    """Model whose forward reads tensor metadata on a module output."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.embed = nn.Linear(10, 10)
+        self.head = nn.Linear(10, 5)
+
+    def forward(self, x: torch.Tensor) -> tuple[torch.Tensor, int, int]:
+        x = self.embed(x)
+        b = x.size(0)
+        s = x.shape[1]
+        return self.head(x), b, s
+
+
+class _MetadataFreeModel(nn.Module):
+    """Metadata-free equivalent of :class:`_MetadataIntrospectionModel`."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.embed = nn.Linear(10, 10)
+        self.head = nn.Linear(10, 5)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        x = self.embed(x)
+        return self.head(x)
+
+
+def test_metadata_introspection_does_not_inflate_consumer_counts() -> None:
+    """x.size(0) / x.shape yield the same counts as the metadata-free model."""
+    with_meta = build_consumer_graph(_MetadataIntrospectionModel())
+    without_meta = build_consumer_graph(_MetadataFreeModel())
+    assert with_meta is not None
+    assert without_meta is not None
+    assert with_meta == without_meta
+    assert with_meta == {"embed": 1, "head": 0}
+
+
+def test_attention_fixture_counts_survive_shape_unpacking() -> None:
+    """Attention counts stay exact even though forward shape-unpacks q.shape."""
+    graph = build_consumer_graph(build_multi_head_attention_model())
+    assert graph is not None
+    assert graph == {
+        "embed": 3,
+        "q_proj": 1,
+        "k_proj": 1,
+        "v_proj": 1,
+        "out_proj": 0,
+    }

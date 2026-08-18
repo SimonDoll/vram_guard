@@ -24,6 +24,15 @@ increments the refcount for input tensors already in the live set, and each
 post-hook decrements for inputs not present in the outputs.  This yields
 correct behavior for sequential topologies.
 
+The live set is keyed by *storage identity* (see :func:`_storage_key`), so
+views that alias the same underlying storage (``view``, ``transpose``,
+slices) are counted once instead of once per tensor object.  Storage dedup
+applies to real tensors only: meta tensors always report ``data_ptr() == 0``
+and fall back to per-object identity, so accounting on the meta device is
+unchanged.  A known caveat is that in-place ops on shared storage mutate the
+bytes of every aliased view simultaneously; the tracker reflects the storage
+as a single live entry.
+
 Additionally, ``_forward_order`` records ``(module_name, activation_bytes)``
 for every leaf module in execution order, providing a reproducible trace of
 the forward pass.
@@ -68,6 +77,18 @@ def _extract_tensors(obj: object) -> list[torch.Tensor]:
 def _tensor_bytes(t: torch.Tensor) -> int:
     """Return the byte size of a tensor (``numel() * element_size()``)."""
     return t.numel() * t.element_size()
+
+
+def _storage_key(t: torch.Tensor) -> int:
+    """Return a stable identity for *t*'s storage, falling back to object id.
+
+    Real tensors that are views of the same storage share a ``data_ptr()``,
+    so keying the live set by storage identity lets aliased views be counted
+    once.  Meta tensors always have ``data_ptr() == 0``, so they fall back to
+    ``id(t)`` and remain per-object.
+    """
+    ptr = t.untyped_storage().data_ptr()
+    return ptr if ptr != 0 else id(t)
 
 
 class ActivationTracker:
@@ -202,7 +223,7 @@ class ActivationTracker:
         """
         tensors = _extract_tensors(obj)
         for t in tensors:
-            tid = id(t)
+            tid = _storage_key(t)
             self._live[tid] = _tensor_bytes(t)
             if tid not in self._refcounts:
                 self._refcounts[tid] = 0
@@ -222,9 +243,9 @@ class ActivationTracker:
         External inputs that are not in the live set are never incremented.
         """
         tensors = _extract_tensors(input)
-        self._pending_inputs[id(module)] = [id(t) for t in tensors]
+        self._pending_inputs[id(module)] = [_storage_key(t) for t in tensors]
         for t in tensors:
-            tid = id(t)
+            tid = _storage_key(t)
             if tid in self._live and tid not in self._graph_managed:
                 self._refcounts[tid] = self._refcounts.get(tid, 0) + 1
 
@@ -250,16 +271,16 @@ class ActivationTracker:
             self._update_per_layer(module, output_bytes_all)
             return
 
-        output_ids = {id(t) for t in output_tensors}
+        output_ids = {_storage_key(t) for t in output_tensors}
         input_ids = self._pending_inputs.pop(id(module), [])
-        output_bytes_new = sum(_tensor_bytes(t) for t in output_tensors if id(t) not in self._live)
+        output_bytes_new = sum(_tensor_bytes(t) for t in output_tensors if _storage_key(t) not in self._live)
 
         peak_during = sum(self._live.values()) + output_bytes_new
         if peak_during > self._peak_bytes:
             self._peak_bytes = peak_during
 
         for t in output_tensors:
-            tid = id(t)
+            tid = _storage_key(t)
             self._live[tid] = _tensor_bytes(t)
             if self._graph_consumer_counts is not None:
                 count = self._graph_consumer_counts.get(module_name, 0)

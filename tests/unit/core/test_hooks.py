@@ -847,3 +847,68 @@ def test_simple_model_sequential_regression() -> None:
     # Peak = 320 (linear1_out + relu_out coexist; linear2_out is 8).
     assert tracker.get_activation_memory() == 320
     tracker.detach()
+
+
+# ------------------------------------------------------------------
+#  Storage-key dedup — real tensors sharing storage
+# ------------------------------------------------------------------
+
+
+class _ViewModule(nn.Module):
+    """Leaf module returning a view of its input (same underlying storage)."""
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return x.view(x.size(0), -1)
+
+
+class _TransposeModule(nn.Module):
+    """Leaf module returning a transposed view of its input (same storage)."""
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return x.transpose(0, 1)
+
+
+@pytest.mark.parametrize("view_cls", [_ViewModule, _TransposeModule])
+def test_view_output_does_not_double_count_bytes(view_cls: type[nn.Module]) -> None:
+    """A module outputting a view of a live tensor shares its storage key.
+
+    The linear output (160 B) and its view alias the same storage, so the
+    peak must be 160 B — not 320 B, which would double-count the shared
+    storage.
+    """
+    model = nn.Sequential(nn.Linear(10, 20), view_cls())
+    tracker = ActivationTracker()
+    tracker.attach(model)
+
+    model(torch.randn(2, 10))
+
+    # linear: 2*20*4 = 160; the view shares the same storage -> no double count
+    assert tracker.get_activation_memory() == 160
+    tracker.detach()
+
+
+def test_meta_device_behavior_unchanged() -> None:
+    """On the meta device, accounting stays per-object (peak unchanged)."""
+    model = build_simple_model().to("meta")
+    tracker = ActivationTracker()
+    tracker.attach(model)
+
+    model(torch.empty(2, 10, device="meta"))
+
+    # Meta tensors have data_ptr() == 0, so storage dedup does not apply;
+    # the peak matches the CPU value (320 B).
+    assert tracker.get_activation_memory() == 320
+    tracker.detach()
+
+
+def test_meta_view_stays_per_object() -> None:
+    """On meta, views are counted per-object (no storage dedup)."""
+    model = nn.Sequential(nn.Linear(10, 20), _ViewModule()).to("meta")
+    tracker = ActivationTracker()
+    tracker.attach(model)
+
+    model(torch.empty(2, 10, device="meta"))
+
+    # linear 160 + view 160 counted separately on meta -> 320 (no dedup)
+    assert tracker.get_activation_memory() == 320
+    tracker.detach()
