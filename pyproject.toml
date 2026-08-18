@@ -114,8 +114,9 @@ indent-style = "space"
 typeCheckingMode = "standard"
 pythonVersion = "3.10"
 pythonPlatform = "Linux"
-venvPath = "."
-venv = ".venv"
+# No venvPath/venv here: pyright resolves the interpreter from PATH, and the
+# project venv is always first on PATH (uv run prepends .venv on the host and
+# /opt/venv in the devcontainer), so one config serves both environments.
 include = ["src", "tests"]
 exclude = ["**/__pycache__", "**/.venv", "**/build", "**/dist"]
 

@@ -1,15 +1,14 @@
 {
-  "$schema": "https://opencode.ai/config.json",
-  "share": "disabled",
-  "model": "opencode-go/kimi-k2.7-code",
-  "small_model": "opencode-go/kimi-k2.7-code",
-  "agent": {
-    "plan": {
-      "model": "opencode-go/kimi-k2.7-code"
-    }
-  },
-  "plugin": [
-    "opencode-gemini-auth@latest",
-    "oh-my-openagent@latest"
-  ]
+	"$schema": "https://opencode.ai/config.json",
+	"share": "disabled",
+	"model": "opencode-go/kimi-k2.7-code",
+	"small_model": "opencode-go/kimi-k2.7-code",
+	"agent": {
+		"plan": {
+			"model": "opencode-go/kimi-k2.7-code"
+		}
+	},
+	"plugin": [
+		"oh-my-openagent@latest"
+	]
 }

@@ -5,4 +5,4 @@ set -euo pipefail
 # container (/opt/venv). The standard pre-commit install hardcodes the
 # absolute path to the pre-commit binary, which breaks when switching between
 # the two environments.
-exec uv run pre-commit run --show-diff-on-failure --color=always
+exec uv run pre-commit run --show-diff-on-failure --color=always "$@"

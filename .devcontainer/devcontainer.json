@@ -5,12 +5,16 @@
 	"workspaceMount": "source=${localWorkspaceFolder},target=/workspace,type=bind,consistency=cached",
 	"remoteUser": "dev",
 	"updateRemoteUserUID": true,
-	"initializeCommand": "touch ${localEnv:HOME}/.netrc",
+	"features": {
+		"ghcr.io/devcontainers/features/github-cli:1": {}
+	},
+	"initializeCommand": "mkdir -p ${localEnv:HOME}/.cache/uv && touch ${localEnv:HOME}/.netrc",
 	"mounts": [
 		"source=${localEnv:HOME}/.netrc,target=/home/user/.netrc,type=bind,consistency=cached",
-		"source=vram-guard-venv,target=/workspace/.venv,type=volume"
+		"source=${localEnv:HOME}/.cache/uv,target=/opt/uv-cache,type=bind,consistency=cached"
 	],
-	"postCreateCommand": "uv sync --extra cpu && git config --local core.hooksPath .githooks && opencode --version && test -d /home/user/.cache/opencode/packages/oh-my-openagent@latest && test -n \"$(ls -A /home/user/.cache/opencode/packages/oh-my-openagent@latest)\" && test -d /home/user/.cache/opencode/packages/opencode-gemini-auth@latest && test -n \"$(ls -A /home/user/.cache/opencode/packages/opencode-gemini-auth@latest)\" && echo 'OpenCode ready. Run `opencode auth` to authenticate.'",
+	"postCreateCommand": "uv sync --extra cpu",
+	"postStartCommand": "bash .devcontainer/setup-gh-auth.sh; git config --local core.hooksPath .githooks",
 	"customizations": {
 		"vscode": {
 			"extensions": [
