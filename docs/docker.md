@@ -95,16 +95,15 @@ This is the core design: no runtime `chmod` is needed.
 
 `.devcontainer/devcontainer.json` builds the dev image, sets `remoteUser: dev`, and `updateRemoteUserUID: true` so file ownership matches the host.
 
-- Only `~/.netrc`, `~/.cache/uv`, and `~/.config/gh` are mounted (into `/home/user/.netrc`, `/opt/uv-cache`, and `/home/user/.config/gh`) — deliberately NOT `~/.ssh` (container isolation) and not `~/.gitconfig`. No volume is mounted at `/workspace/.venv`: the venv stays in the image at `/opt/venv` (see the base image notes), so a stale empty `.venv` never shadows host tooling.
 - The host `~/.cache/uv` is bind-mounted into `/opt/uv-cache` (the image's `UV_CACHE_DIR`) so the container reuses the host's uv wheel cache. The `initializeCommand` runs `mkdir -p` on the host cache dir first, so the mount never fails on a machine without one — an empty dir is created and uv populates it. uv's cache is lock-protected and platform-keyed, so sharing with the host is safe; on a macOS/Windows host the cached wheels simply don't match the Linux container and uv re-downloads. Image builds additionally use a build-time `--mount=type=cache` for `/opt/uv-cache`.
-- The host `~/.config/gh` is bind-mounted into `/home/user/.config/gh`, so the container's GitHub CLI reuses the host's `gh` authentication (`hosts.yml`) instead of requiring a separate `gh auth login` inside the container. The `initializeCommand` also pre-creates this host dir. Note the tradeoff: the container can read the host's GitHub token — acceptable for a dev container, but keep this in mind before mounting untrusted projects.
+- The host `~/.config/gh` is **not** mounted. Instead, `.devcontainer/setup-gh-auth.sh` — run from `postStartCommand` on every container start — bootstraps `gh` auth from the mounted host `~/.netrc`. Note the tradeoff: a token stored in `~/.netrc` is readable by anything in the container (the file is bind-mounted), so keep `~/.netrc` at `chmod 600` on the host and prefer a fine-grained PAT scoped to this repository.
 - Extensions: Ruff (`charliermarsh.ruff`), Even Better TOML (`tamasfe.even-better-toml`), Python (`ms-python.python`).
 - `postStartCommand` sets `core.hooksPath` to `.githooks` so the shared `uv run pre-commit` wrapper is used instead of a hardcoded-binary install. The pyright pre-commit hook is a `language: system` hook that runs `uv run pyright`: `[tool.pyright]` in `pyproject.toml` declares no `venvPath`/`venv`, so pyright resolves the interpreter from `PATH`, and `uv run` always puts the project venv first — `.venv` on the host, `/opt/venv` in the container — so the same config serves both environments.
 - Open in VS Code via **Dev Containers: Reopen in Container**.
 
 ### OpenCode and OMO
 
-The dev image ships with the OpenCode CLI (`opencode-ai`), Bun, and the two plugins declared in `opencode.jsonc` (`opencode-gemini-auth` and `oh-my-openagent`). Plugin packages are pre-cached under `/home/user/.cache/opencode/packages/`, so the first container launch does not need to download them.
+The dev image ships with the OpenCode CLI (`opencode-ai`), Bun, and the plugin declared in `opencode.jsonc` (`oh-my-openagent`). Plugin packages are pre-cached under `/home/user/.cache/opencode/packages/`, so the first container launch does not need to download them.
 
 - **Authentication is in-container only.** No host `~/.config/opencode/`, `~/.local/share/opencode/auth.json`, or `~/.omo/` config is mounted. Run `opencode auth` inside the container to authenticate (API-key providers; OAuth providers may need device-code or env-var auth instead).
 - **Only project-level OMO config is used.** The repo's `.omo/omo.jsonc` overrides any host `~/.omo/omo.jsonc`.

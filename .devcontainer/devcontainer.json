@@ -8,14 +8,13 @@
 	"features": {
 		"ghcr.io/devcontainers/features/github-cli:1": {}
 	},
-	"initializeCommand": "mkdir -p ${localEnv:HOME}/.cache/uv ${localEnv:HOME}/.config/gh && touch ${localEnv:HOME}/.netrc",
+	"initializeCommand": "mkdir -p ${localEnv:HOME}/.cache/uv && touch ${localEnv:HOME}/.netrc",
 	"mounts": [
 		"source=${localEnv:HOME}/.netrc,target=/home/user/.netrc,type=bind,consistency=cached",
-		"source=${localEnv:HOME}/.cache/uv,target=/opt/uv-cache,type=bind,consistency=cached",
-		"source=${localEnv:HOME}/.config/gh,target=/home/user/.config/gh,type=bind,consistency=cached"
+		"source=${localEnv:HOME}/.cache/uv,target=/opt/uv-cache,type=bind,consistency=cached"
 	],
 	"postCreateCommand": "uv sync --extra cpu",
-	"postStartCommand": "git config --local core.hooksPath .githooks",
+	"postStartCommand": "bash .devcontainer/setup-gh-auth.sh; git config --local core.hooksPath .githooks",
 	"customizations": {
 		"vscode": {
 			"extensions": [
