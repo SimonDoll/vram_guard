@@ -128,3 +128,54 @@ class TestMemoryBreakdown:
         assert bd.total == 100 + 100 + 200 + 50
         assert bd.peak_estimate == 400
         assert bd.per_layer_memory == {"0": 160, "1": 160}
+
+    def test_backward_peak_defaults_to_none(self) -> None:
+        bd = MemoryBreakdown()
+        assert bd.backward_peak is None
+
+    def test_peak_estimate_uses_backward_peak_when_larger(self) -> None:
+        bd = MemoryBreakdown(
+            parameters=100,
+            gradients=50,
+            optimizer_states=200,
+            optimizer_intermediates=50,
+            activations_forward=50,
+            activations_backward=50,
+            master_weights=10,
+            backward_peak=600,
+        )
+        # forward phase = 50 + 50 = 100; optimizer phase = 50 + 50 = 100;
+        # backward simulation = 600 → drives the peak.
+        expected = 100 + 10 + 200 + 600
+        assert bd.peak_estimate == expected
+
+    def test_peak_estimate_falls_back_to_old_formula_when_backward_peak_none(self) -> None:
+        bd = MemoryBreakdown(
+            parameters=100,
+            gradients=200,
+            optimizer_states=200,
+            optimizer_intermediates=100,
+            activations_forward=50,
+            activations_backward=50,
+            master_weights=10,
+            backward_peak=None,
+        )
+        # backward_peak is None → ignored; optimizer phase (200 + 100 = 300)
+        # drives the peak, matching the pre-T6 formula.
+        expected = 100 + 10 + 200 + 300
+        assert bd.peak_estimate == expected
+
+    def test_peak_estimate_ignores_zero_backward_peak(self) -> None:
+        bd = MemoryBreakdown(
+            parameters=100,
+            gradients=200,
+            optimizer_states=200,
+            optimizer_intermediates=100,
+            activations_forward=50,
+            activations_backward=50,
+            master_weights=10,
+            backward_peak=0,
+        )
+        # backward_peak == 0 contributes nothing; optimizer phase drives peak.
+        expected = 100 + 10 + 200 + 300
+        assert bd.peak_estimate == expected

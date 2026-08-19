@@ -13,8 +13,10 @@ from pathlib import Path
 import pytest
 import torch
 
+import vram_guard.core.profiler as profiler_module
 from vram_guard._types import BatchSchema, ProfileConfig, Report
 from vram_guard.capture import capture_batch_schema, create_batch_schema, save_sample_input
+from vram_guard.core.hooks import ActivationTracker
 from vram_guard.core.profiler import profile
 
 
@@ -25,6 +27,33 @@ def _assert_flops_or_note(report: Report) -> None:
     else:
         assert isinstance(flops, int)
         assert flops >= 0
+
+
+class _UntraceableFanOutModel(torch.nn.Module):
+    """Fan-out model whose forward branches on tensor data (untraceable).
+
+    The ``if h.sum() > 0`` branch on tensor data breaks
+    ``torch.fx.symbolic_trace``, so the tracker falls back to conservative
+    retention: the shared output is never freed mid-pass.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.shared = torch.nn.Linear(10, 20)
+        self.branch_a = torch.nn.Linear(20, 5)
+        self.branch_b = torch.nn.Linear(20, 5)
+
+    def forward(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        h = self.shared(x)
+        if h.sum() > 0:
+            return self.branch_a(h), self.branch_b(h)
+        return self.branch_a(h), self.branch_b(h)
+
+
+def build_untraceable_fan_out_model(config_path: str | None = None) -> torch.nn.Module:
+    """Factory for :class:`_UntraceableFanOutModel` (untraceable fan-out)."""
+    del config_path  # unused
+    return _UntraceableFanOutModel()
 
 
 # ------------------------------------------------------------------
@@ -42,6 +71,11 @@ class TestProfileSimpleModelMarkdown:
     def test_activations_are_positive(self, simple_profile_config: ProfileConfig) -> None:
         report: Report = profile(simple_profile_config)
         assert report.breakdown.activations_forward > 0
+
+    def test_backward_peak_is_880(self, simple_profile_config: ProfileConfig) -> None:
+        """build_simple_model's live-set backward peak is 880 (T9)."""
+        report: Report = profile(simple_profile_config)
+        assert report.breakdown.backward_peak == 880
 
     def test_formatted_output_is_markdown_table(self, simple_profile_config: ProfileConfig) -> None:
         report: Report = profile(simple_profile_config)
@@ -257,6 +291,84 @@ class TestProfileBackwardMode:
         assert breakdown["activations_backward"] > 0
         assert breakdown["activations_backward_pct"] == 15
 
+    def test_meta_mode_populates_backward_peak(self, simple_model_batch_schema: BatchSchema) -> None:
+        config = ProfileConfig(
+            model_factory="tests._fixtures:build_simple_model",
+            batch_schema=simple_model_batch_schema,
+            optimizer="adamw",
+            output_format="markdown",
+            backward_mode="meta",
+        )
+        report: Report = profile(config)
+        assert report.breakdown.backward_peak is not None
+        assert report.breakdown.backward_peak > 0
+
+    def test_markdown_includes_backward_peak_row(self, simple_model_batch_schema: BatchSchema) -> None:
+        config = ProfileConfig(
+            model_factory="tests._fixtures:build_simple_model",
+            batch_schema=simple_model_batch_schema,
+            optimizer="adamw",
+            output_format="markdown",
+            backward_mode="meta",
+        )
+        report: Report = profile(config)
+        assert report.formatted_output is not None
+        assert "| Backward Peak |" in report.formatted_output
+
+    def test_json_includes_backward_peak_key(self, simple_model_batch_schema: BatchSchema) -> None:
+        config = ProfileConfig(
+            model_factory="tests._fixtures:build_simple_model",
+            batch_schema=simple_model_batch_schema,
+            optimizer="adamw",
+            output_format="json",
+            backward_mode="meta",
+        )
+        report: Report = profile(config)
+        parsed = json.loads(report.formatted_output)  # type: ignore[arg-type]
+        assert "backward_peak" in parsed["breakdown"]
+        assert "backward_peak" in parsed["human_readable"]
+
+
+# ------------------------------------------------------------------
+# Non-uniform model — backward peak (T7)
+# ------------------------------------------------------------------
+
+
+class TestProfileNonuniformModel:
+    """End-to-end profiling of ``build_nonuniform_model`` — backward peak."""
+
+    def test_backward_peak_populated_and_exceeds_uniform_approximation(self) -> None:
+        config = ProfileConfig(
+            model_factory="tests._fixtures:build_nonuniform_model",
+            batch_schema={"shape": [2, 10], "dtype": "torch.float32"},
+            optimizer="adamw",
+            output_format="markdown",
+            backward_mode="meta",
+        )
+        report: Report = profile(config)
+        b = report.breakdown
+        # Live-set forward order (1: 512, 2: 8192) with per-layer gradients
+        # (2816, 16640, 266240, 41000) simulates a backward peak of 282880.
+        assert b.backward_peak is not None
+        assert b.backward_peak == 282_880
+        uniform_approximation = (b.activations_forward + b.gradients) // 2
+        assert b.backward_peak > uniform_approximation
+
+
+class TestProfileFallbackNote:
+    """Untraceable models report the dynamic-fallback note (T9)."""
+
+    def test_untraceable_fan_out_reports_fallback_note(self) -> None:
+        config = ProfileConfig(
+            model_factory="tests.integration.test_profiler:build_untraceable_fan_out_model",
+            batch_schema={"shape": [2, 10], "dtype": "torch.float32"},
+            optimizer="adamw",
+            output_format="markdown",
+            backward_mode="meta",
+        )
+        report: Report = profile(config)
+        assert any("dynamic fallback" in note for note in report.notes)
+
 
 class TestProfileBackwardCpuMixedPrecision:
     """``backward_mode="cpu"`` combined with ``mixed_precision`` must succeed."""
@@ -428,7 +540,19 @@ class TestProfileSampleMode:
 
 
 class TestProfileGradientCheckpointing:
-    def test_checkpointed_model_has_lower_activations(self, simple_model_batch_schema: BatchSchema) -> None:
+    def test_checkpointed_model_counts_transient_block_activations(
+        self, simple_model_batch_schema: BatchSchema
+    ) -> None:
+        """Checkpoint-scope accounting counts the segment's transient internals.
+
+        The checkpointed model's forward peak (560 B: the pre-block stem
+        activation (2,10)=80 plus the block's three internal (2,20)=160 B
+        outputs) includes the activations the segment genuinely materializes;
+        they are released when the segment completes, so checkpointing no
+        longer lowers the forward peak — the savings move to the backward
+        estimate.  The baseline simple model peaks at 320 B.  Both values are
+        deterministic because the profiler runs on the meta device.
+        """
         baseline_config = ProfileConfig(
             model_factory="tests._fixtures:build_simple_model",
             batch_schema=simple_model_batch_schema,
@@ -444,7 +568,14 @@ class TestProfileGradientCheckpointing:
         )
         baseline_report = profile(baseline_config)
         checkpointed_report = profile(checkpointed_config)
-        assert checkpointed_report.breakdown.activations_forward < baseline_report.breakdown.activations_forward
+        assert checkpointed_report.breakdown.activations_forward == 560
+        assert baseline_report.breakdown.activations_forward == 320
+        # The saved-tensor estimate re-runs the model's forward, so the real
+        # checkpoint shadows the segment's internal saves: 800 B = input 80 +
+        # stem weight 400 + boundary 80 + segment output (saved by head) 160 +
+        # head weight 80.  Without the checkpoint those internals would add
+        # 2720 B (see the unit tests in test_backward.py).
+        assert checkpointed_report.breakdown.activations_backward == 800
 
 
 class TestProfileSchemaWithPrimitives:
@@ -547,8 +678,6 @@ class TestProfileSinglePass:
         self, simple_model_batch_schema: BatchSchema, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """``profile()`` invokes the meta forward pass exactly once."""
-        import vram_guard.core.profiler as profiler_module
-
         calls: list[object] = []
         original = profiler_module._run_forward
 
@@ -570,9 +699,6 @@ class TestProfileSinglePass:
         self, simple_model_batch_schema: BatchSchema, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """Per-layer activation values reflect ONE forward pass (no double-count)."""
-        import vram_guard.core.profiler as profiler_module
-        from vram_guard.core.hooks import ActivationTracker
-
         created: list[ActivationTracker] = []
 
         class RecordingTracker(ActivationTracker):

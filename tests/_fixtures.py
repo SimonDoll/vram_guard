@@ -161,3 +161,124 @@ def build_checkpointed_model(config_path: str | None = None) -> nn.Module:
     """
     del config_path  # unused
     return _CheckpointedModel()
+
+
+# ------------------------------------------------------------------
+#  Residual block — skip connection topology
+# ------------------------------------------------------------------
+
+
+class _ResidualBlock(nn.Module):
+    """Residual block: ``x + Linear2(ReLU(Linear1(x)))``.
+
+    The input ``x`` feeds both the MLP path and the skip connection.
+    This exercises graph-managed refcounting: ``linear1`` output is
+    consumed by ``relu`` (1 consumer), ``relu`` output by ``linear2``
+    (1 consumer), and ``linear2`` output by the ``add`` call_function
+    (0 call_module consumers).
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.linear1 = nn.Linear(10, 20)
+        self.relu = nn.ReLU()
+        self.linear2 = nn.Linear(20, 10)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return x + self.linear2(self.relu(self.linear1(x)))
+
+
+def build_residual_model(config_path: str | None = None) -> nn.Module:
+    """Return a residual block with a skip connection.
+
+    The skip connection adds the input directly to the output of a
+    two-layer MLP.  The *config_path* argument is accepted for signature
+    compatibility with :func:`vram_guard.builder.build_model` but is ignored.
+    """
+    del config_path  # unused
+    return _ResidualBlock()
+
+
+# ------------------------------------------------------------------
+#  Multi-head attention — ViT-like fan-out topology
+# ------------------------------------------------------------------
+
+
+class _MultiHeadAttentionModel(nn.Module):
+    """Small ViT-like model with multi-head self-attention.
+
+    The embedding output feeds three projection heads (``q_proj``,
+    ``k_proj``, ``v_proj``), creating a fan-out of 3 consumers.  This
+    exercises graph-managed refcounting: the embedding tensor stays alive
+    through all three consumers before being freed.
+
+    Expects a 3D input ``(batch, seq_len, features)``; the attention
+    computation splits the projections into ``num_heads`` heads of
+    ``head_dim`` features each.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.embed = nn.Linear(16, 16)
+        self.q_proj = nn.Linear(16, 16)
+        self.k_proj = nn.Linear(16, 16)
+        self.v_proj = nn.Linear(16, 16)
+        self.out_proj = nn.Linear(16, 16)
+        self.num_heads = 4
+        self.head_dim = 4
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        x = self.embed(x)
+        q = self.q_proj(x)
+        k = self.k_proj(x)
+        v = self.v_proj(x)
+        # Split into num_heads heads and run scaled dot-product attention.
+        # Shape-unpacking q.shape exercises metadata introspection: the
+        # consumer graph must not count it as a consumer of q_proj.
+        b, s, _ = q.shape
+        q = q.view(b, s, self.num_heads, self.head_dim).transpose(1, 2)
+        k = k.view(b, s, self.num_heads, self.head_dim).transpose(1, 2)
+        v = v.view(b, s, self.num_heads, self.head_dim).transpose(1, 2)
+        scores = torch.matmul(q, k.transpose(-2, -1)) / (self.head_dim**0.5)
+        weights = torch.softmax(scores, dim=-1)
+        attn = torch.matmul(weights, v).transpose(1, 2).reshape(b * s, -1)
+        return self.out_proj(attn)
+
+
+def build_multi_head_attention_model(config_path: str | None = None) -> nn.Module:
+    """Return a small ViT-like model with multi-head self-attention.
+
+    Uses explicit Q/K/V projections and manual scaled dot-product attention
+    over ``num_heads=4`` heads.  Expects a 3D input ``(batch, seq_len,
+    features)``.  The *config_path* argument is accepted for signature
+    compatibility with :func:`vram_guard.builder.build_model` but is ignored.
+    """
+    del config_path  # unused
+    return _MultiHeadAttentionModel()
+
+
+# ------------------------------------------------------------------
+#  Non-uniform layers — backward peak simulation
+# ------------------------------------------------------------------
+
+
+def build_nonuniform_model(config_path: str | None = None) -> nn.Module:
+    """Return a four-layer MLP with deliberately non-uniform layer sizes.
+
+    ``Linear(10, 64) -> Linear(64, 64) -> Linear(64, 1024) ->
+    Linear(1024, 10)``.  Layer 2 expands to 1024 features, so on a ``(2, 10)``
+    input its output activation (``2 * 1024 * 4 = 8192`` B) is 16x larger than
+    layers 0/1 (``2 * 64 * 4 = 512`` B each) and 102x larger than layer 3
+    (``2 * 10 * 4 = 80`` B).  The backward-pass simulation must therefore
+    report a peak above the uniform approximation ``(A + G) // 2``.
+
+    The *config_path* argument is accepted for signature compatibility with
+    :func:`vram_guard.builder.build_model` but is ignored.
+    """
+    del config_path  # unused
+    return nn.Sequential(
+        nn.Linear(10, 64),
+        nn.Linear(64, 64),
+        nn.Linear(64, 1024),
+        nn.Linear(1024, 10),
+    )

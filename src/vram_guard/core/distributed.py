@@ -7,6 +7,7 @@ noted.
 
 from __future__ import annotations
 
+import dataclasses
 from enum import Enum
 from typing import TYPE_CHECKING
 
@@ -129,8 +130,6 @@ def apply_sharding(
         # DeepSpeed allocates small communication buffers for optimizer-state
         # and gradient aggregation.
         per_device["optimizer_states"] = per_device["optimizer_states"] + _COMMUNICATION_BUFFER_BYTES
-
-    import dataclasses
 
     return dataclasses.replace(
         breakdown,

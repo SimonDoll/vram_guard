@@ -3,12 +3,43 @@
 Provides :class:`ActivationTracker`, which registers forward hooks on every
 leaf module of a :class:`torch.nn.Module` and tracks peak activation memory.
 
-The tracker uses a liveness-based approximation: it maintains the set of
-tensors that are still alive during the forward pass and records the maximum
-live memory observed at any leaf module. This is closer to the true peak than
-summing every output, but it is still an approximation: it only tracks
-leaf-module inputs/outputs, and in non-sequential topologies where one output
-is consumed by many later modules it may be conservative.
+The tracker uses a reference-counted liveness approximation: it maintains a
+set of tensors that are still alive during the forward pass and records the
+maximum live memory observed at any leaf module. Each tensor in the live set
+carries a reference count; the count is incremented when a downstream consumer
+declares intent (pre-hook) and decremented when the consumer finishes without
+the tensor in its output. The tensor is freed only when its refcount reaches
+zero.
+
+When an optional consumer graph is available (built from
+``torch.fx.symbolic_trace``), the tracker initialises each output's refcount
+to the exact number of downstream consumers.  The pre-hook skips incrementing
+for graph-managed tensors, so each consumer's post-hook decrement brings the
+refcount one step closer to zero.  This gives correct liveness for fan-out
+topologies (e.g. residual connections, multi-head attention) where the dynamic
+fallback would free a shared tensor too early.
+
+Without a consumer graph the tracker uses a conservative fallback: input
+tensors are never freed mid-pass, so every live tensor is retained until the
+end of the forward.  This yields a conservative upper bound on peak
+activation memory — shared fan-out tensors cannot be freed before their later
+consumers — at the cost of overcounting for sequential topologies.  The
+:attr:`used_fallback` property reports whether the last :meth:`attach`
+produced no consumer graph, and :meth:`finalize_forward` clears the per-run
+live state after a forward pass.
+
+The live set is keyed by *storage identity* (see :func:`_storage_key`), so
+views that alias the same underlying storage (``view``, ``transpose``,
+slices) are counted once instead of once per tensor object.  Storage dedup
+applies to real tensors only: meta tensors always report ``data_ptr() == 0``
+and fall back to per-object identity, so accounting on the meta device is
+unchanged.  A known caveat is that in-place ops on shared storage mutate the
+bytes of every aliased view simultaneously; the tracker reflects the storage
+as a single live entry.
+
+Additionally, ``_forward_order`` records ``(module_name, activation_bytes)``
+for every leaf module in execution order, providing a reproducible trace of
+the forward pass.
 """
 
 from __future__ import annotations
@@ -18,6 +49,8 @@ from typing import Any
 import torch
 from torch import nn
 from torch.utils.hooks import RemovableHandle
+
+from vram_guard.core.dag import build_consumer_graph
 
 
 def _extract_tensors(obj: object) -> list[torch.Tensor]:
@@ -35,15 +68,15 @@ def _extract_tensors(obj: object) -> list[torch.Tensor]:
     if isinstance(obj, torch.Tensor):
         return [obj]
     if isinstance(obj, tuple | list):
-        result: list[torch.Tensor] = []
+        list_result: list[torch.Tensor] = []
         for item in obj:
-            result.extend(_extract_tensors(item))
-        return result
+            list_result.extend(_extract_tensors(item))
+        return list_result
     if isinstance(obj, dict):
-        result: list[torch.Tensor] = []
+        dict_result: list[torch.Tensor] = []
         for value in obj.values():
-            result.extend(_extract_tensors(value))
-        return result
+            dict_result.extend(_extract_tensors(value))
+        return dict_result
     return []
 
 
@@ -52,15 +85,31 @@ def _tensor_bytes(t: torch.Tensor) -> int:
     return t.numel() * t.element_size()
 
 
+def _storage_key(t: torch.Tensor) -> int:
+    """Return a stable identity for *t*'s storage, falling back to object id.
+
+    Real tensors that are views of the same storage share a ``data_ptr()``,
+    so keying the live set by storage identity lets aliased views be counted
+    once.  Meta tensors always have ``data_ptr() == 0``, so they fall back to
+    ``id(t)`` and remain per-object.
+    """
+    ptr = t.untyped_storage().data_ptr()
+    return ptr if ptr != 0 else id(t)
+
+
+# allow: SIZE_OK — single cohesive ActivationTracker class + helpers; the
+# dag-tensor-lifetime plan's serial hooks.py lane (T7/T8/T9) keeps adding to
+# this file, and splitting is a separate refactor task outside that scope.
 class ActivationTracker:
     """Tracks peak activation memory during a forward pass.
 
     The tracker uses a forward pre-hook to record each leaf module's input
     tensor IDs and a forward post-hook to update a live set of output tensors.
-    The peak is computed as the live memory plus any new output bytes produced
-    by the module. Inputs that are not also present in the outputs are freed
-    (removed from the live set), while identity/residual pass-through tensors
-    stay alive.
+    Reference counts track how many downstream consumers still need each live
+    tensor; a tensor is freed only when its refcount reaches zero.
+
+    :attr:`_forward_order` records ``(module_name, activation_bytes)`` for
+    every leaf module in execution order.
 
     Example::
 
@@ -69,6 +118,7 @@ class ActivationTracker:
         tracker.attach(model)
         model(torch.empty(1, 10))
         print(tracker.get_activation_memory())  # peak activation bytes
+        print(tracker._forward_order)           # [(name, bytes), ...]
         tracker.detach()
     """
 
@@ -76,12 +126,19 @@ class ActivationTracker:
         """Initialize an activation tracker."""
         self._peak_bytes: int = 0
         self._live: dict[int, int] = {}
+        self._refcounts: dict[int, int] = {}
         self._pending_inputs: dict[int, list[int]] = {}
         self._per_layer: dict[str, int] = {}
         self._handles: list[RemovableHandle] = []
         self._module_name_map: dict[int, str] = {}
         self._all_module_names: dict[int, str] = {}
         self._checkpointed_names: set[str] = set()
+        self._forward_order: list[tuple[str, int]] = []
+        self._graph_consumer_counts: dict[str, int] | None = None
+        self._graph_managed: set[int] = set()
+        self._tid_to_module: dict[int, str] = {}
+        self._peak_live_by_module: dict[str, int] = {}
+        self._checkpoint_scopes: list[set[int]] = []
 
     # ------------------------------------------------------------------
     #  Public API
@@ -95,11 +152,17 @@ class ActivationTracker:
         hooks are removed and accumulated state is reset before re-attaching.
         Both a forward pre-hook and a forward hook are registered for each leaf.
 
+        If ``torch.fx.symbolic_trace`` succeeds, a consumer graph is built
+        and stored for use in the post-hook.  Tracing failures (dynamic
+        control flow, graph breaks) silently fall back to dynamic refcounting.
+
         Args:
             model: The PyTorch module to instrument.
         """
         self.detach()
         self.reset()
+
+        self._graph_consumer_counts = build_consumer_graph(model)
 
         for name, module in model.named_modules():
             self._all_module_names[id(module)] = name
@@ -119,6 +182,8 @@ class ActivationTracker:
         self._handles.clear()
         self._module_name_map.clear()
         self._pending_inputs.clear()
+        self._graph_managed.clear()
+        self._checkpoint_scopes.clear()
 
     def get_activation_memory(self) -> int:
         """Return the peak activation memory observed in bytes.
@@ -128,13 +193,60 @@ class ActivationTracker:
         """
         return self._peak_bytes
 
+    @property
+    def used_fallback(self) -> bool:
+        """Return True when the last :meth:`attach` produced no consumer graph.
+
+        When True, the tracker ran in conservative-fallback mode: input
+        tensors were retained until the end of the forward, so
+        :meth:`get_activation_memory` is a conservative upper bound.
+        """
+        return self._graph_consumer_counts is None
+
     def reset(self) -> None:
         """Clear accumulated activation state, keeping hooks attached."""
         self._peak_bytes = 0
         self._live.clear()
+        self._refcounts.clear()
         self._pending_inputs.clear()
         self._per_layer.clear()
         self._checkpointed_names.clear()
+        self._forward_order.clear()
+        self._graph_managed.clear()
+        self._tid_to_module.clear()
+        self._peak_live_by_module.clear()
+        self._checkpoint_scopes.clear()
+
+    def finalize_forward(self) -> None:
+        """Clear per-run live state after a forward pass.
+
+        Clears ``_live``, ``_refcounts``, ``_pending_inputs``,
+        ``_graph_managed``, and ``_checkpoint_scopes`` so a new forward run
+        starts from a clean slate.  ``_peak_bytes`` and
+        ``per_layer_memory`` are preserved — they accumulate across runs.
+        ``_forward_order`` is intentionally NOT cleared here; per-run
+        forward-order scoping is a separate concern.
+        """
+        self._live.clear()
+        self._refcounts.clear()
+        self._pending_inputs.clear()
+        self._graph_managed.clear()
+        self._checkpoint_scopes.clear()
+
+    def run_forward_order(self) -> list[tuple[str, int]]:
+        """Return and consume the current forward-order trace.
+
+        Returns a copy of ``_forward_order`` — the ``(module_name,
+        activation_bytes)`` entries recorded during the most recent forward
+        run — and clears it, so each invocation consumes exactly one forward
+        run.  Also calls :meth:`finalize_forward` to drop any live tensors
+        whose only consumers were non-module nodes.  A second call returns
+        ``[]``.
+        """
+        order = list(self._forward_order)
+        self._forward_order.clear()
+        self.finalize_forward()
+        return order
 
     def per_layer_memory(self) -> dict[str, int]:
         """Return a mapping from module name to accumulated output bytes.
@@ -146,57 +258,250 @@ class ActivationTracker:
         """
         return dict(self._per_layer)
 
+    def per_layer_live_at_peak(self) -> list[tuple[str, int]]:
+        """Return per-module activation bytes live at the forward peak.
+
+        Returns a list of ``(module_name, activation_bytes)`` pairs captured
+        when the tracker's peak was last raised — the live set at that
+        moment grouped by producer module, in forward execution order (the
+        order in which the producers' outputs entered the live set).
+        ``sum(bytes)`` equals :meth:`get_activation_memory` (best-effort; see
+        the dedup note in :meth:`_peak_hook`).  Unlike
+        :meth:`run_forward_order`, this does NOT consume forward order.
+        Checkpointed modules are included when their transient activations
+        are live at the peak (see :meth:`begin_checkpoint_block`); those
+        activations are released when the checkpointed block completes.
+
+        The execution-order contract matters: callers such as
+        :func:`vram_guard.core.backward_peak.compute_backward_peak` walk the
+        list in reverse to simulate the backward pass, so the ordering must
+        reflect producer execution order, not name order.
+        """
+        return list(self._peak_live_by_module.items())
+
     def mark_checkpointed(self, module: nn.Module) -> None:
         """Mark *module* and its descendants as gradient-checkpointed.
 
-        Checkpointed leaf modules do not contribute their output activations
-        to the live set, because those activations are recomputed during the
-        backward pass instead of being retained.
+        Checkpointed leaf modules contribute their output activations to the
+        live set *transiently*: the block's forward materializes them, so
+        they count toward the forward peak, and they are released by
+        :meth:`end_checkpoint_block` when the block completes (the backward
+        pass recomputes them).  Checkpointed leaves never decrement their
+        inputs — the block's boundary input is retained for the backward
+        recompute.
         """
         name = self._all_module_names.get(id(module))
         if name is not None:
             self._checkpointed_names.add(name)
 
     def add_live_tensors(self, obj: object) -> None:
-        """Add tensors from *obj* to the live set and update the peak."""
+        """Add tensors from *obj* to the live set and update the peak.
+
+        New tensors are added with a refcount of zero; downstream consumers
+        will increment the refcount via the pre-hook when they declare intent
+        to use them.  When a checkpoint scope is active, the added tensors
+        are also registered in that scope (they belong to the checkpointed
+        block and will be released by :meth:`end_checkpoint_block`).
+        """
         tensors = _extract_tensors(obj)
         for t in tensors:
-            self._live[id(t)] = _tensor_bytes(t)
+            tid = _storage_key(t)
+            # Never shrink an existing live entry: a view of an already-live
+            # storage (slicing, ``narrow``, chunk heads) reports fewer bytes
+            # than the storage it aliases, which is still fully allocated.
+            self._live[tid] = max(self._live.get(tid, 0), _tensor_bytes(t))
+            if tid not in self._refcounts:
+                self._refcounts[tid] = 0
+        if self._checkpoint_scopes:
+            self._checkpoint_scopes[-1].update(_storage_key(t) for t in tensors)
         peak = sum(self._live.values())
         if peak > self._peak_bytes:
             self._peak_bytes = peak
+
+    def begin_checkpoint_block(self) -> None:
+        """Push a new checkpoint scope onto the tracker's scope stack.
+
+        Called by the patched ``torch.utils.checkpoint`` before a
+        checkpointed segment runs.  While the scope is active, every output
+        of a checkpointed leaf module — and every tensor added via
+        :meth:`add_live_tensors` — is registered in the scope instead of
+        being held for the whole forward pass: the segment's internal
+        activations are materialized during the segment's forward, so they
+        count toward the forward peak, but they are released when the
+        segment completes because the backward pass recomputes them.
+        Checkpointed leaves do NOT decrement their inputs while a scope is
+        active: the segment's boundary input is retained for the backward
+        recompute.  Nested checkpoint calls (a checkpoint inside a
+        checkpoint) simply push further scopes.
+        """
+        self._checkpoint_scopes.append(set())
+
+    def end_checkpoint_block(self, result: object) -> None:
+        """Pop the innermost checkpoint scope and release its internals.
+
+        Called by the patched ``torch.utils.checkpoint`` after a checkpointed
+        segment's forward completes.  Removes every activation registered in
+        the innermost scope from the live set and the refcount map (they are
+        recomputed during backward), then re-adds the segment's *boundary
+        output* via :meth:`add_live_tensors` — real gradient checkpointing
+        retains the segment output as a saved tensor for the backward pass,
+        so it stays live (and is registered in the enclosing scope, if any,
+        for nested blocks).  Calling this without an active scope is a no-op
+        for the release step; the result is still added to the live set.
+        """
+        if not self._checkpoint_scopes:
+            self.add_live_tensors(result)
+            return
+        scope = self._checkpoint_scopes.pop()
+        for tid in scope:
+            self._live.pop(tid, None)
+            self._refcounts.pop(tid, None)
+            self._graph_managed.discard(tid)
+        self.add_live_tensors(result)
 
     # ------------------------------------------------------------------
     #  Internal
     # ------------------------------------------------------------------
 
     def _peak_pre_hook(self, module: nn.Module, input: tuple[Any, ...]) -> None:
-        """Forward pre-hook callback — records input tensor IDs."""
-        self._pending_inputs[id(module)] = [id(t) for t in _extract_tensors(input)]
+        """Forward pre-hook callback — records input tensor IDs and increments refcounts.
+
+        When a consumer graph is available, refcount increments are skipped for
+        graph-managed tensors (the graph already accounts for all consumers).
+        External inputs that are not in the live set are never incremented.
+        """
+        tensors = _extract_tensors(input)
+        self._pending_inputs[id(module)] = [_storage_key(t) for t in tensors]
+        for t in tensors:
+            tid = _storage_key(t)
+            if tid in self._live and tid not in self._graph_managed:
+                self._refcounts[tid] = self._refcounts.get(tid, 0) + 1
 
     def _peak_hook(self, module: nn.Module, _input: object, output: object) -> None:
-        """Forward hook callback — updates live set and peak."""
+        """Forward hook callback — updates live set, refcounts, and peak.
+
+        When a consumer graph is available, output refcounts are initialized
+        from the graph's consumer counts (the full count, not count minus
+        one).  The pre-hook skips incrementing for graph-managed tensors, so
+        each consumer's post-hook decrement brings the refcount one step
+        closer to zero.  The tensor is freed only when the refcount reaches
+        zero — after *all* N consumers have processed it.  Outputs with
+        non-module consumers (``torch.cat``, ``+``, ...) have no hook to
+        decrement: pure non-module consumers keep the count at zero, and
+        mixed module+non-module consumers are counted one higher (see
+        :func:`vram_guard.core.dag.build_consumer_graph`), so such tensors
+        are retained until the end of the forward pass.
+
+        Without a graph, input tensors are retained until the end of the
+        forward (conservative upper bound): the input-cleanup loop is
+        skipped entirely, so shared fan-out tensors cannot be freed before
+        their later consumers.
+        """
         output_tensors = _extract_tensors(output)
         output_bytes_all = sum(_tensor_bytes(t) for t in output_tensors)
 
+        module_name = self._module_name_map.get(id(module), "unknown")
+        self._forward_order.append((module_name, output_bytes_all))
+
         if self._is_checkpointed(module):
+            # Checkpointed leaves contribute their outputs to the live set
+            # TRANSIENTLY: the segment's forward materializes them, so they
+            # count toward the forward peak, and they are registered in the
+            # innermost checkpoint scope so that end_checkpoint_block()
+            # releases them when the segment completes (the backward pass
+            # recomputes them).  Their *inputs* are intentionally NOT
+            # decremented here, matching real gradient checkpointing: the
+            # segment's boundary input is retained for the backward recompute,
+            # and each internal activation stays live for the whole segment
+            # (the segment function's Python frame holds every local until it
+            # returns).  Only the pending-input entry is consumed, keeping
+            # per-run state clean.
+            self._pending_inputs.pop(id(module), None)
+            output_bytes_new = sum(_tensor_bytes(t) for t in output_tensors if _storage_key(t) not in self._live)
+
+            peak_during = sum(self._live.values()) + output_bytes_new
+            new_peak = peak_during > self._peak_bytes
+            if new_peak:
+                self._peak_bytes = peak_during
+
+            for t in output_tensors:
+                tid = _storage_key(t)
+                # Never shrink an existing live entry (see the normal path).
+                self._live[tid] = max(self._live.get(tid, 0), _tensor_bytes(t))
+                self._tid_to_module[tid] = module_name
+                if self._checkpoint_scopes:
+                    self._checkpoint_scopes[-1].add(tid)
+                if self._graph_consumer_counts is not None:
+                    count = self._graph_consumer_counts.get(module_name, 0)
+                    self._refcounts[tid] = count
+                    self._graph_managed.add(tid)
+                elif tid not in self._refcounts:
+                    self._refcounts[tid] = 0
+
+            # Snapshot the live set grouped by producer module at the new
+            # peak (same invariant as the normal path: taken after the
+            # current module's output joined ``_live``; the max-guard keeps
+            # every entry at its storage's full footprint).
+            if new_peak:
+                self._peak_live_by_module = {}
+                for tid, bytes_ in self._live.items():
+                    producer = self._tid_to_module.get(tid, "unknown")
+                    self._peak_live_by_module[producer] = self._peak_live_by_module.get(producer, 0) + bytes_
+
             self._update_per_layer(module, output_bytes_all)
             return
 
-        output_ids = {id(t) for t in output_tensors}
-        output_bytes_new = sum(_tensor_bytes(t) for t in output_tensors if id(t) not in self._live)
+        output_ids = {_storage_key(t) for t in output_tensors}
+        input_ids = self._pending_inputs.pop(id(module), [])
+        output_bytes_new = sum(_tensor_bytes(t) for t in output_tensors if _storage_key(t) not in self._live)
 
         peak_during = sum(self._live.values()) + output_bytes_new
-        if peak_during > self._peak_bytes:
+        new_peak = peak_during > self._peak_bytes
+        if new_peak:
             self._peak_bytes = peak_during
 
         for t in output_tensors:
-            self._live[id(t)] = _tensor_bytes(t)
+            tid = _storage_key(t)
+            # Never shrink an existing live entry: a module may output a view
+            # of an already-live storage (attention heads, pooling, slicing),
+            # which reports fewer bytes than the still-fully-allocated
+            # storage it aliases.  ``max`` keeps the storage's full footprint.
+            self._live[tid] = max(self._live.get(tid, 0), _tensor_bytes(t))
+            self._tid_to_module[tid] = module_name
+            if self._graph_consumer_counts is not None:
+                count = self._graph_consumer_counts.get(module_name, 0)
+                # The pre-hook skips incrementing for graph-managed tensors,
+                # so we set the full consumer count.  Each consumer's
+                # post-hook decrements by one; the tensor is freed when the
+                # refcount reaches zero after the last consumer.
+                self._refcounts[tid] = count
+                self._graph_managed.add(tid)
+            elif tid not in self._refcounts:
+                self._refcounts[tid] = 0
 
-        input_ids = self._pending_inputs.pop(id(module), [])
-        for input_id in input_ids:
-            if input_id not in output_ids and input_id in self._live:
-                del self._live[input_id]
+        # Snapshot the live set grouped by producer module at the new peak.
+        # Taken AFTER the current module's output joined ``_live`` and BEFORE
+        # the input cleanup below, so that
+        # ``sum(_peak_live_by_module.values()) == _peak_bytes`` at this moment
+        # (the peak was computed from the pre-cleanup live set).  The max-guard
+        # above keeps every live entry at its storage's full footprint, so a
+        # storage-deduped view cannot shrink an entry between the peak
+        # computation and this snapshot; the invariant holds exactly.
+        if new_peak:
+            self._peak_live_by_module = {}
+            for tid, bytes_ in self._live.items():
+                producer = self._tid_to_module.get(tid, "unknown")
+                self._peak_live_by_module[producer] = self._peak_live_by_module.get(producer, 0) + bytes_
+
+        if self._graph_consumer_counts is not None:
+            for input_id in input_ids:
+                if input_id not in output_ids and input_id in self._live:
+                    refcount = self._refcounts.get(input_id, 1)
+                    if refcount <= 1:
+                        del self._live[input_id]
+                        self._refcounts.pop(input_id, None)
+                    else:
+                        self._refcounts[input_id] = refcount - 1
 
         self._update_per_layer(module, output_bytes_all)
 

@@ -90,6 +90,35 @@ def gradient_memory(model: nn.Module, dtype: torch.dtype | None = None) -> int:
     return sum(p.numel() * _dtype_bytes(dtype) for p in model.parameters() if p.requires_grad)
 
 
+def per_layer_gradient_memory(model: nn.Module, dtype: torch.dtype | None = None) -> dict[str, int]:
+    """Compute per-layer gradient memory in bytes.
+
+    Maps each trainable parameter to the module that directly owns it (via
+    :func:`_owning_module`) and sums its gradient bytes per module. This is
+    the per-layer companion to :func:`gradient_memory`, which returns a
+    single total.
+
+    Args:
+        model: A PyTorch module (typically on the ``meta`` device).
+        dtype: Optional dtype to assume for gradient memory. When ``None``,
+            the actual dtype of each parameter is used.
+
+    Returns:
+        A dictionary mapping owning module names to gradient bytes. Only
+        parameters with ``requires_grad=True`` are counted. Empty when the
+        model has no trainable parameters.
+    """
+    module_names = {id(module): name for name, module in model.named_modules()}
+    per_layer: dict[str, int] = {}
+    for name, p in model.named_parameters():
+        if not p.requires_grad:
+            continue
+        owner_name = module_names[id(_owning_module(model, name))]
+        bytes = p.numel() * (p.element_size() if dtype is None else _dtype_bytes(dtype))
+        per_layer[owner_name] = per_layer.get(owner_name, 0) + bytes
+    return per_layer
+
+
 def master_weights_memory(model: nn.Module) -> int:
     """Compute float32 master-weight memory for mixed-precision training.
 

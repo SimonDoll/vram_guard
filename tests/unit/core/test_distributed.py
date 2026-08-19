@@ -14,6 +14,7 @@ from vram_guard.core.distributed import (
     apply_sharding,
     parse_distributed_strategy,
 )
+from vram_guard.core.engine import memory_breakdown
 
 # ---------------------------------------------------------------------------
 # Parsing
@@ -166,8 +167,6 @@ def test_cluster_total_multiplies_per_device_total() -> None:
 
 
 def test_memory_breakdown_zero_3_parameter_memory_scaled() -> None:
-    from vram_guard.core.engine import memory_breakdown
-
     with init_meta_weights():
         model = nn.Linear(10, 20)
     # Total params: 220 floats * 4 = 880 bytes.
@@ -179,8 +178,6 @@ def test_memory_breakdown_zero_3_parameter_memory_scaled() -> None:
 
 
 def test_memory_breakdown_none_strategy_ignores_world_size() -> None:
-    from vram_guard.core.engine import memory_breakdown
-
     with init_meta_weights():
         model = nn.Linear(10, 20)
     bd = memory_breakdown(model, distributed_strategy="none", world_size=4)

@@ -80,11 +80,39 @@ stored in their own representation regardless of the parameter dtype.
 
 ### Activations (forward)
 
-Measured by `ActivationTracker`, which registers forward hooks on every leaf module (a module with no children, found via `named_modules()` + `len(list(module.children())) == 0`) and accumulates `numel() * element_size()` of each output tensor. It handles single tensors, tuple/list of tensors, and nested dict outputs via the recursive `_extract_tensors`. A per-layer breakdown is available through `per_layer_memory()` and surfaced via `vguard profile --per-layer` — see [per-layer-and-peft.md](per-layer-and-peft.md).
+Measured by `ActivationTracker`, which registers forward hooks on every leaf module (a module with no children, found via `named_modules()` + `len(list(module.children())) == 0`) and tracks the *lifetime* of each output tensor instead of summing every output. Each tensor carries a reference count equal to the number of downstream leaf modules that consume it. A tensor is live only while its refcount is above zero; once the last consumer has processed it, it is freed from the live set. The reported `activations_forward` is the peak coexistence of live tensors across the forward pass, not the sum of all outputs. This matters for branching topologies: in a residual or attention model, a shared tensor (a skip-connection input, a query/key/value projection) is counted once while it feeds multiple consumers, not once per consumer.
+
+The tracker handles single tensors, tuple/list of tensors, and nested dict outputs via the recursive `_extract_tensors`. A per-layer breakdown is available through `per_layer_memory()` and surfaced via `vguard profile --per-layer`; see [per-layer-and-peft.md](per-layer-and-peft.md).
+
+#### Consumer counting
+
+By default the tracker counts consumers dynamically. Each module's pre-hook increments the refcount of every live input tensor it consumes, and its post-hook decrements them, freeing a tensor when its refcount reaches zero. This is exact for sequential models and for fan-out topologies where the shared tensor is consumed by modules that run after it.
+
+When the model supports it, `ActivationTracker` also runs `torch.fx.symbolic_trace` before the forward pass and builds a static consumer graph (`build_consumer_graph` in `src/vram_guard/core/dag.py`) that maps each module to the exact number of downstream consumers. Shape-introspection uses of a module output (`size`, `shape`, `numel`, `dim`, `ndim`, `dtype`, `device`, `is_contiguous`, `stride`, `element_size`, `data_ptr`, `item`, `tolist`) do not count as consumers. Refcounts are initialized from that graph, so a fan-out tensor survives until *all* of its consumers have run. Tracing is optional and silent: if `symbolic_trace` fails (dynamic control flow, graph breaks, unsupported ops), the tracker falls back to conservative retention — input tensors are kept in the live set until the end of the forward pass instead of being freed after their first consumer — so the reported `activations_forward` is a conservative upper bound. The report flags this with a note ("Activation liveness used dynamic fallback (torch.fx tracing unavailable); activations_forward is a conservative upper bound.").
+
+The live set is keyed by storage identity: real tensors that share one storage (views, transposes) are counted once, keyed by `untyped_storage().data_ptr()`. On the meta device `data_ptr()` is always 0, so meta tensors are accounted per-object (in-place ops on shared storage are a known caveat on both surfaces).
 
 ### Activations (backward)
 
 The tensors autograd saves for the backward pass. Measured by `estimate_saved_tensors_cpu` via `torch.autograd.graph.saved_tensors_hooks` on a real forward+backward pass (`backward_mode="cpu"`, error margin ±5%), or estimated analytically from the saved-tensor shapes without running a backward pass by `estimate_saved_tensors_meta` (`backward_mode="meta"`, error margin ±15%). The estimate is reported with its error margin; if estimation fails, the count falls back to 0 and a note is attached to the report.
+
+`activations_backward` is the raw sum of saved tensors. It is not the backward-pass peak: during the backward pass, activations are freed layer by layer while gradients accumulate, so the two never coexist at their full sizes. The backward peak is simulated separately (see below).
+
+### Backward peak (non-uniform layers)
+
+The backward pass runs in reverse execution order. Each step frees one layer's forward activation and produces that layer's gradient; gradients produced by earlier steps persist until the optimizer step. The peak coexistence of remaining activations plus accumulated gradients depends on the *ordering* of layer sizes.
+
+For uniformly sized layers, the backward peak is roughly `(activations + gradients) / 2`. For non-uniform layers it can be much higher: if a small layer is followed by a large one, the small layer's activation is freed early while the large layer's gradient is still being produced, so the large gradient coexists with most of the remaining activations.
+
+`compute_backward_peak` (in `src/vram_guard/core/backward_peak.py`) simulates this exactly. It takes the tracker's live set at the forward peak — `per_layer_live_at_peak()`, a list of `(module_name, activation_bytes)` pairs grouped by producer module whose sum equals the forward peak — plus the per-layer gradient bytes (`per_layer_gradient_memory` in `src/vram_guard/core/engine.py`), then walks the layers in reverse order:
+
+1. Free the current layer's activation.
+2. Add the current layer's gradient to the running cumulative.
+3. Record the coexistence of remaining activations plus cumulative gradients.
+
+The peak of all steps is the backward peak. It is carried on `MemoryBreakdown.backward_peak` and feeds `peak_estimate` only.
+
+Both improvements are automatic: they add no CLI flags and no configuration fields. `backward_peak` is exposed in the JSON export as `breakdown.backward_peak` (and `human_readable.backward_peak`, human-readable bytes) and as a "Backward Peak" row in the Markdown report whenever it is available; both are omitted when `backward_peak` is `None`.
 
 ### Optimizer intermediates
 
@@ -109,12 +137,19 @@ peak_estimate = (
     + optimizer_states
     + max(
         activations_forward + activations_backward,
+        backward_peak or 0,
         gradients + optimizer_intermediates,
     )
 )
 ```
 
-`MemoryBreakdown.total` is the worst-case capacity-planning upper bound. `MemoryBreakdown.peak_estimate` models the realistic peak VRAM based on PyTorch/HuggingFace execution phases (peak of forward/backward activation residency vs peak of optimizer update step temporaries). Actual GPU VRAM may be slightly higher due to CUDA context (~500 MB), memory fragmentation, or cuDNN/NCCL workspace buffers.
+`MemoryBreakdown.total` is the worst-case capacity-planning upper bound. `MemoryBreakdown.peak_estimate` models the realistic peak VRAM based on PyTorch/HuggingFace execution phases. It takes the maximum of three phases that do not peak simultaneously:
+
+- the forward phase: all forward activations plus the saved tensors for backward (`activations_forward + activations_backward`),
+- the backward phase: the simulated backward peak (`backward_peak`, see above), which replaces the raw activation sum when the layer ordering creates a worse coexistence,
+- the optimizer phase: gradients plus optimizer update-step temporaries (`gradients + optimizer_intermediates`).
+
+When `backward_peak` is unavailable (it is `None`), the formula falls back to the two-phase `max(activations_forward + activations_backward, gradients + optimizer_intermediates)`. Actual GPU VRAM may be slightly higher due to CUDA context (~500 MB), memory fragmentation, or cuDNN/NCCL workspace buffers.
 
 ## FLOPs
 
@@ -139,4 +174,4 @@ A model with 964 B of float32 parameters that are all trainable:
 - No inference-only mode
 - No per-tensor quantization accounting
 
-Activations are a peak-ish accumulation of leaf-module output sizes — a forward-pass approximation, not a full autograd graph peak.
+Activation tracking is liveness-based: it reports the peak coexistence of live tensors, not a sum of every leaf-module output. The backward peak is simulated from the tracker's per-layer live set at the forward peak (`per_layer_live_at_peak()`) and per-layer gradient sizes; starting from the live set rather than every leaf output **lowers** the reported backward peak for sequential models (build_simple_model: 964 → 880; build_nonuniform_model: 326696 → 282880), which is the intended live-set semantics. The forward order (`run_forward_order()`) is consumed per run: each call returns one forward pass's order and clears it, so state never accumulates across runs. The backward peak is an analytical model of the backward pass, not a measurement of a real backward run.

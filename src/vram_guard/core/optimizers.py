@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import math
 from enum import Enum
-from typing import TYPE_CHECKING, NoReturn
+from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -122,8 +122,6 @@ def optimizer_memory(model: nn.Module, optimizer: str | Optimizer = Optimizer.AD
             return _adafactor_memory(model)
         case Optimizer.ADAMW_8BIT:
             return _adamw_8bit_memory(model)
-        case unreachable:
-            assert_never(unreachable)
 
 
 def optimizer_intermediate_memory(model: nn.Module, optimizer: str | Optimizer = Optimizer.ADAMW) -> int:
@@ -153,8 +151,6 @@ def optimizer_intermediate_memory(model: nn.Module, optimizer: str | Optimizer =
             return 4 * _num_trainable_elements(model)
         case Optimizer.SGD | Optimizer.ADAFACTOR:
             return 0
-        case unreachable:
-            assert_never(unreachable)
 
 
 # ---------------------------------------------------------------------------
@@ -203,8 +199,3 @@ def _adamw_8bit_memory(model: nn.Module) -> int:
         # Two 8-bit states plus one float32 scale per block per state.
         total += 2 * numel + 8 * blocks
     return total
-
-
-def assert_never(value: Optimizer) -> NoReturn:
-    """Exhaustiveness guard for :class:`Optimizer` matches."""
-    raise AssertionError(f"Expected code to be unreachable, got: {value!r}")
