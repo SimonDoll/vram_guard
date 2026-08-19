@@ -13,8 +13,10 @@ from pathlib import Path
 import pytest
 import torch
 
+import vram_guard.core.profiler as profiler_module
 from vram_guard._types import BatchSchema, ProfileConfig, Report
 from vram_guard.capture import capture_batch_schema, create_batch_schema, save_sample_input
+from vram_guard.core.hooks import ActivationTracker
 from vram_guard.core.profiler import profile
 
 
@@ -538,7 +540,19 @@ class TestProfileSampleMode:
 
 
 class TestProfileGradientCheckpointing:
-    def test_checkpointed_model_has_lower_activations(self, simple_model_batch_schema: BatchSchema) -> None:
+    def test_checkpointed_model_counts_transient_block_activations(
+        self, simple_model_batch_schema: BatchSchema
+    ) -> None:
+        """Checkpoint-scope accounting counts the segment's transient internals.
+
+        The checkpointed model's forward peak (560 B: the pre-block stem
+        activation (2,10)=80 plus the block's three internal (2,20)=160 B
+        outputs) includes the activations the segment genuinely materializes;
+        they are released when the segment completes, so checkpointing no
+        longer lowers the forward peak — the savings move to the backward
+        estimate.  The baseline simple model peaks at 320 B.  Both values are
+        deterministic because the profiler runs on the meta device.
+        """
         baseline_config = ProfileConfig(
             model_factory="tests._fixtures:build_simple_model",
             batch_schema=simple_model_batch_schema,
@@ -554,7 +568,14 @@ class TestProfileGradientCheckpointing:
         )
         baseline_report = profile(baseline_config)
         checkpointed_report = profile(checkpointed_config)
-        assert checkpointed_report.breakdown.activations_forward < baseline_report.breakdown.activations_forward
+        assert checkpointed_report.breakdown.activations_forward == 560
+        assert baseline_report.breakdown.activations_forward == 320
+        # The saved-tensor estimate re-runs the model's forward, so the real
+        # checkpoint shadows the segment's internal saves: 800 B = input 80 +
+        # stem weight 400 + boundary 80 + segment output (saved by head) 160 +
+        # head weight 80.  Without the checkpoint those internals would add
+        # 2720 B (see the unit tests in test_backward.py).
+        assert checkpointed_report.breakdown.activations_backward == 800
 
 
 class TestProfileSchemaWithPrimitives:
@@ -657,8 +678,6 @@ class TestProfileSinglePass:
         self, simple_model_batch_schema: BatchSchema, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """``profile()`` invokes the meta forward pass exactly once."""
-        import vram_guard.core.profiler as profiler_module
-
         calls: list[object] = []
         original = profiler_module._run_forward
 
@@ -680,9 +699,6 @@ class TestProfileSinglePass:
         self, simple_model_batch_schema: BatchSchema, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """Per-layer activation values reflect ONE forward pass (no double-count)."""
-        import vram_guard.core.profiler as profiler_module
-        from vram_guard.core.hooks import ActivationTracker
-
         created: list[ActivationTracker] = []
 
         class RecordingTracker(ActivationTracker):

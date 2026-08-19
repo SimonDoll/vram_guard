@@ -134,3 +134,61 @@ def test_cpu_mode_accepts_dict_inputs() -> None:
 
     assert estimate.bytes_used > 0
     assert estimate.error_pct == 5
+
+
+class _PlainCheckpointedTwin(nn.Module):
+    """Architectural twin of the checkpointed fixture without checkpoint calls."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.stem = nn.Linear(10, 10)
+        self.block = nn.Sequential(
+            nn.Linear(10, 20),
+            nn.ReLU(),
+            nn.Linear(20, 20),
+        )
+        self.head = nn.Linear(20, 1)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        x = self.stem(x)
+        x = self.block(x)
+        return self.head(x)
+
+
+def test_meta_mode_checkpointed_model_excludes_segment_internals() -> None:
+    """The saved-tensor estimate must not count a checkpointed segment's internals.
+
+    The meta estimate re-runs the model's forward under
+    ``saved_tensors_hooks``, so a real ``torch.utils.checkpoint`` call
+    shadows its segment's internal saves (nested saved-tensor hooks replace
+    the outer ones for the segment).  Only the boundary input, the segment
+    output (saved by the downstream consumer), and the non-checkpointed
+    layers' saves are counted: input (2,10)=80 + stem weight (10,10)=400 +
+    boundary (2,10)=80 + segment output saved by head (2,20)=160 + head
+    weight (20,1)=80 = 800 B.  Deterministic because meta tensors have no
+    storage dedup.
+    """
+    with init_meta_weights():
+        model = build_model("tests._fixtures:build_checkpointed_model")
+        inputs = torch.empty(2, 10, dtype=torch.float32, device="meta")
+
+    estimate = estimate_saved_tensors_meta(model, inputs)
+
+    assert estimate.bytes_used == 800
+
+
+def test_meta_mode_plain_twin_counts_segment_internals() -> None:
+    """Without checkpointing, the same architecture saves every internal.
+
+    The plain twin calls the block directly, so the estimate additionally
+    counts the segment's internal weights and activations: block.0 weight
+    (10,20)=800, relu input (2,20)=160, block.2 input (2,20)=160, block.2
+    weight (20,20)=1600 — 3520 B total vs 800 B with the checkpoint active.
+    """
+    with init_meta_weights():
+        model = _PlainCheckpointedTwin()
+        inputs = torch.empty(2, 10, dtype=torch.float32, device="meta")
+
+    estimate = estimate_saved_tensors_meta(model, inputs)
+
+    assert estimate.bytes_used == 3520

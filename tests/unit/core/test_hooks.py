@@ -215,25 +215,45 @@ def test_non_tensor_output_skipped_gracefully() -> None:
 # ------------------------------------------------------------------
 
 
-def test_checkpointing_reduces_peak_activation_memory() -> None:
-    """A checkpointed block retains only its boundary activations."""
-    model = build_checkpointed_model()
+def test_checkpointing_counts_transient_block_internals() -> None:
+    """A checkpointed block's transient internals count toward the forward peak.
+
+    The checkpoint scope (``begin_checkpoint_block``/``end_checkpoint_block``)
+    makes the segment's internal activations live for the duration of the
+    block — the segment's forward genuinely materializes them — and releases
+    them when the segment completes, because the backward pass recomputes
+    them.  The pre-block stem activation, the boundary output, and the head
+    output remain live.  Meta tensors are used so the byte totals are
+    allocator-independent (real-tensor storage reuse makes ``data_ptr``-keyed
+    dedup collide).
+    """
+    model = build_checkpointed_model().to("meta")
     tracker = ActivationTracker()
     tracker.attach(model)
 
     with GradientCheckpointingContext(tracker):
-        model(torch.randn(2, 10))
+        model(torch.empty(2, 10, device="meta"))
 
+    # stem (2,10)=80 + block internals (2,20)=160 x 3 = 560 at the segment peak.
     checkpointed_peak = tracker.get_activation_memory()
+    assert checkpointed_peak == 80 + 3 * 160
+    # The snapshot at the peak includes the transient internals.
+    live_at_peak = dict(tracker.per_layer_live_at_peak())
+    assert live_at_peak == {"stem": 80, "block.0": 160, "block.1": 160, "block.2": 160}
+    # After the forward, only stem, the block boundary output, and the head
+    # output remain: the internals were released when the segment completed.
+    assert sorted(tracker._live.values()) == [8, 80, 160]
+    assert tracker._checkpoint_scopes == []
     tracker.detach()
 
     tracker = ActivationTracker()
     tracker.attach(model)
-    model(torch.randn(2, 10))
+    model(torch.empty(2, 10, device="meta"))
     baseline_peak = tracker.get_activation_memory()
     tracker.detach()
 
-    assert checkpointed_peak < baseline_peak
+    # Fallback mode retains every output, including the head's: 568 total.
+    assert baseline_peak == 80 + 3 * 160 + 8
 
 
 def test_checkpointing_keeps_block_output() -> None:
@@ -281,29 +301,56 @@ def test_checkpoint_sequential_patched_and_restored() -> None:
 
 
 def test_checkpoint_sequential_marks_checkpointed_block() -> None:
-    """A checkpoint_sequential block retains only its boundary activations."""
+    """A checkpoint_sequential block's transient internals count at the peak.
+
+    The checkpointed segment's leaves (block.0: (2,20)=160, block.1:
+    (2,20)=160, block.2: (2,10)=80) are all live during the segment's
+    forward, so the peak is the full transient internal sum (400), not just
+    the boundary output.  The plain (non-checkpointed) call peaks lower (320)
+    because graph-managed refcounts free each output as the chain advances.
+    Meta tensors keep the totals deterministic.
+    """
     model = nn.Sequential(
         nn.Linear(10, 10),
         nn.Sequential(nn.Linear(10, 20), nn.ReLU(), nn.Linear(20, 10)),
         nn.Linear(10, 1),
-    )
+    ).to("meta")
     block = model[1]
     tracker = ActivationTracker()
     tracker.attach(model)
 
     with GradientCheckpointingContext(tracker):
-        torch.utils.checkpoint.checkpoint_sequential(block, 2, torch.randn(2, 10))
+        torch.utils.checkpoint.checkpoint_sequential(block, 2, torch.empty(2, 10, device="meta"))
 
     checkpointed_peak = tracker.get_activation_memory()
+    assert checkpointed_peak == 160 + 160 + 80
     tracker.detach()
 
     tracker = ActivationTracker()
     tracker.attach(model)
-    block(torch.randn(2, 10))
+    block(torch.empty(2, 10, device="meta"))
     baseline_peak = tracker.get_activation_memory()
     tracker.detach()
 
-    assert checkpointed_peak < baseline_peak
+    assert baseline_peak == 320
+
+
+def test_checkpointed_pending_inputs_consumed() -> None:
+    """Checkpointed leaves consume their pending-input entries.
+
+    The checkpointed block's leaves return from the post-hook early, but
+    must still pop their ``_pending_inputs`` entries so per-run state does
+    not accumulate entries for every checkpointed module.
+    """
+    model = build_checkpointed_model()
+    tracker = ActivationTracker()
+    tracker.attach(model)
+
+    with GradientCheckpointingContext(tracker):
+        model(torch.randn(2, 10))
+
+    assert tracker._pending_inputs == {}
+    tracker.detach()
 
 
 def test_enter_partial_failure_does_not_leak_contextvar(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -719,6 +766,69 @@ def test_fan_out_shared_tensor_not_prematurely_freed() -> None:
     tracker.detach()
 
 
+def test_per_layer_live_at_peak_returns_execution_order() -> None:
+    """Live-at-peak entries follow forward execution order, not name order.
+
+    The fan-out model executes ``shared`` -> ``branch_a`` -> ``branch_b``;
+    alphabetical sorting would order them ``branch_a``, ``branch_b``,
+    ``shared`` and corrupt the reverse-execution walk of the backward-peak
+    simulation (``compute_backward_peak`` frees layers in reverse order).
+    """
+    model = _FanOutModel()
+    tracker = ActivationTracker()
+    tracker.attach(model)
+
+    model(torch.randn(2, 10))
+
+    live_at_peak = tracker.per_layer_live_at_peak()
+    assert live_at_peak == [
+        ("shared", 160),
+        ("branch_a", 40),
+        ("branch_b", 40),
+    ]
+    assert sum(bytes_ for _, bytes_ in live_at_peak) == tracker.get_activation_memory()
+    tracker.detach()
+
+
+class _MixedConsumerModel(nn.Module):
+    """``embed``'s output feeds a module (``head``) AND a non-module node (``sum``)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.embed = nn.Linear(10, 10)
+        self.head = nn.Linear(10, 5)
+        self.relu = nn.ReLU()
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        h = self.embed(x)
+        y = self.relu(self.head(h))
+        return y + h.sum(dim=1, keepdim=True)
+
+
+def test_mixed_module_and_function_consumers_retain_output() -> None:
+    """A tensor consumed by a module and a function survives the module.
+
+    ``embed``'s output feeds both ``head`` (module) and ``sum``
+    (call_method), so it must stay live through ``relu``: the peak is
+    embed(80) + head(40) + relu(40) = 160, not 120 with the embed output
+    freed at ``head``'s post-hook while ``sum`` still needs it.
+    """
+    model = _MixedConsumerModel()
+    tracker = ActivationTracker()
+    tracker.attach(model)
+
+    assert tracker._graph_consumer_counts is not None
+    # head (module) + sum (non-module) + 1 for the mixed-consumer retention
+    assert tracker._graph_consumer_counts["embed"] == 3
+    assert tracker._graph_consumer_counts["head"] == 1  # consumed by relu
+    assert tracker._graph_consumer_counts["relu"] == 1  # consumed by the add
+
+    model(torch.randn(2, 10))
+
+    assert tracker.get_activation_memory() == 160
+    tracker.detach()
+
+
 # ------------------------------------------------------------------
 #  Conservative fallback retention — untraceable models
 # ------------------------------------------------------------------
@@ -1025,4 +1135,30 @@ def test_meta_view_stays_per_object() -> None:
 
     # linear 160 + view 160 counted separately on meta -> 320 (no dedup)
     assert tracker.get_activation_memory() == 320
+    tracker.detach()
+
+
+class _SliceViewModule(nn.Module):
+    """Leaf module returning a slice view of its input (same storage)."""
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return x[:, :50]
+
+
+def test_view_of_live_tensor_does_not_shrink_live_bytes() -> None:
+    """A view output must not shrink its storage's live byte count.
+
+    The linear0 output (8000 B) and the slice view (400 B) alias one
+    storage; the storage stays fully allocated while the view keeps it
+    alive, so linear2's output must peak at 8000 + 4000 = 12000 B — not
+    8000 B from shrinking the live entry to the view's size.
+    """
+    model = nn.Sequential(nn.Linear(2, 1000), _SliceViewModule(), nn.Linear(50, 500))
+    tracker = ActivationTracker()
+    tracker.attach(model)
+
+    model(torch.randn(2, 2))
+
+    # linear0: 2*1000*4 = 8000; slice view aliases it; linear2: 2*500*4 = 4000
+    assert tracker.get_activation_memory() == 8000 + 4000
     tracker.detach()
