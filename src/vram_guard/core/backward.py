@@ -42,6 +42,15 @@ def estimate_saved_tensors_meta(model: nn.Module, inputs: Any) -> SavedTensorEst
     are counted independently. The returned ``error_pct`` reflects this
     uncertainty.
 
+    Gradient-checkpointing awareness: the forward is re-run as the model
+    actually executes, so a real ``torch.utils.checkpoint`` call installs its
+    own (inner) saved-tensor hooks that shadow this function's outer hooks
+    for the segment.  The segment's internal saved tensors are therefore not
+    counted — only its boundary input, the segment output saved by the
+    downstream consumer, and the non-checkpointed layers' saves — which is
+    exactly the memory semantics of gradient checkpointing.  Models that do
+    not call ``torch.utils.checkpoint`` are unaffected.
+
     Args:
         model: A model whose parameters and buffers live on the meta device.
         inputs: Reconstructed inputs (meta tensors). Non-tensor leaves are

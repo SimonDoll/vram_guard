@@ -5,9 +5,13 @@ backward start** — the activation tracker's live set at the forward peak —
 and per-layer gradient bytes, simulate the backward pass in reverse execution
 order and return the peak coexistence of remaining live activations plus
 accumulated gradients. Live-set semantics intentionally drop activations that
-are not simultaneously alive at the forward peak (checkpointed modules,
-already-freed intermediates), which lowers the reported peak for sequential
-models — the intended moderate unification.
+are not simultaneously alive at the forward peak (already-freed
+intermediates, checkpointed internals released after their segment
+completed), which lowers the reported peak for sequential models — the
+intended moderate unification.  Checkpointed internals that ARE live at the
+forward peak (the segment's transient activations, released only when the
+segment completes) are included, so their gradients contribute to the
+backward peak too.
 """
 
 from __future__ import annotations
@@ -42,12 +46,12 @@ def compute_backward_peak(
     Args:
         forward_order: Per-layer activation bytes live at the backward start
             (the tracker's live set at the forward peak), as
-            ``(module_name, activation_bytes)`` pairs. Note the semantic
-            split: ``run_forward_order()`` returns the full forward order
-            *including* checkpointed modules, but ``per_layer_live_at_peak()``
-            excludes them — checkpointed activations are recomputed during the
-            backward pass and are never live — so only the latter satisfies
-            this contract.
+            ``(module_name, activation_bytes)`` pairs. Checkpointed internals
+            are included only while they are live at the forward peak (a
+            checkpointed segment's transient activations are released when
+            the segment completes, so they are absent from the live set once
+            released); ``per_layer_live_at_peak()`` reflects exactly that
+            live set, which satisfies this contract.
         per_layer_gradient: Mapping from module name to gradient bytes for
             that layer. Missing names contribute zero gradient bytes.
 

@@ -13,7 +13,7 @@ VRAM Guard builds your `nn.Module` on `torch.device("meta")`, runs a simulated f
 - **Meta-device estimation** — profile any `nn.Module` on CPU with near-zero real RAM; a model with billions of parameters costs nothing to simulate.
 - **Per-layer breakdown** — `vguard profile --per-layer` shows where activation memory goes, in the terminal and in JSON.
 - **Mixed precision** — model native AMP (`--mixed-precision`) and stored-precision mode with fp32 master weights (`--master-weights`).
-- **Gradient checkpointing** — simulate `--gradient-checkpointing` and watch the activation peak drop.
+- **Gradient checkpointing** — simulate `--gradient-checkpointing` with checkpoint-scope accounting: a checkpointed segment's transient internal activations count toward the forward peak and are released when the segment completes, while the retained boundary activation stays live. The backward saved-tensor estimate re-runs the model's forward under the real `torch.utils.checkpoint`, so the segment's internal saves are excluded there too — the savings show up in `Activations (Backward)`.
 - **Distributed strategies** — DeepSpeed ZeRO-1/2/3 and FSDP via `--distributed-strategy` and `--world-size`.
 - **Quantization-aware accounting** — auto-detects int8, 4-bit, and fp8 parameters (bitsandbytes, AWQ, GPTQ) and counts them at their quantized size.
 - **GPU-validated estimates** — `uv run pytest --gpu` runs a real forward/backward/optimizer step on CUDA or ROCm and diffs the measured peak against the offline estimate.

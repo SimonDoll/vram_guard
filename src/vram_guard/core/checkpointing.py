@@ -2,9 +2,14 @@
 
 Provides a context manager that monkey-patches ``torch.utils.checkpoint`` so
 that checkpointed modules can be identified during a meta-device forward pass.
-When a module is checkpointed, its internal leaf-module outputs are not
-retained in the activation live set, matching the memory savings of gradient
-checkpointing.
+Each patched checkpoint call opens a *checkpoint scope* on the tracker
+(``begin_checkpoint_block``) for the duration of the segment's forward and
+closes it afterwards (``end_checkpoint_block``).  Inside the scope, the
+segment's internal leaf-module outputs are counted toward the forward peak
+(they are genuinely materialized by the segment) and released when the
+segment completes, because the backward pass recomputes them; the segment's
+boundary output is retained as a saved tensor, matching the memory semantics
+of gradient checkpointing.
 """
 
 from __future__ import annotations
@@ -25,8 +30,10 @@ class GradientCheckpointingContext:
         """Initialize the context manager.
 
         Args:
-            tracker: An object with a ``mark_checkpointed`` method (typically
-                an :class:`~vram_guard.core.hooks.ActivationTracker`).
+            tracker: An object with ``mark_checkpointed``,
+                ``begin_checkpoint_block``, and ``end_checkpoint_block``
+                methods (typically an
+                :class:`~vram_guard.core.hooks.ActivationTracker`).
         """
         self.tracker = tracker
         self._original_checkpoint = torch.utils.checkpoint.checkpoint
@@ -59,39 +66,56 @@ class GradientCheckpointingContext:
 
 
 def _make_patched_checkpoint(original: Any) -> Any:
-    """Return a patched ``checkpoint`` function that marks checkpointed modules."""
+    """Return a patched ``checkpoint`` function that marks checkpointed modules.
+
+    The patched function opens a checkpoint scope on the tracker for the
+    duration of the segment's forward: internal leaf outputs count toward the
+    forward peak and are released by ``end_checkpoint_block`` when the
+    segment completes, while the boundary output is re-added to the live set
+    (it is retained as a saved tensor for the backward recompute).
+    """
 
     def patched(function: Any, *args: Any, **kwargs: Any) -> Any:
         tracker = _active_tracker.get()
         module = _function_to_module(function)
         if tracker is not None and module is not None:
             tracker.mark_checkpointed(module)
+            tracker.begin_checkpoint_block()
         if "use_reentrant" not in kwargs:
             kwargs["use_reentrant"] = False
-        result = original(function, *args, **kwargs)
-        if tracker is not None and module is not None:
-            # The checkpoint boundary output is retained across the backward pass,
-            # so it must be added to the live set even though internal outputs
-            # are not.
-            tracker.add_live_tensors(result)
+        result = None
+        try:
+            result = original(function, *args, **kwargs)
+        finally:
+            if tracker is not None and module is not None:
+                tracker.end_checkpoint_block(result)
         return result
 
     return patched
 
 
 def _make_patched_checkpoint_sequential(original: Any) -> Any:
-    """Return a patched ``checkpoint_sequential`` that marks checkpointed modules."""
+    """Return a patched ``checkpoint_sequential`` that marks checkpointed modules.
+
+    Same scope semantics as :func:`_make_patched_checkpoint`: the segment's
+    transient internals are released when the segment completes and its
+    boundary output is retained.
+    """
 
     def patched(functions: Any, segments: int, input: Any, **kwargs: Any) -> Any:
         tracker = _active_tracker.get()
         module = _function_to_module(functions)
         if tracker is not None and module is not None:
             tracker.mark_checkpointed(module)
+            tracker.begin_checkpoint_block()
         if "use_reentrant" not in kwargs:
             kwargs["use_reentrant"] = False
-        result = original(functions, segments, input, **kwargs)
-        if tracker is not None and module is not None:
-            tracker.add_live_tensors(result)
+        result = None
+        try:
+            result = original(functions, segments, input, **kwargs)
+        finally:
+            if tracker is not None and module is not None:
+                tracker.end_checkpoint_block(result)
         return result
 
     return patched
