@@ -96,8 +96,14 @@ line-length = 120
 src = ["src", "tests"]
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "UP", "W"]
+select = ["E", "F", "I", "UP", "W", "PLC0415"]
 fixable = ["ALL"]
+
+[tool.ruff.lint.per-file-ignores]
+# pynvml / amdsmi are optional vendor libraries (gpu_nvidia / gpu_amd extras);
+# they are imported lazily inside the vendor-specific branches so that a CPU
+# install can collect the GPU tests without either library present.
+"tests/gpu/_gpu_utils.py" = ["PLC0415"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["vram_guard"]

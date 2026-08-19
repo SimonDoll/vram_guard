@@ -13,7 +13,7 @@ from vram_guard.core.engine import (
     parameter_memory,
     per_layer_gradient_memory,
 )
-from vram_guard.core.optimizers import optimizer_memory
+from vram_guard.core.optimizers import optimizer_intermediate_memory, optimizer_memory
 
 # ---------------------------------------------------------------------------
 # nn.Linear(10, 20) — float32
@@ -94,7 +94,6 @@ def test_optimizer_memory_unsupported_raises() -> None:
 def test_optimizer_intermediate_memory_values() -> None:
     with init_meta_weights():
         model = nn.Linear(10, 20)
-    from vram_guard.core.optimizers import optimizer_intermediate_memory
 
     # Linear(10, 20) has 220 trainable elements. 4 bytes per elem = 880 B.
     assert optimizer_intermediate_memory(model, optimizer="adamw") == 880
