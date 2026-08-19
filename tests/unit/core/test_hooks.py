@@ -256,6 +256,30 @@ def test_checkpointing_counts_transient_block_internals() -> None:
     assert baseline_peak == 80 + 3 * 160 + 8
 
 
+def test_checkpointed_modules_property_reports_detected_modules() -> None:
+    """checkpointed_modules exposes which modules were marked via checkpoint calls.
+
+    The fixture's forward calls ``torch.utils.checkpoint.checkpoint(self.block,
+    ...)`` inside the context, so the tracker records "block".  Without the
+    context (or on a plain model) the property is empty, and names come back
+    sorted for determinism.
+    """
+    model = build_checkpointed_model().to("meta")
+    tracker = ActivationTracker()
+    tracker.attach(model)
+
+    with GradientCheckpointingContext(tracker):
+        model(torch.empty(2, 10, device="meta"))
+    assert tracker.checkpointed_modules == ("block",)
+
+    tracker2 = ActivationTracker()
+    tracker2.attach(model)
+    model(torch.empty(2, 10, device="meta"))
+    assert tracker2.checkpointed_modules == ()
+    tracker.detach()
+    tracker2.detach()
+
+
 def test_checkpointing_keeps_block_output() -> None:
     """The checkpointed block boundary output is still counted."""
     model = build_checkpointed_model()

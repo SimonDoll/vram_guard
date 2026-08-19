@@ -192,3 +192,20 @@ def test_meta_mode_plain_twin_counts_segment_internals() -> None:
     estimate = estimate_saved_tensors_meta(model, inputs)
 
     assert estimate.bytes_used == 3520
+
+
+def test_meta_mode_disable_checkpointing_neutralizes_segment() -> None:
+    """disable_checkpointing must account the checkpointed model as if un-checkpointed.
+
+    Neutralizing torch.utils.checkpoint during the estimate's forward must
+    produce the same total as the plain twin (3520 B): every internal saved
+    tensor of the segment is counted.  This is what the
+    --no-checkpoint-detection comparison relies on.
+    """
+    with init_meta_weights():
+        model = build_model("tests._fixtures:build_checkpointed_model")
+        inputs = torch.empty(2, 10, dtype=torch.float32, device="meta")
+
+    estimate = estimate_saved_tensors_meta(model, inputs, disable_checkpointing=True)
+
+    assert estimate.bytes_used == 3520
