@@ -61,22 +61,14 @@ def profile(config: ProfileConfig) -> Report:
     Raises:
         ValueError: If the optimizer is unsupported, the output format
             is invalid, the input configuration is inconsistent, the
-            backward mode is unknown, ``backward_mode="cpu"`` is
-            combined with gradient checkpointing, or
-            ``master_weights=True`` is combined with no effective
-            mixed-precision dtype.
+            backward mode is unknown, or ``master_weights=True`` is
+            combined with no effective mixed-precision dtype.
         ImportError: If the model factory module cannot be imported.
         AttributeError: If the factory function does not exist.
     """
     # 1. Validate output format, backward mode, and input mode consistency.
     validate_output_format(config.output_format)
     validate_backward_mode(config.backward_mode)
-    if config.backward_mode == "cpu" and config.gradient_checkpointing:
-        raise ValueError(
-            "backward_mode='cpu' is incompatible with gradient_checkpointing=True. "
-            "saved_tensors_hooks cannot be combined with gradient checkpointing; "
-            "use backward_mode='meta' or disable gradient checkpointing."
-        )
     mp_dtype = _parse_mixed_precision(config.mixed_precision)
     if config.master_weights and mp_dtype is None:
         raise ValueError("master_weights=True requires mixed_precision (e.g. 'bf16' or 'fp16')")
@@ -95,7 +87,12 @@ def profile(config: ProfileConfig) -> Report:
         tracker.attach(model)
         flops = None
         flops_note: str | None = None
-        checkpoint_ctx = GradientCheckpointingContext(tracker) if config.gradient_checkpointing else nullcontext()
+        # Gradient-checkpointing detection is always on: the patched
+        # torch.utils.checkpoint marks checkpointed segments on the tracker,
+        # which accounts their transient internals correctly.  With
+        # detect_checkpointing=False the patch is skipped entirely, so the
+        # model is accounted as if it did not use checkpointing.
+        checkpoint_ctx = GradientCheckpointingContext(tracker) if config.detect_checkpointing else nullcontext()
         try:
             if FlopCounterMode is None:
                 flops_note = "FLOP counting unavailable: torch.utils.flop_counter requires torch >= 2.1"
@@ -116,12 +113,17 @@ def profile(config: ProfileConfig) -> Report:
 
         # 3. Estimate backward saved-tensor memory on the meta device. Must
         #    stay inside the meta context so intermediate tensors are shape-only.
+        #    With detection disabled, the estimate neutralizes the model's
+        #    torch.utils.checkpoint calls so it reflects the non-checkpointed
+        #    accounting, matching the forward pass above.
         backward_bytes = 0
         backward_pct: int | None = None
         backward_note: str | None = None
         if config.backward_mode == "meta":
             try:
-                estimate = estimate_saved_tensors_meta(model, inputs)
+                estimate = estimate_saved_tensors_meta(
+                    model, inputs, disable_checkpointing=not config.detect_checkpointing
+                )
                 backward_bytes = estimate.bytes_used
                 backward_pct = estimate.error_pct
             except Exception as exc:
@@ -167,7 +169,22 @@ def profile(config: ProfileConfig) -> Report:
     )
 
     # 6. Format and return the report.
-    notes = [note for note in (flops_note, backward_note) if note]
+    checkpoint_note: str | None = None
+    checkpointed = tracker.checkpointed_modules
+    if config.detect_checkpointing and checkpointed:
+        checkpoint_note = (
+            "Model uses gradient checkpointing (detected torch.utils.checkpoint calls on: "
+            + ", ".join(checkpointed)
+            + "). Transient segment internals are counted at the forward peak and released "
+            "when the segment completes; the saved-tensor estimate excludes them. Run with "
+            "--no-checkpoint-detection to compare against a non-checkpointed accounting."
+        )
+    elif not config.detect_checkpointing:
+        checkpoint_note = (
+            "Gradient-checkpointing detection is disabled (--no-checkpoint-detection): "
+            "torch.utils.checkpoint segments are accounted as if the model did not checkpoint."
+        )
+    notes = [note for note in (flops_note, backward_note, checkpoint_note) if note]
     if tracker.used_fallback:
         notes.append(
             "Activation liveness used dynamic fallback (torch.fx tracing unavailable); "

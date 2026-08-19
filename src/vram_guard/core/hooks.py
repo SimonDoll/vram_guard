@@ -294,6 +294,17 @@ class ActivationTracker:
         if name is not None:
             self._checkpointed_names.add(name)
 
+    @property
+    def checkpointed_modules(self) -> tuple[str, ...]:
+        """Return the names of gradient-checkpointed modules detected so far.
+
+        Populated by the patched ``torch.utils.checkpoint`` via
+        :meth:`mark_checkpointed` during a tracked forward; empty when the
+        model does not call ``torch.utils.checkpoint``.  Sorted for
+        determinism.
+        """
+        return tuple(sorted(self._checkpointed_names))
+
     def add_live_tensors(self, obj: object) -> None:
         """Add tensors from *obj* to the live set and update the peak.
 

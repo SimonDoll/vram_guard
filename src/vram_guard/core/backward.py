@@ -17,6 +17,7 @@ from typing import Any
 
 import torch
 import torch.nn as nn
+import torch.utils.checkpoint
 
 _META_ERROR_PCT = 15
 _CPU_ERROR_PCT = 5
@@ -30,7 +31,9 @@ class SavedTensorEstimate:
     error_pct: int
 
 
-def estimate_saved_tensors_meta(model: nn.Module, inputs: Any) -> SavedTensorEstimate:
+def estimate_saved_tensors_meta(
+    model: nn.Module, inputs: Any, *, disable_checkpointing: bool = False
+) -> SavedTensorEstimate:
     """Estimate saved-tensor memory on the meta device.
 
     Autograd's ``pack_hook`` fires during the forward pass whenever an op saves
@@ -51,10 +54,18 @@ def estimate_saved_tensors_meta(model: nn.Module, inputs: Any) -> SavedTensorEst
     exactly the memory semantics of gradient checkpointing.  Models that do
     not call ``torch.utils.checkpoint`` are unaffected.
 
+    When *disable_checkpointing* is True, ``torch.utils.checkpoint`` calls
+    are patched to plain function calls for the duration of the forward, so
+    the estimate reflects the same model *without* gradient checkpointing
+    (every internal saved tensor counted).  This supports comparing the two
+    to quantify the VRAM gained by checkpointing.
+
     Args:
         model: A model whose parameters and buffers live on the meta device.
         inputs: Reconstructed inputs (meta tensors). Non-tensor leaves are
             ignored for the purpose of setting ``requires_grad``.
+        disable_checkpointing: When True, run the forward with checkpoint
+            calls neutralized (see above).
 
     Returns:
         A :class:`SavedTensorEstimate` with the meta-device heuristic.
@@ -70,8 +81,27 @@ def estimate_saved_tensors_meta(model: nn.Module, inputs: Any) -> SavedTensorEst
     def unpack_hook(tensor: torch.Tensor) -> torch.Tensor:
         return tensor
 
-    with torch.autograd.graph.saved_tensors_hooks(pack_hook, unpack_hook):
-        _run_forward(model, grad_inputs)
+    if disable_checkpointing:
+        original_checkpoint = torch.utils.checkpoint.checkpoint
+        original_checkpoint_sequential = torch.utils.checkpoint.checkpoint_sequential
+
+        def _noop_checkpoint(function: Any, *args: Any, **kwargs: Any) -> Any:
+            return function(*args)
+
+        def _noop_checkpoint_sequential(functions: Any, segments: int, input: Any, **kwargs: Any) -> Any:
+            return functions(input)
+
+        torch.utils.checkpoint.checkpoint = _noop_checkpoint
+        torch.utils.checkpoint.checkpoint_sequential = _noop_checkpoint_sequential
+        try:
+            with torch.autograd.graph.saved_tensors_hooks(pack_hook, unpack_hook):
+                _run_forward(model, grad_inputs)
+        finally:
+            torch.utils.checkpoint.checkpoint = original_checkpoint
+            torch.utils.checkpoint.checkpoint_sequential = original_checkpoint_sequential
+    else:
+        with torch.autograd.graph.saved_tensors_hooks(pack_hook, unpack_hook):
+            _run_forward(model, grad_inputs)
 
     return SavedTensorEstimate(bytes_used=total_bytes, error_pct=_META_ERROR_PCT)
 
