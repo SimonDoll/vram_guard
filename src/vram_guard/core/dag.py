@@ -10,9 +10,12 @@ Shape-introspection uses of a module output (``size``, ``shape``,
 ``numel``, ``dim``, ``ndim``, ``dtype``, ``device``, ``is_contiguous``,
 ``stride``, ``element_size``, ``data_ptr``, ``item``, ``tolist``) read
 metadata rather than tensor data and do not count as consumers.  Tensors
-consumed only by terminal non-module nodes (``call_function`` /
-``call_method``) cannot be freed by module hooks and are retained until
-the end of the forward pass — an accepted hook-based ceiling; the
+consumed by terminal non-module nodes (``call_function`` /
+``call_method``) cannot be freed by module hooks: outputs consumed *only*
+by non-module nodes are retained until the end of the forward pass (their
+count stays zero — nothing ever decrements them), and outputs consumed by
+*both* a module and a non-module node are counted one higher than their
+module consumers so they survive the last module consumer.  The
 end-of-forward cleanup of such tensors is handled by the tracker's
 per-run scoping.
 """
@@ -21,8 +24,9 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+import torch.fx
+
 if TYPE_CHECKING:
-    import torch.fx  # noqa: F401 — for type annotations only
     from torch import nn
 
 #: Ops that only introspect tensor metadata and must not count as consumers.
@@ -51,8 +55,6 @@ def _extract_nodes(obj: object) -> list[torch.fx.Node]:
     Handles individual Nodes, tuples, lists, dicts, and nested structures
     that FX may place in ``node.args`` or ``node.kwargs``.
     """
-    import torch.fx  # noqa: F401 — lazy import
-
     if isinstance(obj, torch.fx.Node):
         return [obj]
     if isinstance(obj, tuple | list):
@@ -101,6 +103,16 @@ def build_consumer_graph(model: nn.Module) -> dict[str, int] | None:
     each module's output is consumed by another node.  Returns a mapping
     from module name to consumer count.
 
+    Consumer counts include *all* downstream consumers that keep the output
+    alive: ``call_module`` nodes, plus non-module ``call_function`` /
+    ``call_method`` nodes (which have no hook to decrement a refcount).  A
+    module output consumed by *both* a module and a non-module node is
+    counted one higher than its module consumers, so the tracker retains it
+    until the end of the forward pass instead of freeing it at the last
+    module consumer while the non-module node still needs it.  Outputs
+    consumed only by non-module nodes keep a count of zero, which the
+    tracker also treats as retain-until-end (nothing ever decrements them).
+
     Returns ``None`` if tracing fails (dynamic control flow, graph breaks,
     unsupported ops) — the caller should fall back to dynamic refcounting.
 
@@ -112,8 +124,6 @@ def build_consumer_graph(model: nn.Module) -> dict[str, int] | None:
         if tracing failed.
     """
     try:
-        import torch.fx  # noqa: F401 — lazy import
-
         traced = torch.fx.symbolic_trace(model)
     except Exception:  # noqa: BLE001 — tracing failure is expected
         return None
@@ -124,16 +134,28 @@ def build_consumer_graph(model: nn.Module) -> dict[str, int] | None:
         if node.op == "call_module":
             consumer_counts[node.target] = 0
 
+    # Track which producers are consumed by a module node vs. a non-module
+    # node, so mixed-consumer outputs can be retained through the forward.
+    module_consumed: set[str] = set()
+    non_module_consumed: set[str] = set()
     for node in traced.graph.nodes:
         if node.op not in {"call_module", "call_function", "call_method"}:
             continue
         if _is_metadata_introspection(node):
             continue
         all_refs = _extract_nodes(node.args) + _extract_nodes(node.kwargs)
+        is_module_node = node.op == "call_module"
         for ref in all_refs:
             if ref.op == "call_module":
                 name = str(ref.target)
                 if name in consumer_counts:
                     consumer_counts[name] += 1
+                    (module_consumed if is_module_node else non_module_consumed).add(name)
+
+    for name in module_consumed & non_module_consumed:
+        # Mixed consumers: the refcount must not reach zero at the last
+        # module consumer, because a non-module node still needs the output.
+        # The extra count keeps the tensor live until the end of the forward.
+        consumer_counts[name] += 1
 
     return consumer_counts

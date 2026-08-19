@@ -140,6 +140,44 @@ def test_build_consumer_graph_fan_out_counts_correctly() -> None:
 
 
 # ------------------------------------------------------------------
+#  Tests — mixed module + non-module consumers
+# ------------------------------------------------------------------
+
+
+class _MixedConsumerModel(nn.Module):
+    """Module output consumed by both a module and a non-module node."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.embed = nn.Linear(10, 10)
+        self.head = nn.Linear(10, 5)
+        self.relu = nn.ReLU()
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        h = self.embed(x)
+        y = self.relu(self.head(h))
+        return y + h.sum(dim=1, keepdim=True)
+
+
+def test_build_consumer_graph_mixed_module_and_function_consumers() -> None:
+    """Mixed consumers are counted one higher than their module consumers.
+
+    ``embed``'s output feeds ``head`` (call_module) and ``sum``
+    (call_method), so its count must be 3 — one per consumer plus one extra
+    so the tracker's refcount never reaches zero at ``head``'s post-hook
+    while the non-module consumer still needs the tensor.  ``relu``'s
+    output is consumed only by the add (non-module), so it keeps its plain
+    count.
+    """
+    model = _MixedConsumerModel()
+    result = build_consumer_graph(model)
+    assert result is not None
+    assert result["embed"] == 3  # head + sum + mixed-consumer retention
+    assert result["head"] == 1  # consumed by relu
+    assert result["relu"] == 1  # consumed by the add call_function only
+
+
+# ------------------------------------------------------------------
 #  Tests — shape-introspection ops do not inflate consumer counts
 # ------------------------------------------------------------------
 
