@@ -48,7 +48,7 @@ class ProfileConfig:
     master_weights: bool = False
     distributed_strategy: str | None = None
     world_size: int = 1
-    gradient_checkpointing: bool = False
+    detect_checkpointing: bool = True
     backward_mode: str = "meta"
     per_layer: bool = False
 

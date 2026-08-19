@@ -104,10 +104,15 @@ def cli() -> None:
     help="Number of data-parallel ranks (default: 1).",
 )
 @click.option(
-    "--gradient-checkpointing",
+    "--no-checkpoint-detection",
     is_flag=True,
     default=None,
-    help="Simulate gradient checkpointing (drop checkpointed segment outputs from activation peak).",
+    help=(
+        "Disable gradient-checkpointing detection: account torch.utils.checkpoint "
+        "segments as if the model did not checkpoint, in both the forward peak and "
+        "the backward saved-tensor estimate. Compare with the default run to see "
+        "the VRAM gained by gradient checkpointing."
+    ),
 )
 @click.option(
     "--backward-mode",
@@ -149,7 +154,7 @@ def profile_command(
     master_weights: bool | None,
     distributed_strategy: str | None,
     world_size: int | None,
-    gradient_checkpointing: bool | None,
+    no_checkpoint_detection: bool | None,
     backward_mode: str | None,
     per_layer: bool | None,
     output_format: str | None,
@@ -188,7 +193,7 @@ def profile_command(
             if isinstance(distributed_strategy, DistributedStrategy)
             else distributed_strategy,
             "world_size": world_size,
-            "gradient_checkpointing": gradient_checkpointing,
+            "detect_checkpointing": False if no_checkpoint_detection else None,
             "backward_mode": backward_mode,
             "per_layer": per_layer,
             "output_format": output_format,

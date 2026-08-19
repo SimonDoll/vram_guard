@@ -242,17 +242,24 @@ class TestProfileBackwardMode:
         assert report.breakdown.activations_backward > 0
         assert report.breakdown.activations_backward_pct == 5
 
-    def test_cpu_mode_with_gradient_checkpointing_raises(self, simple_model_batch_schema: BatchSchema) -> None:
+    def test_cpu_mode_with_self_checkpointing_model_works(self, simple_model_batch_schema: BatchSchema) -> None:
+        """CPU backward mode must work on a self-checkpointing model.
+
+        The old ``gradient_checkpointing=True`` validation rejected this
+        combination; the real checkpoint runs inside the CPU estimate and
+        shadows its segment's saves, so it measures correctly (720 B for the
+        checkpointed fixture, after CPU storage dedup).
+        """
         config = ProfileConfig(
-            model_factory="tests._fixtures:build_simple_model",
+            model_factory="tests._fixtures:build_checkpointed_model",
             batch_schema=simple_model_batch_schema,
             optimizer="adamw",
             output_format="markdown",
-            gradient_checkpointing=True,
             backward_mode="cpu",
         )
-        with pytest.raises(ValueError, match="incompatible"):
-            profile(config)
+        report: Report = profile(config)
+        assert report.breakdown.activations_backward == 720
+        assert report.breakdown.activations_backward_pct == 5
 
     def test_unknown_backward_mode_raises(self, simple_model_batch_schema: BatchSchema) -> None:
         config = ProfileConfig(
@@ -545,12 +552,11 @@ class TestProfileGradientCheckpointing:
     ) -> None:
         """Checkpoint-scope accounting counts the segment's transient internals.
 
-        The checkpointed model's forward peak (560 B: the pre-block stem
-        activation (2,10)=80 plus the block's three internal (2,20)=160 B
-        outputs) includes the activations the segment genuinely materializes;
-        they are released when the segment completes, so checkpointing no
-        longer lowers the forward peak — the savings move to the backward
-        estimate.  The baseline simple model peaks at 320 B.  Both values are
+        Detection is automatic: the checkpointed model's forward peak (560 B:
+        the pre-block stem activation (2,10)=80 plus the block's three
+        internal (2,20)=160 B outputs) includes the activations the segment
+        genuinely materializes; they are released when the segment completes.
+        The baseline simple model peaks at 320 B.  Both values are
         deterministic because the profiler runs on the meta device.
         """
         baseline_config = ProfileConfig(
@@ -564,7 +570,6 @@ class TestProfileGradientCheckpointing:
             batch_schema=simple_model_batch_schema,
             optimizer="adamw",
             output_format="markdown",
-            gradient_checkpointing=True,
         )
         baseline_report = profile(baseline_config)
         checkpointed_report = profile(checkpointed_config)
@@ -576,6 +581,30 @@ class TestProfileGradientCheckpointing:
         # head weight 80.  Without the checkpoint those internals would add
         # 2720 B (see the unit tests in test_backward.py).
         assert checkpointed_report.breakdown.activations_backward == 800
+        # Detection was automatic: no --gradient-checkpointing flag exists anymore.
+        assert any("gradient checkpointing" in note for note in checkpointed_report.notes)
+        assert not any("gradient checkpointing" in note for note in baseline_report.notes)
+
+    def test_disabled_detection_accounts_as_if_not_checkpointed(self, simple_model_batch_schema: BatchSchema) -> None:
+        """detect_checkpointing=False accounts the model as if it did not checkpoint.
+
+        The forward peak reverts to the fallback cumulative sum (568 B: every
+        leaf output retained), and the saved-tensor estimate neutralizes the
+        checkpoint calls, so the segment's internals are counted (3520 B).
+        Comparing against the default run quantifies the VRAM gained by
+        gradient checkpointing.
+        """
+        config = ProfileConfig(
+            model_factory="tests._fixtures:build_checkpointed_model",
+            batch_schema=simple_model_batch_schema,
+            optimizer="adamw",
+            output_format="markdown",
+            detect_checkpointing=False,
+        )
+        report = profile(config)
+        assert report.breakdown.activations_forward == 568
+        assert report.breakdown.activations_backward == 3520
+        assert any("detection is disabled" in note for note in report.notes)
 
 
 class TestProfileSchemaWithPrimitives:

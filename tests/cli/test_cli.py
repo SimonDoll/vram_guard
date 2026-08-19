@@ -334,8 +334,8 @@ class TestProfileDistributed:
         per_device = fsdp_data["breakdown"]["total"]
         assert total // 2 < per_device < total
 
-    def test_gradient_checkpointing_counts_transient_block_activations(self, script_runner: ScriptRunner) -> None:
-        """Checkpointed forward peak counts the segment's transient internals.
+    def test_gradient_checkpointing_detected_by_default(self, script_runner: ScriptRunner) -> None:
+        """Checkpointing is detected automatically; the note and accounting reflect it.
 
         The checkpointed model's forward peak (560 B: stem (2,10)=80 + block
         internals (2,20)=160 x 3) includes the activations the segment
@@ -351,7 +351,6 @@ class TestProfileDistributed:
             "tests._fixtures:build_checkpointed_model",
             "--format",
             "json",
-            "--gradient-checkpointing",
         )
         baseline_data = json.loads(baseline_result.stdout)  # type: ignore[union-attr]
         checkpointed_data = json.loads(checkpointed_result.stdout)  # type: ignore[union-attr]
@@ -361,3 +360,27 @@ class TestProfileDistributed:
         # checkpoint shadows the segment's internal saves (800 B); the plain
         # architecture would save 2720 B more.
         assert checkpointed_data["breakdown"]["activations_backward"] == 800
+        assert any("gradient checkpointing" in note for note in checkpointed_data["notes"])
+        assert not any("gradient checkpointing" in note for note in baseline_data["notes"])
+
+    def test_no_checkpoint_detection_disables_accounting(self, script_runner: ScriptRunner) -> None:
+        """--no-checkpoint-detection accounts the model as if it did not checkpoint.
+
+        Forward peak reverts to the fallback cumulative sum (568 B) and the
+        saved-tensor estimate neutralizes the checkpoint calls (3520 B),
+        letting the user compare against the default detected run.
+        """
+        result = _run_profile(
+            script_runner,
+            "schema",
+            _BATCH_JSON,
+            "--factory",
+            "tests._fixtures:build_checkpointed_model",
+            "--format",
+            "json",
+            "--no-checkpoint-detection",
+        )
+        data = json.loads(result.stdout)  # type: ignore[union-attr]
+        assert data["breakdown"]["activations_forward"] == 568
+        assert data["breakdown"]["activations_backward"] == 3520
+        assert any("detection is disabled" in note for note in data["notes"])
