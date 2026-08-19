@@ -88,7 +88,9 @@ The tracker handles single tensors, tuple/list of tensors, and nested dict outpu
 
 By default the tracker counts consumers dynamically. Each module's pre-hook increments the refcount of every live input tensor it consumes, and its post-hook decrements them, freeing a tensor when its refcount reaches zero. This is exact for sequential models and for fan-out topologies where the shared tensor is consumed by modules that run after it.
 
-When the model supports it, `ActivationTracker` also runs `torch.fx.symbolic_trace` before the forward pass and builds a static consumer graph (`build_consumer_graph` in `src/vram_guard/core/dag.py`) that maps each module to the exact number of downstream consumers. Refcounts are then initialized from that graph, so a fan-out tensor survives until *all* of its consumers have run. Tracing is optional and silent: if `symbolic_trace` fails (dynamic control flow, graph breaks, unsupported ops), the tracker falls back to dynamic refcounting with no user-visible error and no change in behavior.
+When the model supports it, `ActivationTracker` also runs `torch.fx.symbolic_trace` before the forward pass and builds a static consumer graph (`build_consumer_graph` in `src/vram_guard/core/dag.py`) that maps each module to the exact number of downstream consumers. Shape-introspection uses of a module output (`size`, `shape`, `numel`, `dim`, `ndim`, `dtype`, `device`, `is_contiguous`, `stride`, `element_size`, `data_ptr`, `item`, `tolist`) do not count as consumers. Refcounts are initialized from that graph, so a fan-out tensor survives until *all* of its consumers have run. Tracing is optional and silent: if `symbolic_trace` fails (dynamic control flow, graph breaks, unsupported ops), the tracker falls back to conservative retention — input tensors are kept in the live set until the end of the forward pass instead of being freed after their first consumer — so the reported `activations_forward` is a conservative upper bound. The report flags this with a note ("Activation liveness used dynamic fallback (torch.fx tracing unavailable); activations_forward is a conservative upper bound.").
+
+The live set is keyed by storage identity: real tensors that share one storage (views, transposes) are counted once, keyed by `untyped_storage().data_ptr()`. On the meta device `data_ptr()` is always 0, so meta tensors are accounted per-object (in-place ops on shared storage are a known caveat on both surfaces).
 
 ### Activations (backward)
 
@@ -102,7 +104,7 @@ The backward pass runs in reverse execution order. Each step frees one layer's f
 
 For uniformly sized layers, the backward peak is roughly `(activations + gradients) / 2`. For non-uniform layers it can be much higher: if a small layer is followed by a large one, the small layer's activation is freed early while the large layer's gradient is still being produced, so the large gradient coexists with most of the remaining activations.
 
-`compute_backward_peak` (in `src/vram_guard/core/backward_peak.py`) simulates this exactly. It takes the forward execution order recorded by the tracker (a list of `(module_name, activation_bytes)` pairs) and the per-layer gradient bytes (`per_layer_gradient_memory` in `src/vram_guard/core/engine.py`), then walks the layers in reverse order:
+`compute_backward_peak` (in `src/vram_guard/core/backward_peak.py`) simulates this exactly. It takes the tracker's live set at the forward peak — `per_layer_live_at_peak()`, a list of `(module_name, activation_bytes)` pairs grouped by producer module whose sum equals the forward peak — plus the per-layer gradient bytes (`per_layer_gradient_memory` in `src/vram_guard/core/engine.py`), then walks the layers in reverse order:
 
 1. Free the current layer's activation.
 2. Add the current layer's gradient to the running cumulative.
@@ -110,7 +112,7 @@ For uniformly sized layers, the backward peak is roughly `(activations + gradien
 
 The peak of all steps is the backward peak. It is carried on `MemoryBreakdown.backward_peak` and feeds `peak_estimate` only.
 
-Both improvements are automatic: they add no CLI flags and no configuration fields. The report schema is unchanged. The Markdown report has no `backward_peak` row, and the JSON output does not include a `backward_peak` key; `backward_peak` is internal to `MemoryBreakdown` and affects only the computed `peak_estimate`.
+Both improvements are automatic: they add no CLI flags and no configuration fields. `backward_peak` is exposed in the JSON export as `breakdown.backward_peak` (and `human_readable.backward_peak`, human-readable bytes) and as a "Backward Peak" row in the Markdown report whenever it is available; both are omitted when `backward_peak` is `None`.
 
 ### Optimizer intermediates
 
@@ -172,4 +174,4 @@ A model with 964 B of float32 parameters that are all trainable:
 - No inference-only mode
 - No per-tensor quantization accounting
 
-Activation tracking is liveness-based: it reports the peak coexistence of live tensors, not a sum of every leaf-module output. The backward peak is simulated from the forward execution order and per-layer gradient sizes; it is an analytical model of the backward pass, not a measurement of a real backward run.
+Activation tracking is liveness-based: it reports the peak coexistence of live tensors, not a sum of every leaf-module output. The backward peak is simulated from the tracker's per-layer live set at the forward peak (`per_layer_live_at_peak()`) and per-layer gradient sizes; starting from the live set rather than every leaf output **lowers** the reported backward peak for sequential models (build_simple_model: 964 → 880; build_nonuniform_model: 326696 → 282880), which is the intended live-set semantics. The forward order (`run_forward_order()`) is consumed per run: each call returns one forward pass's order and clears it, so state never accumulates across runs. The backward peak is an analytical model of the backward pass, not a measurement of a real backward run.
