@@ -27,6 +27,33 @@ def _assert_flops_or_note(report: Report) -> None:
         assert flops >= 0
 
 
+class _UntraceableFanOutModel(torch.nn.Module):
+    """Fan-out model whose forward branches on tensor data (untraceable).
+
+    The ``if h.sum() > 0`` branch on tensor data breaks
+    ``torch.fx.symbolic_trace``, so the tracker falls back to conservative
+    retention: the shared output is never freed mid-pass.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.shared = torch.nn.Linear(10, 20)
+        self.branch_a = torch.nn.Linear(20, 5)
+        self.branch_b = torch.nn.Linear(20, 5)
+
+    def forward(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        h = self.shared(x)
+        if h.sum() > 0:
+            return self.branch_a(h), self.branch_b(h)
+        return self.branch_a(h), self.branch_b(h)
+
+
+def build_untraceable_fan_out_model(config_path: str | None = None) -> torch.nn.Module:
+    """Factory for :class:`_UntraceableFanOutModel` (untraceable fan-out)."""
+    del config_path  # unused
+    return _UntraceableFanOutModel()
+
+
 # ------------------------------------------------------------------
 # Simple MLP (markdown output)
 # ------------------------------------------------------------------
@@ -42,6 +69,11 @@ class TestProfileSimpleModelMarkdown:
     def test_activations_are_positive(self, simple_profile_config: ProfileConfig) -> None:
         report: Report = profile(simple_profile_config)
         assert report.breakdown.activations_forward > 0
+
+    def test_backward_peak_is_880(self, simple_profile_config: ProfileConfig) -> None:
+        """build_simple_model's live-set backward peak is 880 (T9)."""
+        report: Report = profile(simple_profile_config)
+        assert report.breakdown.backward_peak == 880
 
     def test_formatted_output_is_markdown_table(self, simple_profile_config: ProfileConfig) -> None:
         report: Report = profile(simple_profile_config)
@@ -313,12 +345,27 @@ class TestProfileNonuniformModel:
         )
         report: Report = profile(config)
         b = report.breakdown
-        # Forward order (512, 512, 8192, 80) with per-layer gradients
-        # (2816, 16640, 266240, 41000) simulates a backward peak of 326696.
+        # Live-set forward order (1: 512, 2: 8192) with per-layer gradients
+        # (2816, 16640, 266240, 41000) simulates a backward peak of 282880.
         assert b.backward_peak is not None
-        assert b.backward_peak == 326_696
+        assert b.backward_peak == 282_880
         uniform_approximation = (b.activations_forward + b.gradients) // 2
         assert b.backward_peak > uniform_approximation
+
+
+class TestProfileFallbackNote:
+    """Untraceable models report the dynamic-fallback note (T9)."""
+
+    def test_untraceable_fan_out_reports_fallback_note(self) -> None:
+        config = ProfileConfig(
+            model_factory="tests.integration.test_profiler:build_untraceable_fan_out_model",
+            batch_schema={"shape": [2, 10], "dtype": "torch.float32"},
+            optimizer="adamw",
+            output_format="markdown",
+            backward_mode="meta",
+        )
+        report: Report = profile(config)
+        assert any("dynamic fallback" in note for note in report.notes)
 
 
 class TestProfileBackwardCpuMixedPrecision:

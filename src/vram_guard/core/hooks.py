@@ -134,6 +134,8 @@ class ActivationTracker:
         self._forward_order: list[tuple[str, int]] = []
         self._graph_consumer_counts: dict[str, int] | None = None
         self._graph_managed: set[int] = set()
+        self._tid_to_module: dict[int, str] = {}
+        self._peak_live_by_module: dict[str, int] = {}
 
     # ------------------------------------------------------------------
     #  Public API
@@ -209,6 +211,8 @@ class ActivationTracker:
         self._checkpointed_names.clear()
         self._forward_order.clear()
         self._graph_managed.clear()
+        self._tid_to_module.clear()
+        self._peak_live_by_module.clear()
 
     def finalize_forward(self) -> None:
         """Clear per-run live state after a forward pass.
@@ -248,6 +252,19 @@ class ActivationTracker:
             output bytes produced by each module across all forward passes.
         """
         return dict(self._per_layer)
+
+    def per_layer_live_at_peak(self) -> list[tuple[str, int]]:
+        """Return per-module activation bytes live at the forward peak.
+
+        Returns a sorted list of ``(module_name, activation_bytes)`` pairs
+        captured when the tracker's peak was last raised — the live set at
+        that moment grouped by producer module.  ``sum(bytes)`` equals
+        :meth:`get_activation_memory` (best-effort; see the dedup note in
+        :meth:`_peak_hook`).  Unlike :meth:`run_forward_order`, this does NOT
+        consume forward order and excludes checkpointed modules (their
+        activations are recomputed during backward, never live).
+        """
+        return sorted(self._peak_live_by_module.items())
 
     def mark_checkpointed(self, module: nn.Module) -> None:
         """Mark *module* and its descendants as gradient-checkpointed.
@@ -325,12 +342,14 @@ class ActivationTracker:
         output_bytes_new = sum(_tensor_bytes(t) for t in output_tensors if _storage_key(t) not in self._live)
 
         peak_during = sum(self._live.values()) + output_bytes_new
-        if peak_during > self._peak_bytes:
+        new_peak = peak_during > self._peak_bytes
+        if new_peak:
             self._peak_bytes = peak_during
 
         for t in output_tensors:
             tid = _storage_key(t)
             self._live[tid] = _tensor_bytes(t)
+            self._tid_to_module[tid] = module_name
             if self._graph_consumer_counts is not None:
                 count = self._graph_consumer_counts.get(module_name, 0)
                 # The pre-hook skips incrementing for graph-managed tensors,
@@ -341,6 +360,20 @@ class ActivationTracker:
                 self._graph_managed.add(tid)
             elif tid not in self._refcounts:
                 self._refcounts[tid] = 0
+
+        # Snapshot the live set grouped by producer module at the new peak.
+        # Taken AFTER the current module's output joined ``_live`` and BEFORE
+        # the input cleanup below, so that
+        # ``sum(_peak_live_by_module.values()) == _peak_bytes`` at this moment
+        # (the peak was computed from the pre-cleanup live set).
+        # This invariant is best-effort: a T6 storage-deduped view may update a
+        # shared storage key's byte value differently from ``output_bytes_new``,
+        # a low-probability edge on the meta surface.
+        if new_peak:
+            self._peak_live_by_module = {}
+            for tid, bytes_ in self._live.items():
+                producer = self._tid_to_module.get(tid, "unknown")
+                self._peak_live_by_module[producer] = self._peak_live_by_module.get(producer, 0) + bytes_
 
         if self._graph_consumer_counts is not None:
             for input_id in input_ids:

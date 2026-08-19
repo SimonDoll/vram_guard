@@ -41,6 +41,15 @@ def profile(config: ProfileConfig) -> Report:
     with activation tracking, computes parameter / gradient / optimizer /
     activation memory, and returns a formatted :class:`Report`.
 
+    The backward peak is simulated from the per-layer gradient bytes and the
+    tracker's live set at the forward peak (see
+    :meth:`ActivationTracker.per_layer_live_at_peak`).  In fallback mode —
+    when ``torch.fx`` tracing is unavailable — the live set never shrinks
+    mid-pass, so the live-at-peak snapshot equals the full forward sum and the
+    backward peak is computed over that full sum.  This is conservative and
+    consistent with the upper-bound contract for untraceable models; a note is
+    appended to the report in that case.
+
     Args:
         config: Profiling configuration specifying the model factory,
             input mode, and optimizer/output format.
@@ -142,7 +151,11 @@ def profile(config: ProfileConfig) -> Report:
         world_size=config.world_size,
     )
     per_layer_grads = per_layer_gradient_memory(model, dtype=param_dtype)
-    backward_peak = compute_backward_peak(tracker._forward_order, per_layer_grads)
+    live_at_peak = tracker.per_layer_live_at_peak()
+    backward_peak = compute_backward_peak(live_at_peak, per_layer_grads)
+    # The live-at-peak snapshot is read above; finalize the tracker's per-run
+    # live state so the profiler's tracker stays single-run (T7 cleanup).
+    tracker.finalize_forward()
     breakdown = dataclasses.replace(
         breakdown,
         activations_forward=activation_mem,
@@ -155,6 +168,11 @@ def profile(config: ProfileConfig) -> Report:
 
     # 6. Format and return the report.
     notes = [note for note in (flops_note, backward_note) if note]
+    if tracker.used_fallback:
+        notes.append(
+            "Activation liveness used dynamic fallback (torch.fx tracing unavailable); "
+            "activations_forward is a conservative upper bound."
+        )
     report = Report(breakdown=breakdown, notes=notes)
     formatted = format_report(report, format=config.output_format)
     return dataclasses.replace(report, formatted_output=formatted)
