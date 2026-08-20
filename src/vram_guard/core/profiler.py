@@ -152,7 +152,7 @@ def profile(config: ProfileConfig) -> Report:
         distributed_strategy=config.distributed_strategy,
         world_size=config.world_size,
     )
-    per_layer_grads = per_layer_gradient_memory(model, dtype=param_dtype)
+    per_layer_grads = per_layer_gradient_memory(model, dtype=None)
     live_at_peak = tracker.per_layer_live_at_peak()
     backward_peak = compute_backward_peak(live_at_peak, per_layer_grads)
     # The live-at-peak snapshot is read above; finalize the tracker's per-run
