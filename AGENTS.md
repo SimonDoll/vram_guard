@@ -18,18 +18,25 @@ No GPU is needed to run it.
 ## 2. Install into a target project
 
 torch is NOT a base dependency, so pick the extra that matches the target
-environment:
+environment. Prefer uv; install into the same venv that runs the training job
+so the factory module is importable:
 
 ```bash
-pip install 'vram_guard[cpu]'        # torch absent: CPU wheels
-pip install vram_guard               # torch already installed: no extra needed
-pip install 'vram_guard[gpu_nvidia]' # CUDA torch (cu126 wheels)
-pip install 'vram_guard[gpu_amd]'    # ROCm torch (rocm7.1 wheels)
+uv pip install 'vram_guard[cpu]'        # torch absent: CPU wheels
+uv pip install vram_guard               # torch already installed: no extra needed
+uv pip install 'vram_guard[gpu_nvidia]' # CUDA torch (cu126 wheels)
+uv pip install 'vram_guard[gpu_amd]'    # ROCm torch (rocm7.1 wheels)
 ```
 
-Requires Python >= 3.10 and PyTorch >= 2.0. The extras are mutually exclusive;
-install exactly one. In CI, install into the same venv that runs the training
-job so the factory module is importable.
+Or declare it in the project's `pyproject.toml` and let `uv sync` handle it:
+
+```toml
+[project]
+dependencies = ["vram_guard[cpu]"]  # or plain "vram_guard" when torch is already a dependency
+```
+
+The extras are mutually exclusive; install exactly one. Requires Python >= 3.10
+and PyTorch >= 2.0.
 
 ## 3. The factory pattern
 
@@ -39,8 +46,12 @@ job so the factory module is importable.
 vguard profile --factory train.model:build_model --shape 2,512
 ```
 
-`MODULE:ATTR` is a dotted module path plus attribute, importable in the
-environment where vguard runs (the target project's venv or cwd). The factory
+`MODULE:ATTR` is a dotted module path plus attribute. vram_guard imports it
+like any other Python module and never mutates `sys.path`, so the module must
+already be importable in the environment where `vguard` runs. Make it so by
+installing the target project into the venv (`uv pip install -e .`) or by
+running `uv run python -m vram_guard profile ...` from the project root
+(`python -m` puts the working directory on `sys.path`). The factory
 signature is:
 
 ```python
@@ -102,26 +113,33 @@ config = ProfileConfig(
 report = profile(config)
 
 budget = 6 * 1024**3  # 6 GiB
-if report.breakdown.total > budget:
-    raise SystemExit(f"model needs {report.breakdown.total} bytes, budget {budget}")
+if report.breakdown.peak_estimate > budget:
+    raise SystemExit(f"model peak needs {report.breakdown.peak_estimate} bytes, budget {budget}")
 print(report.formatted_output)
 ```
 
-`report.breakdown.total` and `report.breakdown.peak_estimate` are byte counts;
-`report.formatted_output` is the rendered markdown or JSON string.
+`report.breakdown.peak_estimate` is the realistic peak (max over phases) in
+bytes, `report.breakdown.total` is the sum of all components; both are byte
+counts. `report.formatted_output` is the rendered markdown or JSON string.
 
 ## 6. CI integration (GitHub Actions)
 
+The model's dependencies must be available to the CI job: install the project
+(which also makes `train.model` importable) and vram_guard into the same
+environment, then run the gate:
+
 ```yaml
+- name: Install uv
+  uses: astral-sh/setup-uv@v6
+- name: Install project deps (+ vram_guard)
+  run: uv sync --extra vram-guard   # vram_guard declared in pyproject.toml (see section 2)
 - name: Check model VRAM budget
-  run: |
-    pip install 'vram_guard[cpu]'
-    vguard profile --factory train.model:build_model --shape 2,512 --max-total 6GiB
+  run: uv run vguard profile --factory train.model:build_model --shape 2,512 --max-peak 6GiB
 ```
 
 Exit codes: 0 = fits, 1 = over budget or error. The gate message goes to
 stderr; add `--format json` to keep stdout machine-readable, and `--output
-report.json` still writes the report file. `--max-total` accepts binary sizes
+report.json` still writes the report file. `--max-peak` accepts binary sizes
 (GiB/MiB/KiB; GB is an alias for GiB).
 
 ## 7. Common pitfalls
@@ -133,9 +151,10 @@ report.json` still writes the report file. `--max-total` accepts binary sizes
 - HF-style models need a schema dict (`--input batch_schema.json`), not
   `--shape`.
 - All units are binary: GB == GiB here, do not assume decimal.
-- `--max-total` gates on the per-device total (per-rank when `--world-size >
-  1`), NOT the cluster total.
-- The gate compares `total`, not `peak_estimate`.
+- `--max-peak` gates on the per-device realistic peak (per-rank when
+  `--world-size > 1`), NOT the cluster peak.
+- The gate compares `peak_estimate` (max over phases), not the sum of all
+  components.
 
 ## 8. Repo dev workflow
 
