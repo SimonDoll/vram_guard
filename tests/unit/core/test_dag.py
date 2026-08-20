@@ -5,7 +5,7 @@ from __future__ import annotations
 import torch
 import torch.nn as nn
 
-from tests._fixtures import build_multi_head_attention_model
+from tests._fixtures import build_multi_head_attention_model, build_multi_output_model
 from vram_guard.core.dag import build_consumer_graph
 
 # ------------------------------------------------------------------
@@ -214,3 +214,23 @@ def test_attention_fixture_counts_survive_shape_unpacking() -> None:
         "v_proj": 1,
         "out_proj": 0,
     }
+
+
+# ------------------------------------------------------------------
+#  Tests — per-output-position counts for tuple-output leaf modules
+# ------------------------------------------------------------------
+
+
+def test_build_consumer_graph_tuple_output_per_position_counts() -> None:
+    """Multi-output module: per-position counts, not one per-module count.
+
+    The tuple-output leaf opts in via ``_vram_guard_tuple_outputs``; the
+    consumer graph must report ``(2, 1)`` — element ``a`` consumed twice,
+    element ``b`` once — instead of a single module-wide count.
+    """
+    graph = build_consumer_graph(build_multi_output_model())
+    assert graph is not None
+    assert graph["proj"] == (2, 1)  # a -> a1+a2, b -> b1
+    assert graph["a1"] == 0
+    assert graph["a2"] == 0
+    assert graph["b1"] == 0

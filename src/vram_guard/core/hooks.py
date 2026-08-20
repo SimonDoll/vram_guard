@@ -126,6 +126,16 @@ class ActivationTracker:
         """Initialize an activation tracker."""
         self._peak_bytes: int = 0
         self._live: dict[int, int] = {}
+        # Strong references for every entry in ``_live``.  ``_live`` is keyed
+        # by storage identity (``data_ptr`` for real tensors, ``id()`` for
+        # meta tensors), which is only unique while the underlying object is
+        # alive.  Without holding a reference here, a tensor can be garbage
+        # collected mid-forward and a later tensor allocated at the same
+        # address collides with the stale key — the ``max`` guard then
+        # dedupes a genuinely new activation against an entry that no longer
+        # exists.  Keeping the tensor alive for as long as its key is in
+        # ``_live`` makes the tracking allocator-independent.
+        self._live_refs: dict[int, torch.Tensor] = {}
         self._refcounts: dict[int, int] = {}
         self._pending_inputs: dict[int, list[int]] = {}
         self._per_layer: dict[str, int] = {}
@@ -134,7 +144,7 @@ class ActivationTracker:
         self._all_module_names: dict[int, str] = {}
         self._checkpointed_names: set[str] = set()
         self._forward_order: list[tuple[str, int]] = []
-        self._graph_consumer_counts: dict[str, int] | None = None
+        self._graph_consumer_counts: dict[str, int | tuple[int, ...]] | None = None
         self._graph_managed: set[int] = set()
         self._tid_to_module: dict[int, str] = {}
         self._peak_live_by_module: dict[str, int] = {}
@@ -207,6 +217,7 @@ class ActivationTracker:
         """Clear accumulated activation state, keeping hooks attached."""
         self._peak_bytes = 0
         self._live.clear()
+        self._live_refs.clear()
         self._refcounts.clear()
         self._pending_inputs.clear()
         self._per_layer.clear()
@@ -228,6 +239,7 @@ class ActivationTracker:
         forward-order scoping is a separate concern.
         """
         self._live.clear()
+        self._live_refs.clear()
         self._refcounts.clear()
         self._pending_inputs.clear()
         self._graph_managed.clear()
@@ -321,6 +333,7 @@ class ActivationTracker:
             # storage (slicing, ``narrow``, chunk heads) reports fewer bytes
             # than the storage it aliases, which is still fully allocated.
             self._live[tid] = max(self._live.get(tid, 0), _tensor_bytes(t))
+            self._live_refs[tid] = t
             if tid not in self._refcounts:
                 self._refcounts[tid] = 0
         if self._checkpoint_scopes:
@@ -328,6 +341,13 @@ class ActivationTracker:
         peak = sum(self._live.values())
         if peak > self._peak_bytes:
             self._peak_bytes = peak
+            # Rebuild the snapshot so sum(per_layer_live_at_peak()) == the new
+            # peak (the invariant compute_backward_peak relies on). Tensors
+            # added here have no producer, so they fall back to "unknown".
+            self._peak_live_by_module = {}
+            for tid, bytes_ in self._live.items():
+                producer = self._tid_to_module.get(tid, "unknown")
+                self._peak_live_by_module[producer] = self._peak_live_by_module.get(producer, 0) + bytes_
 
     def begin_checkpoint_block(self) -> None:
         """Push a new checkpoint scope onto the tracker's scope stack.
@@ -364,15 +384,45 @@ class ActivationTracker:
             self.add_live_tensors(result)
             return
         scope = self._checkpoint_scopes.pop()
+        # Save the boundary output's liveness metadata before the scope pop
+        # wipes it. add_live_tensors() re-adds it with the defaults (refcount
+        # 0, unmanaged), so the first consumer's post-hook frees it and later
+        # consumers undercount; the saved values are restored below.
+        result_tids = {_storage_key(t) for t in _extract_tensors(result)}
+        saved_refcounts = {tid: self._refcounts[tid] for tid in result_tids if tid in self._refcounts}
+        saved_graph_managed = {tid for tid in result_tids if tid in self._graph_managed}
         for tid in scope:
             self._live.pop(tid, None)
+            self._live_refs.pop(tid, None)
             self._refcounts.pop(tid, None)
             self._graph_managed.discard(tid)
         self.add_live_tensors(result)
+        # Restore the boundary output's refcount and graph-managed membership so
+        # graph-mode consumers decrement it correctly across all consumers.
+        for tid, count in saved_refcounts.items():
+            self._refcounts[tid] = count
+        self._graph_managed |= saved_graph_managed
 
     # ------------------------------------------------------------------
     #  Internal
     # ------------------------------------------------------------------
+
+    def _consumer_count_for(self, module_name: str, position: int) -> int:
+        """Return the consumer count for *module_name*'s output at *position*.
+
+        ``build_consumer_graph`` returns an ``int`` for single-output modules
+        and a ``tuple[int, ...]`` of per-output-position counts for
+        multi-output modules; *position* indexes the output list produced by
+        ``_extract_tensors``.  Falls back to zero (retain-until-end) when the
+        module has no graph entry.
+        """
+        counts = self._graph_consumer_counts
+        if counts is None:
+            return 0
+        entry = counts.get(module_name, 0)
+        if isinstance(entry, tuple):
+            return entry[position] if position < len(entry) else 0
+        return entry
 
     def _peak_pre_hook(self, module: nn.Module, input: tuple[Any, ...]) -> None:
         """Forward pre-hook callback — records input tensor IDs and increments refcounts.
@@ -435,15 +485,16 @@ class ActivationTracker:
             if new_peak:
                 self._peak_bytes = peak_during
 
-            for t in output_tensors:
+            for position, t in enumerate(output_tensors):
                 tid = _storage_key(t)
                 # Never shrink an existing live entry (see the normal path).
                 self._live[tid] = max(self._live.get(tid, 0), _tensor_bytes(t))
+                self._live_refs[tid] = t
                 self._tid_to_module[tid] = module_name
                 if self._checkpoint_scopes:
                     self._checkpoint_scopes[-1].add(tid)
                 if self._graph_consumer_counts is not None:
-                    count = self._graph_consumer_counts.get(module_name, 0)
+                    count = self._consumer_count_for(module_name, position)
                     self._refcounts[tid] = count
                     self._graph_managed.add(tid)
                 elif tid not in self._refcounts:
@@ -471,16 +522,17 @@ class ActivationTracker:
         if new_peak:
             self._peak_bytes = peak_during
 
-        for t in output_tensors:
+        for position, t in enumerate(output_tensors):
             tid = _storage_key(t)
             # Never shrink an existing live entry: a module may output a view
             # of an already-live storage (attention heads, pooling, slicing),
             # which reports fewer bytes than the still-fully-allocated
             # storage it aliases.  ``max`` keeps the storage's full footprint.
             self._live[tid] = max(self._live.get(tid, 0), _tensor_bytes(t))
+            self._live_refs[tid] = t
             self._tid_to_module[tid] = module_name
             if self._graph_consumer_counts is not None:
-                count = self._graph_consumer_counts.get(module_name, 0)
+                count = self._consumer_count_for(module_name, position)
                 # The pre-hook skips incrementing for graph-managed tensors,
                 # so we set the full consumer count.  Each consumer's
                 # post-hook decrements by one; the tensor is freed when the
@@ -510,6 +562,7 @@ class ActivationTracker:
                     refcount = self._refcounts.get(input_id, 1)
                     if refcount <= 1:
                         del self._live[input_id]
+                        self._live_refs.pop(input_id, None)
                         self._refcounts.pop(input_id, None)
                     else:
                         self._refcounts[input_id] = refcount - 1

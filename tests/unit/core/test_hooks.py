@@ -12,6 +12,7 @@ import torch.utils.checkpoint
 from tests._fixtures import (
     build_checkpointed_model,
     build_multi_head_attention_model,
+    build_multi_output_model,
     build_residual_model,
     build_simple_model,
     build_tuple_output_model,
@@ -1174,4 +1175,102 @@ def test_view_of_live_tensor_does_not_shrink_live_bytes() -> None:
 
     # linear0: 2*1000*4 = 8000; slice view aliases it; linear2: 2*500*4 = 4000
     assert tracker.get_activation_memory() == 8000 + 4000
+    tracker.detach()
+
+
+# ------------------------------------------------------------------
+#  Tests — checkpointed fan-out boundary survives both consumers
+# ------------------------------------------------------------------
+
+
+class _CheckpointedFanOutModel(nn.Module):
+    """Traceable checkpointed block whose output feeds two branches.
+
+    Unlike :class:`tests._fixtures._CheckpointedModel`, forward has no
+    ``isinstance`` assertion, so ``torch.fx.symbolic_trace`` succeeds and the
+    tracker runs in graph mode — the mode where the boundary output's refcount
+    matters.  The block output (2,100)=800 B dominates the block internals so
+    the with-fix peak (boundary live through both branches) exceeds the
+    with-bug peak.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.stem = nn.Linear(10, 10)
+        self.block = nn.Sequential(
+            nn.Linear(10, 2),
+            nn.ReLU(),
+            nn.Linear(2, 100),
+        )
+        self.branch_a = nn.Linear(100, 5)
+        self.branch_b = nn.Linear(100, 5)
+
+    def forward(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        x = self.stem(x)
+        h = torch.utils.checkpoint.checkpoint(self.block, x, use_reentrant=False)
+        return self.branch_a(h), self.branch_b(h)
+
+
+def test_checkpointed_fan_out_boundary_survives_both_consumers() -> None:
+    """Graph-mode checkpoint fan-out: boundary output stays live through both.
+
+    stem (2,10)=80, block internals (2,2)=8+8, block.2 boundary (2,100)=800.
+    Segment peak = 896.  The boundary is re-added by ``end_checkpoint_block``
+    and must keep its graph-managed refcount (2) so it survives branch_a and
+    branch_b: 80 + 800 + 40 + 40 = 960.  With the bug (refcount reset to 0)
+    branch_a frees it and the peak stops at 920.
+    """
+    model = _CheckpointedFanOutModel().to("meta")
+    tracker = ActivationTracker()
+    tracker.attach(model)
+
+    with GradientCheckpointingContext(tracker):
+        model(torch.empty(2, 10, device="meta"))
+
+    assert tracker.get_activation_memory() == 960
+    tracker.detach()
+
+
+# ------------------------------------------------------------------
+#  Tests — add_live_tensors keeps the peak-snapshot invariant
+# ------------------------------------------------------------------
+
+
+def test_add_live_tensors_keeps_peak_snapshot_invariant() -> None:
+    """add_live_tensors raising the peak must keep the per-layer snapshot in sync.
+
+    ``sum(per_layer_live_at_peak())`` must equal ``get_activation_memory()``
+    (the invariant ``compute_backward_peak`` relies on); a second
+    ``add_live_tensors`` call that raises the peak must rebuild the snapshot.
+    """
+    tracker = ActivationTracker()
+    t1 = torch.empty(2, 10, device="meta")
+    t2 = torch.empty(3, 5, device="meta")
+    tracker.add_live_tensors(t1)
+    tracker.add_live_tensors(t2)
+
+    assert tracker.get_activation_memory() == 2 * 10 * 4 + 3 * 5 * 4
+    assert sum(bytes_ for _, bytes_ in tracker.per_layer_live_at_peak()) == tracker.get_activation_memory()
+
+
+# ------------------------------------------------------------------
+#  Tests — multi-output module frees each output after its own consumers
+# ------------------------------------------------------------------
+
+
+def test_multi_output_module_frees_each_output_after_own_consumers() -> None:
+    """Tuple-output leaf: each element freed after its own last consumer.
+
+    Element ``a`` (2,20)=160 is consumed by a1 and a2; element ``b``
+    (2,20)=160 by b1.  With per-position counts both are freed after their
+    last consumer, leaving only the three terminal heads (2,5)=40 each.  With
+    the old per-module count both would be retained until end of forward.
+    """
+    model = build_multi_output_model().to("meta")
+    tracker = ActivationTracker()
+    tracker.attach(model)
+
+    model(torch.empty(2, 10, device="meta"))
+
+    assert sorted(tracker._live.values()) == [40, 40, 40]
     tracker.detach()
