@@ -126,6 +126,16 @@ class ActivationTracker:
         """Initialize an activation tracker."""
         self._peak_bytes: int = 0
         self._live: dict[int, int] = {}
+        # Strong references for every entry in ``_live``.  ``_live`` is keyed
+        # by storage identity (``data_ptr`` for real tensors, ``id()`` for
+        # meta tensors), which is only unique while the underlying object is
+        # alive.  Without holding a reference here, a tensor can be garbage
+        # collected mid-forward and a later tensor allocated at the same
+        # address collides with the stale key — the ``max`` guard then
+        # dedupes a genuinely new activation against an entry that no longer
+        # exists.  Keeping the tensor alive for as long as its key is in
+        # ``_live`` makes the tracking allocator-independent.
+        self._live_refs: dict[int, torch.Tensor] = {}
         self._refcounts: dict[int, int] = {}
         self._pending_inputs: dict[int, list[int]] = {}
         self._per_layer: dict[str, int] = {}
@@ -207,6 +217,7 @@ class ActivationTracker:
         """Clear accumulated activation state, keeping hooks attached."""
         self._peak_bytes = 0
         self._live.clear()
+        self._live_refs.clear()
         self._refcounts.clear()
         self._pending_inputs.clear()
         self._per_layer.clear()
@@ -228,6 +239,7 @@ class ActivationTracker:
         forward-order scoping is a separate concern.
         """
         self._live.clear()
+        self._live_refs.clear()
         self._refcounts.clear()
         self._pending_inputs.clear()
         self._graph_managed.clear()
@@ -321,6 +333,7 @@ class ActivationTracker:
             # storage (slicing, ``narrow``, chunk heads) reports fewer bytes
             # than the storage it aliases, which is still fully allocated.
             self._live[tid] = max(self._live.get(tid, 0), _tensor_bytes(t))
+            self._live_refs[tid] = t
             if tid not in self._refcounts:
                 self._refcounts[tid] = 0
         if self._checkpoint_scopes:
@@ -380,6 +393,7 @@ class ActivationTracker:
         saved_graph_managed = {tid for tid in result_tids if tid in self._graph_managed}
         for tid in scope:
             self._live.pop(tid, None)
+            self._live_refs.pop(tid, None)
             self._refcounts.pop(tid, None)
             self._graph_managed.discard(tid)
         self.add_live_tensors(result)
@@ -475,6 +489,7 @@ class ActivationTracker:
                 tid = _storage_key(t)
                 # Never shrink an existing live entry (see the normal path).
                 self._live[tid] = max(self._live.get(tid, 0), _tensor_bytes(t))
+                self._live_refs[tid] = t
                 self._tid_to_module[tid] = module_name
                 if self._checkpoint_scopes:
                     self._checkpoint_scopes[-1].add(tid)
@@ -514,6 +529,7 @@ class ActivationTracker:
             # which reports fewer bytes than the still-fully-allocated
             # storage it aliases.  ``max`` keeps the storage's full footprint.
             self._live[tid] = max(self._live.get(tid, 0), _tensor_bytes(t))
+            self._live_refs[tid] = t
             self._tid_to_module[tid] = module_name
             if self._graph_consumer_counts is not None:
                 count = self._consumer_count_for(module_name, position)
@@ -546,6 +562,7 @@ class ActivationTracker:
                     refcount = self._refcounts.get(input_id, 1)
                     if refcount <= 1:
                         del self._live[input_id]
+                        self._live_refs.pop(input_id, None)
                         self._refcounts.pop(input_id, None)
                     else:
                         self._refcounts[input_id] = refcount - 1
