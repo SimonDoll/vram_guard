@@ -11,6 +11,7 @@ import torch.utils.checkpoint
 
 from tests._fixtures import (
     build_checkpointed_model,
+    build_dict_input_model,
     build_multi_head_attention_model,
     build_multi_output_model,
     build_residual_model,
@@ -1251,6 +1252,75 @@ def test_add_live_tensors_keeps_peak_snapshot_invariant() -> None:
 
     assert tracker.get_activation_memory() == 2 * 10 * 4 + 3 * 5 * 4
     assert sum(bytes_ for _, bytes_ in tracker.per_layer_live_at_peak()) == tracker.get_activation_memory()
+
+
+# ------------------------------------------------------------------
+#  Tests — add_model_inputs (external model input pinned in the peak)
+# ------------------------------------------------------------------
+
+
+def test_add_model_inputs_pins_input_through_forward() -> None:
+    """A pinned model input contributes to the peak and survives its consumers.
+
+    The input (2,10) fp32 = 80 B is added before the forward; it is never a
+    leaf output, so without pinning it would be invisible.  With pinning it
+    stays live through both leaf consumers: the peak is input 80 + linear
+    160 + relu 160 = 400, and the input is still in the live set afterwards.
+    """
+    model = _build_linear_relu()
+    tracker = ActivationTracker()
+    tracker.attach(model)
+
+    x = torch.randn(2, 10)
+    tracker.add_model_inputs(x)
+    assert tracker.get_activation_memory() == 80
+
+    model(x)
+
+    assert tracker.get_activation_memory() == 400
+    assert len(tracker._input_tids) == 1
+    live_at_peak = dict(tracker.per_layer_live_at_peak())
+    assert live_at_peak == {"<model_input>": 80, "0": 160, "1": 160}
+    tracker.detach()
+
+
+def test_add_model_inputs_dict_input() -> None:
+    """Nested dict inputs are flattened and every tensor is pinned."""
+    model = build_dict_input_model()
+    tracker = ActivationTracker()
+    tracker.attach(model)
+
+    inputs = {
+        "input_ids": torch.ones(2, 10, dtype=torch.long),
+        "attention_mask": torch.ones(2, 10, dtype=torch.long),
+    }
+    tracker.add_model_inputs(inputs)
+    model(**inputs)
+
+    input_bytes = 2 * 10 * 8 + 2 * 10 * 8  # two int64 tensors
+    assert len(tracker._input_tids) == 2
+    assert tracker.get_activation_memory() >= input_bytes
+    assert sum(bytes_ for _, bytes_ in tracker.per_layer_live_at_peak()) == tracker.get_activation_memory()
+    tracker.detach()
+
+
+def test_add_model_inputs_cleared_by_finalize_forward() -> None:
+    """finalize_forward() unpins the inputs and clears the live set, keeping the peak."""
+    model = _build_linear_relu()
+    tracker = ActivationTracker()
+    tracker.attach(model)
+
+    x = torch.randn(2, 10)
+    tracker.add_model_inputs(x)
+    model(x)
+    assert tracker._input_tids
+
+    tracker.finalize_forward()
+
+    assert tracker._input_tids == set()
+    assert tracker._live == {}
+    assert tracker.get_activation_memory() == 400  # peak preserved
+    tracker.detach()
 
 
 # ------------------------------------------------------------------

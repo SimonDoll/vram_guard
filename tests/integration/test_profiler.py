@@ -828,3 +828,60 @@ def test_profile_moves_non_meta_factory_to_meta(simple_model_batch_schema: Batch
     with pytest.warns(UserWarning, match="non-meta parameters/buffers"):
         report: Report = profile(config)
     assert report.breakdown is not None
+
+
+# ------------------------------------------------------------------
+# include_input_in_peak — model input counted in the forward peak
+# ------------------------------------------------------------------
+
+
+class TestProfileIncludeInputInPeak:
+    def test_input_excluded_by_default(self, simple_model_batch_schema: BatchSchema) -> None:
+        """The model input (2,10) fp32 is not counted unless the option is set."""
+        config = ProfileConfig(
+            model_factory="tests._fixtures:build_simple_model",
+            batch_schema=simple_model_batch_schema,
+            optimizer="adamw",
+            output_format="markdown",
+        )
+        report: Report = profile(config)
+        assert report.breakdown.activations_forward == 320
+
+    def test_input_included_when_enabled(self, simple_model_batch_schema: BatchSchema) -> None:
+        """With include_input_in_peak, the input batch (2*10*4 = 80 B) is pinned
+        into the live set, raising the forward peak to 320 + 80 = 400."""
+        config = ProfileConfig(
+            model_factory="tests._fixtures:build_simple_model",
+            batch_schema=simple_model_batch_schema,
+            optimizer="adamw",
+            output_format="markdown",
+            include_input_in_peak=True,
+        )
+        report: Report = profile(config)
+        assert report.breakdown.activations_forward == 400
+
+    def test_input_included_backward_peak_rises_with_input(self, simple_model_batch_schema: BatchSchema) -> None:
+        """The pinned input stays live through the backward-peak simulation, so
+        the backward peak rises by the input size too (the batch is still
+        resident during the same step's backward pass)."""
+        default = ProfileConfig(
+            model_factory="tests._fixtures:build_simple_model",
+            batch_schema=simple_model_batch_schema,
+            optimizer="adamw",
+            output_format="markdown",
+        )
+        with_input = ProfileConfig(
+            model_factory="tests._fixtures:build_simple_model",
+            batch_schema=simple_model_batch_schema,
+            optimizer="adamw",
+            output_format="markdown",
+            include_input_in_peak=True,
+        )
+        default_report = profile(default)
+        with_input_report = profile(with_input)
+        default_backward_peak = default_report.breakdown.backward_peak
+        with_input_backward_peak = with_input_report.breakdown.backward_peak
+        assert default_backward_peak is not None
+        assert with_input_backward_peak is not None
+        assert with_input_report.breakdown.activations_forward == default_report.breakdown.activations_forward + 80
+        assert with_input_backward_peak == default_backward_peak + 80
