@@ -72,10 +72,16 @@ class TestProfileSimpleModelMarkdown:
         report: Report = profile(simple_profile_config)
         assert report.breakdown.activations_forward > 0
 
-    def test_backward_peak_is_880(self, simple_profile_config: ProfileConfig) -> None:
-        """build_simple_model's live-set backward peak is 880 (T9)."""
+    def test_backward_peak_is_1124(self, simple_profile_config: ProfileConfig) -> None:
+        """build_simple_model's saved-tensor-residency backward peak is 1124.
+
+        The backward peak is simulated over the deduplicated per-layer saved
+        tensors (0: 880, 1: 160, 2: 80 = 1120), which all reside at backward
+        start; the reverse walk adds layer 2's 84 B gradient (1040 + 84 =
+        1124), giving the peak.
+        """
         report: Report = profile(simple_profile_config)
-        assert report.breakdown.backward_peak == 880
+        assert report.breakdown.backward_peak == 1124
 
     def test_formatted_output_is_markdown_table(self, simple_profile_config: ProfileConfig) -> None:
         report: Report = profile(simple_profile_config)
@@ -354,10 +360,11 @@ class TestProfileNonuniformModel:
         )
         report: Report = profile(config)
         b = report.breakdown
-        # Live-set forward order (1: 512, 2: 8192) with per-layer gradients
-        # (2816, 16640, 266240, 41000) simulates a backward peak of 282880.
+        # Saved-tensor residency (1: 512, 2: 8192-style) with per-layer gradients
+        # (2816, 16640, 266240, 41000) simulates a backward peak of 331344 —
+        # the deduplicated saved-tensor total, which all reside at backward start.
         assert b.backward_peak is not None
-        assert b.backward_peak == 282_880
+        assert b.backward_peak == 331_344
         uniform_approximation = (b.activations_forward + b.gradients) // 2
         assert b.backward_peak > uniform_approximation
 
@@ -582,9 +589,9 @@ class TestProfileGradientCheckpointing:
 
         The forward peak reverts to the fallback cumulative sum (568 B: every
         leaf output retained), and the saved-tensor estimate neutralizes the
-        checkpoint calls, so the segment's internals are counted (3520 B).
-        Comparing against the default run quantifies the VRAM gained by
-        gradient checkpointing.
+        checkpoint calls, so the segment's internals are counted (3360 B with
+        aliased saved views deduplicated). Comparing against the default run
+        quantifies the VRAM gained by gradient checkpointing.
         """
         config = ProfileConfig(
             model_factory="tests._fixtures:build_checkpointed_model",
@@ -595,7 +602,7 @@ class TestProfileGradientCheckpointing:
         )
         report = profile(config)
         assert report.breakdown.activations_forward == 568
-        assert report.breakdown.activations_backward == 3520
+        assert report.breakdown.activations_backward == 3360
         assert any("detection is disabled" in note for note in report.notes)
 
 
@@ -860,10 +867,12 @@ class TestProfileIncludeInputInPeak:
         report: Report = profile(config)
         assert report.breakdown.activations_forward == 400
 
-    def test_input_included_backward_peak_rises_with_input(self, simple_model_batch_schema: BatchSchema) -> None:
-        """The pinned input stays live through the backward-peak simulation, so
-        the backward peak rises by the input size too (the batch is still
-        resident during the same step's backward pass)."""
+    def test_input_included_does_not_change_backward_peak(self, simple_model_batch_schema: BatchSchema) -> None:
+        """The external input is already a saved tensor (autograd saves it for
+        the first layer's backward), so it is resident in the backward-peak
+        simulation regardless of include_input_in_peak. The flag only affects
+        the forward activation peak (asserted by test_input_included_when_enabled);
+        the backward peak is unchanged."""
         default = ProfileConfig(
             model_factory="tests._fixtures:build_simple_model",
             batch_schema=simple_model_batch_schema,
@@ -884,4 +893,4 @@ class TestProfileIncludeInputInPeak:
         assert default_backward_peak is not None
         assert with_input_backward_peak is not None
         assert with_input_report.breakdown.activations_forward == default_report.breakdown.activations_forward + 80
-        assert with_input_backward_peak == default_backward_peak + 80
+        assert with_input_backward_peak == default_backward_peak

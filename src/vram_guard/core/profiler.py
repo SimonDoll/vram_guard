@@ -23,7 +23,7 @@ except ImportError:  # torch < 2.1
 from vram_guard._types import Report
 from vram_guard.builder import build_model
 from vram_guard.capture import load_sample_input
-from vram_guard.core.backward import estimate_saved_tensors_cpu, estimate_saved_tensors_meta
+from vram_guard.core.backward import SavedTensorEstimate, estimate_saved_tensors_cpu, estimate_saved_tensors_meta
 from vram_guard.core.backward_peak import compute_backward_peak
 from vram_guard.core.checkpointing import GradientCheckpointingContext
 from vram_guard.core.config import ProfileConfig, validate_backward_mode, validate_output_format
@@ -127,6 +127,7 @@ def profile(config: ProfileConfig) -> Report:
         backward_bytes = 0
         backward_pct: int | None = None
         backward_note: str | None = None
+        estimate: SavedTensorEstimate | None = None
         if config.backward_mode == "meta":
             try:
                 estimate = estimate_saved_tensors_meta(
@@ -166,7 +167,6 @@ def profile(config: ProfileConfig) -> Report:
         world_size=config.world_size,
     )
     per_layer_grads = per_layer_gradient_memory(model, dtype=None)
-    live_at_peak = tracker.per_layer_live_at_peak()
     # Activation terms are runtime measurements, so they are sharded here —
     # not in apply_sharding, which only models the static parameter/gradient/
     # optimizer components. The backward simulation runs on the per-rank live
@@ -176,9 +176,21 @@ def profile(config: ProfileConfig) -> Report:
     # (the peak is recomputed over the mixed trajectory, which a scalar
     # division of the unsharded peak cannot express).
     act_factors = activation_shard_factors(config.distributed_strategy, config.world_size)
-    sharded_live_at_peak = [(name, bytes_ // act_factors.activation_divisor) for name, bytes_ in live_at_peak]
     sharded_per_layer_grads = {name: bytes_ // act_factors.gradient_divisor for name, bytes_ in per_layer_grads.items()}
-    backward_peak = compute_backward_peak(sharded_live_at_peak, sharded_per_layer_grads)
+    # Backward peak: simulate over the per-layer SAVED-TENSOR residency
+    # (deduplicated, in forward execution order) — the tensors the backward
+    # pass actually holds and frees layer-by-layer. This is the accurate
+    # resident set for the backward phase. Fall back to the tracker's
+    # live-at-forward-peak set only when the saved-tensor estimate is
+    # unavailable (estimation failed, or the estimate carries no per-layer
+    # residency).
+    saved_residency = estimate.per_layer if estimate is not None else None
+    if saved_residency:
+        residency = [(name, bytes_ // act_factors.activation_divisor) for name, bytes_ in saved_residency.items()]
+    else:
+        live_at_peak = tracker.per_layer_live_at_peak()
+        residency = [(name, bytes_ // act_factors.activation_divisor) for name, bytes_ in live_at_peak]
+    backward_peak = compute_backward_peak(residency, sharded_per_layer_grads)
     # The live-at-peak snapshot is read above; finalize the tracker's per-run
     # live state so the profiler's tracker stays single-run (T7 cleanup).
     tracker.finalize_forward()

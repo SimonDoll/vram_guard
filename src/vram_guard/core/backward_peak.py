@@ -1,17 +1,19 @@
 """Backward-pass peak memory simulation for non-uniform layer sizes.
 
-Pure function module. Given the per-layer activation bytes **live at the
-backward start** — the activation tracker's live set at the forward peak —
-and per-layer gradient bytes, simulate the backward pass in reverse execution
-order and return the peak coexistence of remaining live activations plus
-accumulated gradients. Live-set semantics intentionally drop activations that
-are not simultaneously alive at the forward peak (already-freed
-intermediates, checkpointed internals released after their segment
-completed), which lowers the reported peak for sequential models — the
-intended moderate unification.  Checkpointed internals that ARE live at the
-forward peak (the segment's transient activations, released only when the
-segment completes) are included, so their gradients contribute to the
-backward peak too.
+Pure function module. Given the per-layer resident bytes **live at the
+backward start** — by default the deduplicated saved-tensor residency per
+producing layer (the tensors autograd holds for backward, freed layer-by-layer
+as each layer's backward completes) — and per-layer gradient bytes, simulate
+the backward pass in reverse execution order and return the peak coexistence
+of remaining resident tensors plus accumulated gradients.
+
+All resident bytes coexist at the backward start, so the peak is at least the
+saved-tensor total; the reverse walk adds each layer's gradient as it is
+produced and subtracts that layer's resident bytes as it is freed. The
+profiler may also feed the tracker's live-at-forward-peak set as a fallback
+when the saved-tensor estimate is unavailable (then the semantics are the
+live-set ones: layers absent from the live set are skipped, lowering the peak
+for sequential models).
 """
 
 from __future__ import annotations
@@ -23,35 +25,29 @@ def compute_backward_peak(
 ) -> int:
     """Simulate the backward pass and return the peak memory in bytes.
 
-    ``forward_order`` is the per-layer activation bytes **live at the backward
-    start** — the activation tracker's live set at the moment the forward peak
-    was reached, NOT the full leaf execution order. Consequently
-    ``sum(activation for _, activation in forward_order)`` equals the forward
-    peak, not the sum of all leaf outputs. Layers whose activations are not
-    simultaneously alive at the forward peak are absent from ``forward_order``
-    (their activations were already freed or never retained), so the reverse
-    walk never visits them and their gradients do not contribute to the peak.
-    This intentional lowering (e.g. 964 -> 880 for build_simple_model and
-    326696 -> 282880 for build_nonuniform_model) is the intended moderate
-    unification of the backward peak with the tracker's actual forward peak.
+    ``forward_order`` is the per-layer resident bytes **live at the backward
+    start**, in forward execution order. The profiler feeds the deduplicated
+    saved-tensor residency per producing layer (the tensors autograd holds for
+    backward, which all coexist at the backward start and are freed
+    layer-by-layer), so ``sum(activation for _, activation in forward_order)``
+    is the saved-tensor resident footprint. As a fallback it may feed the
+    tracker's live-at-forward-peak set; then layers absent from that set are
+    skipped by the reverse walk (their gradients do not contribute), lowering
+    the peak for sequential models.
 
     The backward pass processes layers in reverse execution order. Before it
-    starts, every live forward activation coexists in memory, so ``remaining``
-    starts at the sum of all live activation bytes. Each step frees the
-    current layer's activation and produces its gradient; gradients already
-    produced by processed layers persist, so a running cumulative is
-    maintained. The peak is the maximum of the initial forward coexistence and
-    every backward step's ``remaining activations + cumulative gradients``.
+    starts, every resident tensor coexists in memory, so ``remaining`` starts
+    at the sum of all resident bytes. Each step frees the current layer's
+    resident bytes and produces its gradient; gradients already produced by
+    processed layers persist, so a running cumulative is maintained. The peak
+    is the maximum of the initial coexistence and every backward step's
+    ``remaining resident bytes + cumulative gradients``.
 
     Args:
-        forward_order: Per-layer activation bytes live at the backward start
-            (the tracker's live set at the forward peak), as
-            ``(module_name, activation_bytes)`` pairs. Checkpointed internals
-            are included only while they are live at the forward peak (a
-            checkpointed segment's transient activations are released when
-            the segment completes, so they are absent from the live set once
-            released); ``per_layer_live_at_peak()`` reflects exactly that
-            live set, which satisfies this contract.
+        forward_order: Per-layer resident bytes live at the backward start
+            (deduplicated saved-tensor residency per producing layer, or the
+            tracker's live set as a fallback), as ``(module_name, bytes)``
+            pairs in forward execution order.
         per_layer_gradient: Mapping from module name to gradient bytes for
             that layer. Missing names contribute zero gradient bytes.
 

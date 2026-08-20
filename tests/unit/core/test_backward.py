@@ -50,6 +50,34 @@ def test_cpu_mode_deduplicates_aliased_views() -> None:
     assert estimate.bytes_used <= 2 * 10 * 4, "aliased views should share one storage"
 
 
+def test_meta_mode_deduplicates_aliased_views() -> None:
+    """The meta saved-tensor estimate must dedup aliased views by storage.
+
+    The meta device has no usable ``data_ptr()``, so the naive estimate counted
+    every aliased view independently (inflating the DETR-style over-prediction).
+    Saved tensors must be deduplicated by storage identity — the same semantics
+    the CPU path already enforces via ``data_ptr()`` — so the estimate reflects
+    the real unique-storage resident footprint during the backward pass.
+    """
+
+    class AliasModel(nn.Module):
+        def forward(self, x: torch.Tensor) -> torch.Tensor:
+            y = x * x
+            z = x.view_as(x) * x
+            return (y + z).sum()
+
+    with init_meta_weights():
+        model = AliasModel()
+        inputs = torch.empty(2, 10, dtype=torch.float32, device="meta")
+
+    estimate = estimate_saved_tensors_meta(model, inputs)
+
+    assert estimate.bytes_used > 0, "expected saved tensors from non-constant multiplication"
+    # y (2x10), z is a view of x's storage but multiplied; the two products
+    # each save their input. Aliased views of the same storage are counted once.
+    assert estimate.bytes_used <= 2 * 10 * 4, "aliased views should share one storage"
+
+
 def test_meta_mode_with_non_tensor_inputs_raises() -> None:
     with init_meta_weights():
         model = build_model("tests._fixtures:build_simple_model")
@@ -182,8 +210,10 @@ def test_meta_mode_plain_twin_counts_segment_internals() -> None:
 
     The plain twin calls the block directly, so the estimate additionally
     counts the segment's internal weights and activations: block.0 weight
-    (10,20)=800, relu input (2,20)=160, block.2 input (2,20)=160, block.2
-    weight (20,20)=1600 — 3520 B total vs 800 B with the checkpoint active.
+    (10,20)=800, relu input (2,20)=160, block.2 weight (20,20)=1600 — 3360 B
+    total vs 800 B with the checkpoint active. The flowing activation through
+    the Sequential aliases one storage, so dedup counts the (2,20) activation
+    once rather than once per consumer.
     """
     with init_meta_weights():
         model = _PlainCheckpointedTwin()
@@ -191,16 +221,16 @@ def test_meta_mode_plain_twin_counts_segment_internals() -> None:
 
     estimate = estimate_saved_tensors_meta(model, inputs)
 
-    assert estimate.bytes_used == 3520
+    assert estimate.bytes_used == 3360
 
 
 def test_meta_mode_disable_checkpointing_neutralizes_segment() -> None:
     """disable_checkpointing must account the checkpointed model as if un-checkpointed.
 
     Neutralizing torch.utils.checkpoint during the estimate's forward must
-    produce the same total as the plain twin (3520 B): every internal saved
-    tensor of the segment is counted.  This is what the
-    --no-checkpoint-detection comparison relies on.
+    produce the same total as the plain twin (3360 B): every internal saved
+    tensor of the segment is counted (with aliased views deduplicated).  This
+    is what the --no-checkpoint-detection comparison relies on.
     """
     with init_meta_weights():
         model = build_model("tests._fixtures:build_checkpointed_model")
@@ -208,4 +238,4 @@ def test_meta_mode_disable_checkpointing_neutralizes_segment() -> None:
 
     estimate = estimate_saved_tensors_meta(model, inputs, disable_checkpointing=True)
 
-    assert estimate.bytes_used == 3520
+    assert estimate.bytes_used == 3360
