@@ -138,17 +138,17 @@ def cli() -> None:
     help="Output format: 'markdown' or 'json' (default: 'markdown').",
 )
 @click.option(
+    "--max-peak",
+    default=None,
+    metavar="SIZE",
+    help="Fail (exit 1) if the estimated realistic peak VRAM exceeds this threshold. "
+    "Binary units: '6GiB', '7000MiB', or raw bytes '3000000' (GB aliases GiB; case-insensitive).",
+)
+@click.option(
     "--output",
     default=None,
     metavar="PATH",
     help="Write output to PATH instead of stdout.",
-)
-@click.option(
-    "--max-total",
-    default=None,
-    metavar="SIZE",
-    help="Fail (exit 1) if the estimated total VRAM exceeds this threshold. "
-    "Binary units: '6GiB', '7000MiB', or raw bytes '3000000' (GB aliases GiB; case-insensitive).",
 )
 def profile_command(
     factory: str | None,
@@ -168,7 +168,7 @@ def profile_command(
     per_layer: bool | None,
     output_format: str | None,
     output: str | None,
-    max_total: str | None,
+    max_peak: str | None,
 ) -> None:
     """Profile a model's VRAM usage for a given batch configuration."""
     if profile_config is None and factory is None:
@@ -188,10 +188,10 @@ def profile_command(
         click.echo("Error: Provide --input PATH or --shape SHAPE when --profile-config is omitted.", err=True)
         raise click.exceptions.Exit(1)
 
-    max_total_bytes: int | None = None
-    if max_total is not None:
+    max_peak_bytes: int | None = None
+    if max_peak is not None:
         try:
-            max_total_bytes = parse_byte_size(max_total)
+            max_peak_bytes = parse_byte_size(max_peak)
         except ValueError as exc:
             click.echo(f"Error: {exc}", err=True)
             raise click.exceptions.Exit(1)
@@ -267,11 +267,11 @@ def profile_command(
     else:
         click.echo(formatted)
 
-    if max_total_bytes is not None and report.breakdown.total > max_total_bytes:
+    if max_peak_bytes is not None and report.breakdown.peak_estimate > max_peak_bytes:
         message = (
-            f"Error: Estimated total VRAM {report.breakdown.total} bytes "
-            f"({human_readable_bytes(report.breakdown.total)}) exceeds --max-total limit of "
-            f"{max_total_bytes} bytes ({human_readable_bytes(max_total_bytes)})."
+            f"Error: Estimated peak VRAM {report.breakdown.peak_estimate} bytes "
+            f"({human_readable_bytes(report.breakdown.peak_estimate)}) exceeds --max-peak limit of "
+            f"{max_peak_bytes} bytes ({human_readable_bytes(max_peak_bytes)})."
         )
         click.echo(message, err=True)
         raise click.exceptions.Exit(1)
