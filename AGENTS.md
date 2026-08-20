@@ -17,12 +17,14 @@ No GPU is needed to run it.
 
 ## 2. Install into a target project
 
-torch is NOT a base dependency, so pick the extra that matches the target
-environment. Prefer uv; install into the environment where you run `vguard`.
-The factory module is imported from your working directory, so run the
-command from your project root:
+vram_guard runs in the same environment as your model code: install it into
+the venv where `train.model` is already importable and runnable, then run
+`vguard`. torch is NOT a base dependency, so pick the extra that matches the
+target environment (or none when torch is already installed):
 
 ```bash
+uv add vram_guard                       # declare as a project dependency
+uv pip install 'vram_guard[cpu] @ git+https://github.com/SimonDoll/vram_guard.git'
 uv pip install 'vram_guard[cpu]'        # torch absent: CPU wheels
 uv pip install vram_guard               # torch already installed: no extra needed
 uv pip install 'vram_guard[gpu_nvidia]' # CUDA torch (cu126 wheels)
@@ -47,13 +49,11 @@ and PyTorch >= 2.0.
 vguard profile --factory train.model:build_model --shape 2,512
 ```
 
-`MODULE:ATTR` is a dotted module path plus attribute. vram_guard imports it
-like any other Python module; the library never mutates `sys.path`. The
-`vguard` executable makes your current working directory importable (the
-same behavior as `python -m`), so run it from your project root to profile a
-local, uninstalled module. If you prefer not to rely on the working
-directory, install the project into the venv (`uv pip install -e .`). The
-factory signature is:
+`MODULE:ATTR` is a dotted module path plus attribute — the same import your
+training code already uses. vram_guard imports it like any other Python
+module, so it resolves wherever the model code is importable (section 2
+guarantees that: you run `vguard` in the environment that already runs your
+model). The factory signature is:
 
 ```python
 def build_model(config_path: str | None = None) -> nn.Module: ...
