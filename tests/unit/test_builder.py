@@ -95,13 +95,13 @@ def test_invalid_factory_path_format_raises_value_error(bad_spec: str) -> None:
         build_model(bad_spec)
 
 
-def test_missing_module_raises_import_error() -> None:
-    with pytest.raises(ImportError):
+def test_missing_module_raises_value_error_with_install_hint() -> None:
+    with pytest.raises(ValueError, match="vram_guard\\[cpu\\]"):
         build_model("nonexistent_module_xyz:factory")
 
 
-def test_missing_function_raises_attribute_error() -> None:
-    with pytest.raises(AttributeError):
+def test_missing_function_raises_value_error_with_install_hint() -> None:
+    with pytest.raises(ValueError, match="vram_guard\\[cpu\\]"):
         build_model("tests._fixtures:does_not_exist")
 
 
