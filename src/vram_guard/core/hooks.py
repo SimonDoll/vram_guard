@@ -328,11 +328,9 @@ class ActivationTracker:
         peak = sum(self._live.values())
         if peak > self._peak_bytes:
             self._peak_bytes = peak
-            # Keep the per-layer snapshot consistent with the raised peak:
-            # ``sum(per_layer_live_at_peak())`` must equal
-            # ``get_activation_memory()`` (the invariant compute_backward_peak
-            # relies on).  Tensors added here carry no producer attribution, so
-            # they fall back to the "unknown" producer.
+            # Rebuild the snapshot so sum(per_layer_live_at_peak()) == the new
+            # peak (the invariant compute_backward_peak relies on). Tensors
+            # added here have no producer, so they fall back to "unknown".
             self._peak_live_by_module = {}
             for tid, bytes_ in self._live.items():
                 producer = self._tid_to_module.get(tid, "unknown")
@@ -373,12 +371,10 @@ class ActivationTracker:
             self.add_live_tensors(result)
             return
         scope = self._checkpoint_scopes.pop()
-        # Capture the boundary output's liveness metadata BEFORE the scope pop
-        # removes it.  In graph mode the boundary output carries a non-zero
-        # refcount and graph-managed membership; without restoring these,
-        # add_live_tensors() would re-add it with refcount 0 and unmanaged, so
-        # the first downstream consumer's post-hook would free it and a second
-        # consumer would find it absent (undercount).
+        # Save the boundary output's liveness metadata before the scope pop
+        # wipes it. add_live_tensors() re-adds it with the defaults (refcount
+        # 0, unmanaged), so the first consumer's post-hook frees it and later
+        # consumers undercount; the saved values are restored below.
         result_tids = {_storage_key(t) for t in _extract_tensors(result)}
         saved_refcounts = {tid: self._refcounts[tid] for tid in result_tids if tid in self._refcounts}
         saved_graph_managed = {tid for tid in result_tids if tid in self._graph_managed}
