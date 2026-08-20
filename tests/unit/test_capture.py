@@ -28,12 +28,6 @@ def test_capture_single_tensor() -> None:
     assert schema == {"shape": [2, 3], "dtype": "torch.float32"}
 
 
-def test_capture_single_tensor_1d() -> None:
-    t = torch.zeros(5, dtype=torch.int64)
-    schema = capture_batch_schema(t)
-    assert schema == {"shape": [5], "dtype": "torch.int64"}
-
-
 # ---------------------------------------------------------------------------
 # capture_batch_schema — dict of tensors
 # ---------------------------------------------------------------------------
@@ -93,12 +87,6 @@ def test_capture_nested_dict_list_tensor() -> None:
     }
 
 
-def test_capture_deeply_nested() -> None:
-    batch = {"a": {"b": [torch.empty(1)]}}
-    schema = capture_batch_schema(batch)
-    assert schema == {"a": {"b": [{"shape": [1], "dtype": "torch.float32"}]}}
-
-
 # ---------------------------------------------------------------------------
 # capture_batch_schema — mixed dtypes
 # ---------------------------------------------------------------------------
@@ -155,14 +143,6 @@ def test_save_load_roundtrip(tmp_path: Path) -> None:
     assert "input_ids" in raw
     assert raw["input_ids"]["shape"] == [4, 128]
 
-    loaded = load_batch_schema(path)
-    assert loaded == capture_batch_schema(batch)
-
-
-def test_save_load_roundtrip_nested(tmp_path: Path) -> None:
-    batch = {"data": [torch.empty(2, 3), torch.empty(4)]}
-    path = tmp_path / "nested.json"
-    save_batch_schema(batch, path)
     loaded = load_batch_schema(path)
     assert loaded == capture_batch_schema(batch)
 

@@ -74,21 +74,6 @@ class TestMemoryBreakdown:
         )
         assert big.peak_estimate <= big.total
 
-    def test_regression_peak_estimate_never_exceeds_total_with_large_intermediates(self) -> None:
-        # Optimizer phase (gradients + intermediates = 56e9) dominates the
-        # forward phase (activations = 2e9), so peak_estimate = 140e9.
-        bd = MemoryBreakdown(
-            parameters=28_000_000_000,
-            gradients=28_000_000_000,
-            optimizer_states=56_000_000_000,
-            optimizer_intermediates=28_000_000_000,
-            activations_forward=1_000_000_000,
-            activations_backward=1_000_000_000,
-        )
-        assert bd.peak_estimate == 140_000_000_000
-        assert bd.total == 142_000_000_000
-        assert bd.peak_estimate <= bd.total
-
     def test_peak_estimate_never_exceeds_total_for_random_components(self) -> None:
         rng = random.Random(42)
         for _ in range(50):

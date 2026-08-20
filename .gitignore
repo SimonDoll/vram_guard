@@ -30,6 +30,7 @@ coverage.xml
 # Agent / tooling
 .omo/
 .opencode/
+.codegraph/
 
 # Experiment sandboxes
 sandbox/

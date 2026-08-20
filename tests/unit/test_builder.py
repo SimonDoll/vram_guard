@@ -43,12 +43,6 @@ def test_build_model_with_config_path_none() -> None:
     assert isinstance(model, nn.Sequential)
 
 
-def test_build_model_with_dummy_config_path() -> None:
-    # The fixture factory ignores config_path, so any string is fine.
-    model = build_model(_VALID_FACTORY, config_path="/tmp/dummy.yaml")
-    assert isinstance(model, nn.Sequential)
-
-
 def test_build_model_conv_factory() -> None:
     model = build_model(_VALID_FACTORY_CONV)
     assert isinstance(model, nn.Sequential)
@@ -95,19 +89,10 @@ def test_build_model_outside_init_meta_weights_is_cpu() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_invalid_factory_path_no_colon_raises_value_error() -> None:
+@pytest.mark.parametrize("bad_spec", ["no_colon_here", ":func_name", "module.name:"])
+def test_invalid_factory_path_format_raises_value_error(bad_spec: str) -> None:
     with pytest.raises(ValueError, match="module:function"):
-        build_model("no_colon_here")
-
-
-def test_invalid_factory_path_empty_module_raises_value_error() -> None:
-    with pytest.raises(ValueError, match="module:function"):
-        build_model(":func_name")
-
-
-def test_invalid_factory_path_empty_function_raises_value_error() -> None:
-    with pytest.raises(ValueError, match="module:function"):
-        build_model("module.name:")
+        build_model(bad_spec)
 
 
 def test_missing_module_raises_import_error() -> None:

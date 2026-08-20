@@ -502,24 +502,16 @@ class TestProfileMixedPrecision:
         assert report.formatted_output is not None
         assert "Master Weights" in report.formatted_output
 
-    def test_master_weights_without_mixed_precision_raises(self, simple_model_batch_schema: BatchSchema) -> None:
-        config = ProfileConfig(
-            model_factory="tests._fixtures:build_simple_model",
-            batch_schema=simple_model_batch_schema,
-            optimizer="adamw",
-            master_weights=True,
-            output_format="markdown",
-        )
-        with pytest.raises(ValueError, match="master_weights=True requires"):
-            profile(config)
-
-    def test_master_weights_with_fp32_mixed_precision_raises(self, simple_model_batch_schema: BatchSchema) -> None:
+    @pytest.mark.parametrize("mixed_precision", [None, "fp32"])
+    def test_master_weights_requires_mixed_precision(
+        self, simple_model_batch_schema: BatchSchema, mixed_precision: str | None
+    ) -> None:
         # "fp32" parses to no effective mp dtype, so it must raise too.
         config = ProfileConfig(
             model_factory="tests._fixtures:build_simple_model",
             batch_schema=simple_model_batch_schema,
             optimizer="adamw",
-            mixed_precision="fp32",
+            mixed_precision=mixed_precision,
             master_weights=True,
             output_format="markdown",
         )

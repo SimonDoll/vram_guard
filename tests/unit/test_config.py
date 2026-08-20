@@ -33,14 +33,6 @@ def test_profile_config_backward_mode_defaults_to_meta() -> None:
     assert config.backward_mode == "meta"
 
 
-def test_profile_config_backward_mode_can_be_set() -> None:
-    config = ProfileConfig(
-        model_factory="tests._fixtures:build_simple_model",
-        backward_mode="meta",
-    )
-    assert config.backward_mode == "meta"
-
-
 def test_memory_breakdown_backward_defaults() -> None:
     breakdown = MemoryBreakdown()
     assert breakdown.activations_backward == 0
