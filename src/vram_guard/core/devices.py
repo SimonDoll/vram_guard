@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import warnings
 from collections.abc import Generator
 from contextlib import contextmanager
 
@@ -39,26 +40,27 @@ def _check_torch_version() -> None:
         )
 
 
-def assert_model_on_meta(model: torch.nn.Module) -> None:
-    """Raise if any parameter or buffer is not on the meta device.
+def ensure_model_on_meta(model: torch.nn.Module) -> None:
+    """Move every parameter and buffer onto the meta device, warning if any were not.
 
-    The factory must build the model under ``torch.device("meta")``; if it
-    hardcodes a real device, the profiler's shape-only simulation breaks and
-    real memory would be allocated.
+    The factory should build the model under ``torch.device("meta")``; if it
+    hardcodes a real device, the profiler's shape-only simulation would break
+    and real memory could be allocated. Rather than failing, we relocate those
+    tensors to ``meta`` and warn so the user can fix the factory.
 
     Args:
         model: The model built inside :func:`init_meta_weights`.
-
-    Raises:
-        RuntimeError: If any parameter or buffer has a non-meta device.
     """
-    for name, tensor in _iter_named_tensors(model):
-        if tensor.device.type != "meta":
-            raise RuntimeError(
-                "Model contains non-meta parameters/buffers "
-                f"({name} is on {tensor.device.type!r}; factory likely hardcoded a device). "
-                "vram_guard requires all tensors on torch.device('meta')."
-            )
+    non_meta = [name for name, tensor in _iter_named_tensors(model) if tensor.device.type != "meta"]
+    if non_meta:
+        warnings.warn(
+            "Model contains non-meta parameters/buffers "
+            f"({', '.join(non_meta)} are on a real device; factory likely hardcoded a device). "
+            "Moving them to torch.device('meta') so profiling can continue — fix the factory to build "
+            "on meta to avoid allocating real memory.",
+            stacklevel=2,
+        )
+        model.to("meta")
 
 
 def _iter_named_tensors(model: torch.nn.Module):

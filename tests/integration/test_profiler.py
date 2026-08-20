@@ -808,7 +808,7 @@ class TestProfilePerLayer:
 
 
 # ------------------------------------------------------------------
-# Non-meta factory (hardcoded device) — must be rejected
+# Non-meta factory (hardcoded device) — warned and moved to meta
 # ------------------------------------------------------------------
 
 
@@ -818,12 +818,13 @@ def build_cpu_model(config_path: str | None = None) -> torch.nn.Module:
     return torch.nn.Linear(4, 4, device="cpu")
 
 
-def test_profile_rejects_non_meta_factory(simple_model_batch_schema: BatchSchema) -> None:
+def test_profile_moves_non_meta_factory_to_meta(simple_model_batch_schema: BatchSchema) -> None:
     config = ProfileConfig(
         model_factory="tests.integration.test_profiler:build_cpu_model",
         batch_schema=simple_model_batch_schema,
         optimizer="adamw",
         output_format="markdown",
     )
-    with pytest.raises(RuntimeError, match="non-meta parameters/buffers"):
-        profile(config)
+    with pytest.warns(UserWarning, match="non-meta parameters/buffers"):
+        report: Report = profile(config)
+    assert report.breakdown is not None
