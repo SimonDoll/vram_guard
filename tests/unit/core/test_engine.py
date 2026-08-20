@@ -147,6 +147,71 @@ def test_gradient_memory_bf16_is_half_fp32() -> None:
 
 
 # ---------------------------------------------------------------------------
+# Quantized-but-trainable parameters — gradients are fp32 in practice
+# ---------------------------------------------------------------------------
+# PyTorch only allows requires_grad on floating-point dtypes, so fp8 is the
+# realistic trainable-quantized case; int8/uint8 params are always frozen
+# (the QLoRA convention) and excluded by the requires_grad filter.
+
+
+def test_gradient_memory_trainable_fp8_param_counts_fp32() -> None:
+    # A quantized-but-trainable fp8 parameter: autograd produces a float32
+    # gradient, so gradient memory is 4 B/element, not the 1 B storage size.
+    with init_meta_weights():
+        model = nn.Module()
+        model.weight = nn.Parameter(torch.empty(64, dtype=torch.float8_e4m3fn), requires_grad=True)
+    assert gradient_memory(model) == 64 * 4
+
+
+def test_gradient_memory_frozen_quantized_params_excluded() -> None:
+    # The common QLoRA case: quantized weights (int8, fp8, bnb 4-bit) are
+    # frozen, so they contribute zero gradient memory.
+    with init_meta_weights():
+        model = nn.Module()
+        model.int8_weight = nn.Parameter(torch.empty(100, dtype=torch.int8), requires_grad=False)
+        model.fp8_weight = nn.Parameter(torch.empty(100, dtype=torch.float8_e4m3fn), requires_grad=False)
+    assert gradient_memory(model) == 0
+
+
+def test_gradient_memory_mixed_quantized_and_fp32_params() -> None:
+    with init_meta_weights():
+        model = nn.Sequential(_QuantFp8Module(), nn.Linear(10, 20))
+    assert gradient_memory(model) == 100 * 4 + 880
+
+
+class _Params4bit(nn.Module):
+    """Stands in for a frozen bitsandbytes Params4bit module (detected by type name)."""
+
+    def __init__(self, packed_numel: int) -> None:
+        super().__init__()
+        # bnb stores 4-bit tensors already 2x-packed: numel is half the
+        # original element count. Params4bit is always frozen (uint8 data).
+        self.weight = nn.Parameter(torch.empty(packed_numel, dtype=torch.uint8), requires_grad=False)
+
+
+def test_gradient_memory_frozen_packed_4bit_excluded() -> None:
+    with init_meta_weights():
+        model = _Params4bit(packed_numel=50)
+    assert gradient_memory(model) == 0
+
+
+class _QuantFp8Module(nn.Module):
+    """A module owning a single trainable fp8 parameter."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.weight = nn.Parameter(torch.empty(100, dtype=torch.float8_e4m3fn), requires_grad=True)
+
+
+def test_per_layer_gradient_memory_trainable_quantized_counts_fp32() -> None:
+    with init_meta_weights():
+        model = nn.Sequential(_QuantFp8Module(), nn.Linear(10, 20))
+    result = per_layer_gradient_memory(model)
+    assert result == {"0": 100 * 4, "1": 880}
+    assert sum(result.values()) == gradient_memory(model)
+
+
+# ---------------------------------------------------------------------------
 # per_layer_gradient_memory
 # ---------------------------------------------------------------------------
 

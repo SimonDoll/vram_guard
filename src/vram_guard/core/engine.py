@@ -77,17 +77,38 @@ def gradient_memory(model: nn.Module, dtype: torch.dtype | None = None) -> int:
 
     Only parameters with ``requires_grad=True`` are counted.
 
+    Quantized-but-trainable parameters (int8, int4, fp8) are counted at 4
+    bytes per *original* element: autograd produces float32 gradients
+    regardless of the parameter's storage dtype, so counting at the storage
+    size would undercount them. Frozen quantized parameters are excluded by
+    the ``requires_grad`` filter (the common QLoRA case).
+
     Args:
         model: A PyTorch module (typically on the ``meta`` device).
         dtype: Optional dtype to assume for gradient memory. When ``None``,
-            the actual dtype of each parameter is used.
+            the actual dtype of each parameter is used (float32 for
+            quantized-but-trainable parameters).
 
     Returns:
         Total gradient memory in bytes.
     """
-    if dtype is None:
-        return sum(p.numel() * p.element_size() for p in model.parameters() if p.requires_grad)
-    return sum(p.numel() * _dtype_bytes(dtype) for p in model.parameters() if p.requires_grad)
+    if dtype is not None:
+        return sum(p.numel() * _dtype_bytes(dtype) for p in model.parameters() if p.requires_grad)
+    total = 0
+    for name, p in model.named_parameters():
+        if not p.requires_grad:
+            continue
+        fmt = detect_format(name, p.dtype)
+        if fmt is None:
+            total += p.numel() * p.element_size()
+            continue
+        num_elements = p.numel()
+        if fmt is QuantizationFormat.INT4 and is_packed_4bit(_owning_module(model, name)):
+            # bnb Params4bit tensors are already 2x-packed: numel is half the
+            # original element count, and the gradient is fp32 per original element.
+            num_elements *= 2
+        total += num_elements * 4
+    return total
 
 
 def per_layer_gradient_memory(model: nn.Module, dtype: torch.dtype | None = None) -> dict[str, int]:
@@ -101,7 +122,8 @@ def per_layer_gradient_memory(model: nn.Module, dtype: torch.dtype | None = None
     Args:
         model: A PyTorch module (typically on the ``meta`` device).
         dtype: Optional dtype to assume for gradient memory. When ``None``,
-            the actual dtype of each parameter is used.
+            the actual dtype of each parameter is used (float32 for
+            quantized-but-trainable parameters).
 
     Returns:
         A dictionary mapping owning module names to gradient bytes. Only
@@ -114,7 +136,20 @@ def per_layer_gradient_memory(model: nn.Module, dtype: torch.dtype | None = None
         if not p.requires_grad:
             continue
         owner_name = module_names[id(_owning_module(model, name))]
-        bytes = p.numel() * (p.element_size() if dtype is None else _dtype_bytes(dtype))
+        if dtype is not None:
+            bytes = p.numel() * _dtype_bytes(dtype)
+        else:
+            fmt = detect_format(name, p.dtype)
+            if fmt is None:
+                bytes = p.numel() * p.element_size()
+            else:
+                num_elements = p.numel()
+                if fmt is QuantizationFormat.INT4 and is_packed_4bit(_owning_module(model, name)):
+                    # bnb Params4bit tensors are already 2x-packed: numel is half
+                    # the original element count, and the gradient is fp32 per
+                    # original element.
+                    num_elements *= 2
+                bytes = num_elements * 4
         per_layer[owner_name] = per_layer.get(owner_name, 0) + bytes
     return per_layer
 
