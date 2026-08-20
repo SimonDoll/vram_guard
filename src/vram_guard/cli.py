@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 from dataclasses import replace
 from pathlib import Path
@@ -280,6 +281,11 @@ def profile_command(
 def main(argv: list[str] | None = None) -> int:
     """Entry point for the ``vguard`` CLI.
 
+    Makes the current working directory importable (the same behavior as
+    ``python -m``) so ``--factory`` can point at modules in the user's
+    project without the project being installed. This is scoped to the CLI
+    process boundary: the library itself never mutates ``sys.path``.
+
     Args:
         argv: Command-line arguments (defaults to ``sys.argv[1:]``).
 
@@ -288,6 +294,9 @@ def main(argv: list[str] | None = None) -> int:
         errors or command failures, which the ``vguard`` console-script
         wrapper propagates.
     """
+    cwd = os.getcwd()
+    if cwd not in sys.path:
+        sys.path.insert(0, cwd)
     cli(argv)
     return 0
 

@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 
 import torch
+from pytest import MonkeyPatch
 from pytest_console_scripts import ScriptRunner
 
 from vram_guard.capture import save_sample_input
@@ -452,3 +454,31 @@ class TestProfileMaxPeak:
         data = json.loads(result.stdout)  # type: ignore[union-attr]
         assert "breakdown" in data
         assert result.stderr == ""  # type: ignore[union-attr]
+
+
+class TestFactoryImportFromCwd:
+    """The ``vguard`` executable must behave like ``python -m``: the working
+    directory is importable, so ``--factory`` can point at a module in the
+    user's project without it being installed."""
+
+    def test_imports_factory_from_cwd(
+        self,
+        script_runner: ScriptRunner,
+        tmp_path: Path,
+        monkeypatch: MonkeyPatch,
+    ) -> None:
+        (tmp_path / "train_model.py").write_text(
+            "import torch.nn as nn\ndef build_model(config_path=None):\n    return nn.Linear(10, 10)\n"
+        )
+        batch = tmp_path / "batch.json"
+        batch.write_text('{"shape": [2, 10], "dtype": "torch.float32"}')
+        monkeypatch.chdir(tmp_path)
+        result = script_runner.run(["vguard", "profile", "--factory", "train_model:build_model", "--input", str(batch)])
+        assert result.returncode == 0  # type: ignore[union-attr]
+        assert "Parameters" in result.stdout  # type: ignore[union-attr]
+
+        # Inprocess mode shares the interpreter: keep the session clean.
+        cwd = str(tmp_path)
+        if cwd in sys.path:
+            sys.path.remove(cwd)
+        sys.modules.pop("train_model", None)
