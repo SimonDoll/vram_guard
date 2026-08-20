@@ -119,16 +119,11 @@ def test_memory_breakdown_exact_values() -> None:
     assert bd.total == 880 + 880 + 1760 + 880 + 0
 
 
-def test_parameter_memory_bf16_is_half_fp32() -> None:
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+def test_parameter_memory_half_precision_is_half_fp32(dtype: torch.dtype) -> None:
     with init_meta_weights():
         model = nn.Linear(10, 20)
-    assert parameter_memory(model, dtype=torch.bfloat16) == 440
-
-
-def test_parameter_memory_fp16_is_half_fp32() -> None:
-    with init_meta_weights():
-        model = nn.Linear(10, 20)
-    assert parameter_memory(model, dtype=torch.float16) == 440
+    assert parameter_memory(model, dtype=dtype) == 440
 
 
 def test_parameter_memory_complex64() -> None:
@@ -213,11 +208,6 @@ def test_memory_breakdown_bf16_keeps_params_and_grads_fp32_native_amp() -> None:
     assert bd.parameters == 880
     assert bd.gradients == 880
     assert bd.optimizer_states == 1760
-    # Stored-precision mode: params stored at bf16, grads still fp32.
-    stored = memory_breakdown(model, dtype=torch.bfloat16, master_weights=True)
-    assert stored.parameters == 440
-    assert stored.gradients == 880
-    assert stored.master_weights == 880
 
 
 def test_memory_breakdown_master_weights_stored_precision_mode() -> None:
@@ -240,16 +230,11 @@ def test_memory_breakdown_fp32_dtype_same_as_no_dtype() -> None:
     assert fp32_bd.gradients == default_bd.gradients
 
 
-def test_memory_breakdown_master_weights_requires_mp_dtype() -> None:
+@pytest.mark.parametrize("dtype", [None, torch.float32])
+def test_memory_breakdown_master_weights_requires_mp_dtype(dtype: torch.dtype | None) -> None:
+    # master_weights needs a mixed-precision dtype; float32 (explicit or default)
+    # resolves to no effective mp dtype and must raise too.
     with init_meta_weights():
         model = nn.Linear(10, 20)
     with pytest.raises(ValueError, match="master_weights=True requires"):
-        memory_breakdown(model, master_weights=True)
-
-
-def test_memory_breakdown_master_weights_fp32_dtype_still_requires_mp_dtype() -> None:
-    # torch.float32 resolves to no effective mp dtype, so it must raise too.
-    with init_meta_weights():
-        model = nn.Linear(10, 20)
-    with pytest.raises(ValueError, match="master_weights=True requires"):
-        memory_breakdown(model, dtype=torch.float32, master_weights=True)
+        memory_breakdown(model, dtype=dtype, master_weights=True)

@@ -128,12 +128,6 @@ def test_apply_sharding_fsdp_full_shard_between_total_and_total_over_world_size(
     assert total // 4 < per_device < total
 
 
-def test_apply_sharding_fsdp_full_shard_per_device_less_than_total() -> None:
-    bd = _simple_breakdown()
-    result = apply_sharding(bd, DistributedStrategy.FSDP_FULL_SHARD, world_size=4, max_layer_parameter_bytes=10)
-    assert result.total < bd.total
-
-
 def test_apply_sharding_world_size_one_returns_unchanged() -> None:
     bd = _simple_breakdown()
     result = apply_sharding(bd, DistributedStrategy.DEEPSPEED_ZERO_3, world_size=1)

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 import pytest
 import torch
 import torch.nn as nn
@@ -637,23 +639,10 @@ def test_refcounts_cleared_by_reset() -> None:
 # ------------------------------------------------------------------
 
 
-def test_sequential_peak_unchanged_with_graph() -> None:
-    """Sequential peak is the same with graph-based refcounting as before."""
-    model = _build_linear_relu()
-    tracker = ActivationTracker()
-    tracker.attach(model)
-
-    # If tracing succeeds, _graph_consumer_counts is populated
-    # Peak must be 320 (same as without graph)
-    x = torch.randn(2, 10)
-    model(x)
-    assert tracker.get_activation_memory() == 320
-    tracker.detach()
-
-
-def test_deep_sequential_peak_unchanged_with_graph() -> None:
-    """4-layer Sequential peak is 320 with graph-based refcounting."""
-    model = _build_deep_sequential()
+@pytest.mark.parametrize("builder", [_build_linear_relu, _build_deep_sequential])
+def test_peak_unchanged_with_graph(builder: Callable[[], nn.Sequential]) -> None:
+    """Graph-based refcounting yields the same peak as the fallback path."""
+    model = builder()
     tracker = ActivationTracker()
     tracker.attach(model)
 

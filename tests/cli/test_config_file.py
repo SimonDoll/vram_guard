@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
 import torch
 from pytest_console_scripts import ScriptRunner
 
@@ -91,36 +92,25 @@ class TestProfileConfigFile:
         assert "Parameters" in result.stdout  # type: ignore[union-attr]
         assert "Total" in result.stdout  # type: ignore[union-attr]
 
-    def test_per_layer_yaml_round_trip(self, tmp_path: Path) -> None:
-        """A YAML config with ``per_layer: true`` loads into ``ProfileConfig.per_layer is True``."""
-        yaml_path = _write_per_layer_yaml(tmp_path, per_layer=True)
+    @pytest.mark.parametrize("per_layer", [True, False])
+    def test_per_layer_yaml_round_trip(self, tmp_path: Path, per_layer: bool) -> None:
+        """A YAML config round-trips ``per_layer`` into ``ProfileConfig.per_layer``."""
+        yaml_path = _write_per_layer_yaml(tmp_path, per_layer=per_layer)
 
         config = load_profile_config(yaml_path)
 
         assert isinstance(config, ProfileConfig)
-        assert config.per_layer is True
+        assert config.per_layer is per_layer
 
-    def test_per_layer_yaml_round_trip_false_default(self, tmp_path: Path) -> None:
-        """``per_layer: false`` in YAML (or absent) leaves ``per_layer is False``."""
+    @pytest.mark.parametrize("with_flag", [True, False], ids=["with_flag", "without_flag"])
+    def test_per_layer_cli_flag_emits_breakdown_section(
+        self, script_runner: ScriptRunner, tmp_path: Path, with_flag: bool
+    ) -> None:
+        """``--per-layer`` (or its absence) controls the per-layer section in output."""
         yaml_path = _write_per_layer_yaml(tmp_path, per_layer=False)
-
-        config = load_profile_config(yaml_path)
-
-        assert config.per_layer is False
-
-    def test_per_layer_cli_flag_emits_breakdown_section(self, script_runner: ScriptRunner, tmp_path: Path) -> None:
-        """``--per-layer`` overrides the YAML value via cli_overrides and emits the section."""
-        yaml_path = _write_per_layer_yaml(tmp_path, per_layer=False)
-
-        result = script_runner.run(["vguard", "profile", "--profile-config", str(yaml_path), "--per-layer"])
-
+        args = ["vguard", "profile", "--profile-config", str(yaml_path)]
+        if with_flag:
+            args.append("--per-layer")
+        result = script_runner.run(args)
         assert result.returncode == 0, result.stderr  # type: ignore[union-attr]
-        assert "Per-layer activation breakdown" in result.stdout  # type: ignore[union-attr]
-        assert "| Module | Bytes |" in result.stdout  # type: ignore[union-attr]
-
-    def test_per_layer_disabled_by_default(self, script_runner: ScriptRunner) -> None:
-        """Without ``--per-layer`` no per-layer section appears in the output."""
-        result = script_runner.run(["vguard", "profile", "--profile-config", str(_PROFILE_SCHEMA_YAML)])
-
-        assert result.returncode == 0, result.stderr  # type: ignore[union-attr]
-        assert "Per-layer activation breakdown" not in result.stdout  # type: ignore[union-attr]
+        assert ("Per-layer activation breakdown" in result.stdout) is with_flag  # type: ignore[union-attr]

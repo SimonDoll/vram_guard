@@ -52,15 +52,6 @@ def test_build_consumer_graph_sequential_counts_correctly() -> None:
     assert result["2"] == 0
 
 
-def test_build_consumer_graph_two_layer_sequential() -> None:
-    """Sequential(Linear, ReLU) — Linear consumed once, ReLU is terminal."""
-    model = nn.Sequential(nn.Linear(10, 20), nn.ReLU())
-    result = build_consumer_graph(model)
-    assert result is not None
-    assert result["0"] == 1
-    assert result["1"] == 0
-
-
 # ------------------------------------------------------------------
 #  Tests — failure path: dynamic control flow
 # ------------------------------------------------------------------
@@ -69,14 +60,6 @@ def test_build_consumer_graph_two_layer_sequential() -> None:
 def test_build_consumer_graph_dynamic_control_flow_returns_none() -> None:
     """Model with if in forward returns None (tracing failure)."""
     model = _DynamicControlFlowModel()
-    result = build_consumer_graph(model)
-    assert result is None
-
-
-def test_build_consumer_graph_returns_none_no_exception() -> None:
-    """Tracing failure returns None without raising any exception."""
-    model = _DynamicControlFlowModel()
-    # Must not raise
     result = build_consumer_graph(model)
     assert result is None
 

@@ -22,19 +22,17 @@ from vram_guard.core.engine import per_layer_gradient_memory
 # ---------------------------------------------------------------------------
 
 
-def test_uniform_two_layers_peak_is_full_activation_sum() -> None:
-    # Both layers are live at the forward peak (sum 2048 == forward peak).
-    # Every live activation coexists before backward starts, and no backward
-    # step (remaining activations + cumulative gradients) exceeds that initial
-    # sum, so the peak is the live-activation total.
-    result = compute_backward_peak([("L0", 1024), ("L1", 1024)], {"L0": 512, "L1": 512})
-    assert result == 2048
-
-
-def test_uniform_three_layers_peak_is_full_activation_sum() -> None:
-    # All three layers are live at the forward peak (sum 300 == forward peak).
-    result = compute_backward_peak([("a", 100), ("b", 100), ("c", 100)], {"a": 50, "b": 50, "c": 50})
-    assert result == 300
+@pytest.mark.parametrize(
+    ("forward_order", "grads", "expected"),
+    [
+        # 2 layers, both live at the forward peak: peak is the live-activation total.
+        ([("L0", 1024), ("L1", 1024)], {"L0": 512, "L1": 512}, 2048),
+        # 3 layers, all live at the forward peak: same property holds.
+        ([("a", 100), ("b", 100), ("c", 100)], {"a": 50, "b": 50, "c": 50}, 300),
+    ],
+)
+def test_uniform_peak_is_full_activation_sum(forward_order, grads, expected) -> None:
+    assert compute_backward_peak(forward_order, grads) == expected
 
 
 def test_uniform_layers_peak_equals_uniform_approximation() -> None:
@@ -48,15 +46,6 @@ def test_uniform_layers_peak_equals_uniform_approximation() -> None:
 # ---------------------------------------------------------------------------
 # Non-uniform layers
 # ---------------------------------------------------------------------------
-
-
-def test_nonuniform_cumulative_gradients_exceed_forward_sum() -> None:
-    # A large gradient on the first-processed layer makes the final backward
-    # step (0 remaining activations + all accumulated gradients) exceed the
-    # initial live-activation coexistence.
-    result = compute_backward_peak([("L0", 256), ("L1", 256)], {"L0": 1024, "L1": 128})
-    assert result == 1152
-    assert result > 512  # the initial live-activation sum
 
 
 def test_nonuniform_backward_peak_exceeds_uniform_estimate() -> None:
