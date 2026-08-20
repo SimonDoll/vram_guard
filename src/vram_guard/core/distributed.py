@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import dataclasses
 from enum import Enum
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 if TYPE_CHECKING:
     from vram_guard._types import MemoryBreakdown
@@ -100,6 +100,13 @@ def apply_sharding(
         A new :class:`MemoryBreakdown` with per-device byte counts and
         ``world_size`` set.
 
+    The measured activation terms (``activations_forward``,
+    ``activations_backward``, and the backward-pass peak) are NOT sharded
+    here: they are runtime measurements produced by the activation tracker
+    and the saved-tensor estimate after this static model is built. Apply
+    :func:`activation_shard_factors` to those measurements so the final
+    report is per-device.
+
     Raises:
         UnsupportedDistributedStrategyError: If *strategy* is not supported.
         ValueError: If *world_size* is less than 1.
@@ -134,12 +141,70 @@ def apply_sharding(
     return dataclasses.replace(
         breakdown,
         world_size=world_size,
-        activations_forward=breakdown.activations_forward // world_size
-        if parsed in (DistributedStrategy.TENSOR_PARALLELISM, DistributedStrategy.PIPELINE_PARALLELISM)
-        else breakdown.activations_forward,
         flops=breakdown.flops,
         **per_device,
     )
+
+
+class ActivationShardFactors(NamedTuple):
+    """Per-strategy sharding divisors for the measured activation terms.
+
+    Attributes:
+        activation_divisor: Divisor for the forward-activation peak and the
+            backward saved-tensor estimate. Greater than 1 for strategies
+            that split activation memory across ranks: tensor parallelism
+            (hidden-dimension split) and pipeline parallelism (per-stage
+            layers).
+        gradient_divisor: Divisor for the per-layer gradient bytes fed into
+            the backward-pass simulation. Greater than 1 for every strategy
+            that shards the ``gradients`` component (tensor/pipeline
+            parallelism, ZeRO-2/3, both FSDP variants) and 1 otherwise
+            (ZeRO-1, no strategy).
+    """
+
+    activation_divisor: int
+    gradient_divisor: int
+
+
+def activation_shard_factors(
+    strategy: DistributedStrategy | str | None,
+    world_size: int,
+) -> ActivationShardFactors:
+    """Return the per-rank sharding divisors for the measured activation terms.
+
+    Activation memory is measured at runtime by the profiler — the activation
+    tracker's forward peak, the backward saved-tensor estimate, and the
+    backward-pass peak simulation — unlike the static component model in
+    :func:`apply_sharding`. This helper returns the divisors the profiler
+    applies to those measurements so the final report is per-device.
+
+    Divisor selection mirrors the sharding sets in
+    :data:`_SHARDED_COMPONENTS`:
+
+    - Activation memory is split across ranks only for tensor parallelism and
+      pipeline parallelism.
+    - Gradient memory is split for every strategy that shards the
+      ``gradients`` component, but not for ZeRO-1 or no strategy.
+
+    Args:
+        strategy: The distributed strategy (or its string name). ``None``
+            means no strategy.
+        world_size: Number of ranks.
+
+    Returns:
+        An :class:`ActivationShardFactors` with both divisors set to 1 when
+        *strategy* is ``None`` or *world_size* is 1.
+    """
+    if strategy is None or world_size <= 1:
+        return ActivationShardFactors(activation_divisor=1, gradient_divisor=1)
+    parsed = strategy if isinstance(strategy, DistributedStrategy) else parse_distributed_strategy(strategy)
+    activation_divisor = (
+        world_size
+        if parsed in (DistributedStrategy.TENSOR_PARALLELISM, DistributedStrategy.PIPELINE_PARALLELISM)
+        else 1
+    )
+    gradient_divisor = world_size if "gradients" in _SHARDED_COMPONENTS[parsed] else 1
+    return ActivationShardFactors(activation_divisor=activation_divisor, gradient_divisor=gradient_divisor)
 
 
 # ---------------------------------------------------------------------------

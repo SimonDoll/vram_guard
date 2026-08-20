@@ -213,7 +213,6 @@ def memory_breakdown(
         optimizer_states=opt,
         optimizer_intermediates=opt_inter,
         master_weights=mw,
-        activations_forward=0,
     )
     if distributed_strategy is None or world_size <= 1:
         return breakdown

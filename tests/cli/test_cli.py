@@ -335,6 +335,75 @@ class TestProfileDistributed:
         per_device = fsdp_data["breakdown"]["total"]
         assert total // 2 < per_device < total
 
+    def test_tensor_parallelism_shards_activations_and_backward_peak(self, script_runner: ScriptRunner) -> None:
+        single_result = _run_profile(script_runner, "schema", _BATCH_JSON, "--format", "json")
+        tp_result = _run_profile(
+            script_runner,
+            "schema",
+            _BATCH_JSON,
+            "--format",
+            "json",
+            "--distributed-strategy",
+            "tensor_parallelism",
+            "--world-size",
+            "2",
+        )
+        single_data = json.loads(single_result.stdout)  # type: ignore[union-attr]
+        tp_data = json.loads(tp_result.stdout)  # type: ignore[union-attr]
+        sb, tb = single_data["breakdown"], tp_data["breakdown"]
+        # TP shards activations and gradients by the same factor, so the
+        # per-rank backward peak is the unsharded peak divided by world size.
+        assert tb["activations_forward"] == sb["activations_forward"] // 2
+        assert tb["activations_backward"] == sb["activations_backward"] // 2
+        assert tb["backward_peak"] == sb["backward_peak"] // 2
+
+    def test_pipeline_parallelism_shards_activations_and_backward_peak(self, script_runner: ScriptRunner) -> None:
+        single_result = _run_profile(script_runner, "schema", _BATCH_JSON, "--format", "json")
+        pp_result = _run_profile(
+            script_runner,
+            "schema",
+            _BATCH_JSON,
+            "--format",
+            "json",
+            "--distributed-strategy",
+            "pipeline_parallelism",
+            "--world-size",
+            "2",
+        )
+        single_data = json.loads(single_result.stdout)  # type: ignore[union-attr]
+        pp_data = json.loads(pp_result.stdout)  # type: ignore[union-attr]
+        sb, pb = single_data["breakdown"], pp_data["breakdown"]
+        # PP shards activations (per-stage) and gradients (per-stage params),
+        # so the per-rank backward peak is the unsharded peak divided by world
+        # size, consistent with activations_forward.
+        assert pb["activations_forward"] == sb["activations_forward"] // 2
+        assert pb["activations_backward"] == sb["activations_backward"] // 2
+        assert pb["backward_peak"] == sb["backward_peak"] // 2
+
+    def test_zero3_shards_gradients_inside_backward_peak_but_not_activations(self, script_runner: ScriptRunner) -> None:
+        single_result = _run_profile(script_runner, "schema", _BATCH_JSON, "--format", "json")
+        zero3_result = _run_profile(
+            script_runner,
+            "schema",
+            _BATCH_JSON,
+            "--format",
+            "json",
+            "--distributed-strategy",
+            "deepspeed_zero_3",
+            "--world-size",
+            "2",
+        )
+        single_data = json.loads(single_result.stdout)  # type: ignore[union-attr]
+        zero3_data = json.loads(zero3_result.stdout)  # type: ignore[union-attr]
+        sb, zb = single_data["breakdown"], zero3_data["breakdown"]
+        # ZeRO-3 keeps activations full per rank but shards gradients, so the
+        # per-rank backward peak is recomputed over the mixed trajectory: at
+        # least half the unsharded peak (activations stay full) and below it
+        # (gradients shrink). A scalar division cannot express this.
+        assert zb["activations_forward"] == sb["activations_forward"]
+        assert zb["activations_backward"] == sb["activations_backward"]
+        assert sb["backward_peak"] // 2 <= zb["backward_peak"] <= sb["backward_peak"]
+
     def test_gradient_checkpointing_detected_by_default(self, script_runner: ScriptRunner) -> None:
         """Checkpointing is detected automatically; the note and accounting reflect it.
 
