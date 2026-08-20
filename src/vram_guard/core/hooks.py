@@ -26,7 +26,11 @@ activation memory — shared fan-out tensors cannot be freed before their later
 consumers — at the cost of overcounting for sequential topologies.  The
 :attr:`used_fallback` property reports whether the last :meth:`attach`
 produced no consumer graph, and :meth:`finalize_forward` clears the per-run
-live state after a forward pass.
+live state after a forward pass.  External model inputs can additionally be
+pinned into the live set via :meth:`add_model_inputs` (the profiler's
+``include_input_in_peak`` option), which applies the same retain-until-end
+rule in graph mode too: the input batch is resident memory for the whole
+forward, yet never passes through a leaf post-hook.
 
 The live set is keyed by *storage identity* (see :func:`_storage_key`), so
 views that alias the same underlying storage (``view``, ``transpose``,
@@ -97,6 +101,12 @@ def _storage_key(t: torch.Tensor) -> int:
     return ptr if ptr != 0 else id(t)
 
 
+# Producer label for external model inputs pinned into the live set via
+# :meth:`ActivationTracker.add_model_inputs`. Cannot collide with a module
+# name from ``named_modules()``, which never contains angle brackets.
+_MODEL_INPUT_LABEL = "<model_input>"
+
+
 # allow: SIZE_OK — single cohesive ActivationTracker class + helpers; the
 # dag-tensor-lifetime plan's serial hooks.py lane (T7/T8/T9) keeps adding to
 # this file, and splitting is a separate refactor task outside that scope.
@@ -149,6 +159,7 @@ class ActivationTracker:
         self._tid_to_module: dict[int, str] = {}
         self._peak_live_by_module: dict[str, int] = {}
         self._checkpoint_scopes: list[set[int]] = []
+        self._input_tids: set[int] = set()
 
     # ------------------------------------------------------------------
     #  Public API
@@ -194,6 +205,7 @@ class ActivationTracker:
         self._pending_inputs.clear()
         self._graph_managed.clear()
         self._checkpoint_scopes.clear()
+        self._input_tids.clear()
 
     def get_activation_memory(self) -> int:
         """Return the peak activation memory observed in bytes.
@@ -227,13 +239,14 @@ class ActivationTracker:
         self._tid_to_module.clear()
         self._peak_live_by_module.clear()
         self._checkpoint_scopes.clear()
+        self._input_tids.clear()
 
     def finalize_forward(self) -> None:
         """Clear per-run live state after a forward pass.
 
         Clears ``_live``, ``_refcounts``, ``_pending_inputs``,
-        ``_graph_managed``, and ``_checkpoint_scopes`` so a new forward run
-        starts from a clean slate.  ``_peak_bytes`` and
+        ``_graph_managed``, ``_input_tids``, and ``_checkpoint_scopes`` so a
+        new forward run starts from a clean slate.  ``_peak_bytes`` and
         ``per_layer_memory`` are preserved — they accumulate across runs.
         ``_forward_order`` is intentionally NOT cleared here; per-run
         forward-order scoping is a separate concern.
@@ -244,6 +257,7 @@ class ActivationTracker:
         self._pending_inputs.clear()
         self._graph_managed.clear()
         self._checkpoint_scopes.clear()
+        self._input_tids.clear()
 
     def run_forward_order(self) -> list[tuple[str, int]]:
         """Return and consume the current forward-order trace.
@@ -349,6 +363,40 @@ class ActivationTracker:
                 producer = self._tid_to_module.get(tid, "unknown")
                 self._peak_live_by_module[producer] = self._peak_live_by_module.get(producer, 0) + bytes_
 
+    def add_model_inputs(self, obj: object) -> None:
+        """Pin external model inputs into the live set so they count toward the peak.
+
+        The top-level model is never a leaf module, so its input batch never
+        passes through a leaf post-hook and would otherwise be invisible to the
+        tracker — yet it is genuinely resident memory for the whole forward
+        pass (the training loop holds the batch until the step completes).  This
+        method adds the input tensors to the live set and *pins* them: the
+        refcount cleanup in :meth:`_peak_hook` never frees them mid-pass, so
+        they stay live from before the forward starts until
+        :meth:`finalize_forward`.  They are attributed to the
+        :data:`_MODEL_INPUT_LABEL` producer in the peak snapshot, and therefore
+        stay live throughout the backward-peak simulation too (the input is
+        still resident during the same training step's backward pass).
+
+        Tensors are keyed by storage identity like every other live entry, so a
+        model that outputs a view of its input does not double-count it.
+        """
+        tensors = _extract_tensors(obj)
+        for t in tensors:
+            tid = _storage_key(t)
+            self._live[tid] = max(self._live.get(tid, 0), _tensor_bytes(t))
+            self._live_refs[tid] = t
+            self._refcounts.setdefault(tid, 0)
+            self._tid_to_module[tid] = _MODEL_INPUT_LABEL
+            self._input_tids.add(tid)
+        peak = sum(self._live.values())
+        if peak > self._peak_bytes:
+            self._peak_bytes = peak
+            self._peak_live_by_module = {}
+            for tid, bytes_ in self._live.items():
+                producer = self._tid_to_module.get(tid, "unknown")
+                self._peak_live_by_module[producer] = self._peak_live_by_module.get(producer, 0) + bytes_
+
     def begin_checkpoint_block(self) -> None:
         """Push a new checkpoint scope onto the tracker's scope stack.
 
@@ -435,7 +483,7 @@ class ActivationTracker:
         self._pending_inputs[id(module)] = [_storage_key(t) for t in tensors]
         for t in tensors:
             tid = _storage_key(t)
-            if tid in self._live and tid not in self._graph_managed:
+            if tid in self._live and tid not in self._graph_managed and tid not in self._input_tids:
                 self._refcounts[tid] = self._refcounts.get(tid, 0) + 1
 
     def _peak_hook(self, module: nn.Module, _input: object, output: object) -> None:
@@ -558,7 +606,7 @@ class ActivationTracker:
 
         if self._graph_consumer_counts is not None:
             for input_id in input_ids:
-                if input_id not in output_ids and input_id in self._live:
+                if input_id not in output_ids and input_id in self._live and input_id not in self._input_tids:
                     refcount = self._refcounts.get(input_id, 1)
                     if refcount <= 1:
                         del self._live[input_id]

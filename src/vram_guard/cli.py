@@ -130,6 +130,17 @@ def cli() -> None:
     help="Include a per-layer activation memory breakdown in the report.",
 )
 @click.option(
+    "--include-input-in-peak",
+    is_flag=True,
+    default=None,
+    help=(
+        "Count the model's input tensors (the batch) in the forward activation "
+        "peak. The top-level input never passes through a leaf module hook, so it "
+        "is excluded by default; enable this for input-heavy models where the "
+        "batch is a significant resident allocation during forward."
+    ),
+)
+@click.option(
     "--format",
     "output_format",
     default=None,
@@ -168,6 +179,7 @@ def profile_command(
     no_checkpoint_detection: bool | None,
     backward_mode: str | None,
     per_layer: bool | None,
+    include_input_in_peak: bool | None,
     output_format: str | None,
     output: str | None,
     max_peak: str | None,
@@ -231,6 +243,7 @@ def profile_command(
             "detect_checkpointing": False if no_checkpoint_detection else None,
             "backward_mode": backward_mode,
             "per_layer": per_layer,
+            "include_input_in_peak": include_input_in_peak,
             "output_format": output_format,
         }.items()
         if value is not None

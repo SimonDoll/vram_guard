@@ -92,6 +92,8 @@ When the model supports it, `ActivationTracker` also runs `torch.fx.symbolic_tra
 
 The live set is keyed by storage identity: real tensors that share one storage (views, transposes) are counted once, keyed by `untyped_storage().data_ptr()`. On the meta device `data_ptr()` is always 0, so meta tensors are accounted per-object (in-place ops on shared storage are a known caveat on both surfaces).
 
+The model's external input batch is excluded from the forward peak by default: the top-level module is never a leaf, so its input never passes through a leaf post-hook and the tracker never sees it (the convention is that the input is the data pipeline's allocation). For input-heavy models where the batch is a significant resident allocation, pass `include_input_in_peak=True` (CLI: `--include-input-in-peak`) to pin the input tensors into the live set for the whole forward — they are counted in `activations_forward` and, since they stay live, also contribute to the simulated backward peak.
+
 ### Activations (backward)
 
 The tensors autograd saves for the backward pass. Measured by `estimate_saved_tensors_cpu` via `torch.autograd.graph.saved_tensors_hooks` on a real forward+backward pass (`backward_mode="cpu"`, error margin ±5%), or estimated analytically from the saved-tensor shapes without running a backward pass by `estimate_saved_tensors_meta` (`backward_mode="meta"`, error margin ±15%). The estimate is reported with its error margin; if estimation fails, the count falls back to 0 and a note is attached to the report.

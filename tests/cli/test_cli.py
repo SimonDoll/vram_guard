@@ -565,3 +565,16 @@ class TestProfileMissingModelFactory:
         result = script_runner.run(["vguard", "profile", "--profile-config", str(yaml_path)])
         assert result.returncode != 0  # type: ignore[union-attr]
         assert "model_factory is required" in result.stderr  # type: ignore[union-attr]
+
+
+class TestProfileIncludeInputInPeak:
+    def test_flag_raises_forward_peak_by_input_size(self, script_runner: ScriptRunner) -> None:
+        """--include-input-in-peak adds the input batch (2,10) fp32 = 80 B to the
+        forward activation peak compared to the default run."""
+        default = _run_profile(script_runner, "schema", _BATCH_JSON, "--format", "json")
+        with_input = _run_profile(script_runner, "schema", _BATCH_JSON, "--format", "json", "--include-input-in-peak")
+        assert default.returncode == 0  # type: ignore[union-attr]
+        assert with_input.returncode == 0  # type: ignore[union-attr]
+        default_fwd = json.loads(default.stdout)["breakdown"]["activations_forward"]  # type: ignore[union-attr]
+        with_input_fwd = json.loads(with_input.stdout)["breakdown"]["activations_forward"]  # type: ignore[union-attr]
+        assert with_input_fwd == default_fwd + 80

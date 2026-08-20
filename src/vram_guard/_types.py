@@ -51,6 +51,7 @@ class ProfileConfig:
     detect_checkpointing: bool = True
     backward_mode: str = "meta"
     per_layer: bool = False
+    include_input_in_peak: bool = False
 
 
 @dataclass(frozen=True)

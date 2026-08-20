@@ -89,6 +89,12 @@ def profile(config: ProfileConfig) -> Report:
         tracker.attach(model)
         flops = None
         flops_note: str | None = None
+        # With include_input_in_peak, pin the model's external input batch into
+        # the tracker's live set so it counts toward the forward peak: the
+        # top-level module is never a leaf, so its input would otherwise be
+        # invisible to the tracker despite being resident for the whole forward.
+        if config.include_input_in_peak:
+            tracker.add_model_inputs(inputs)
         # Gradient-checkpointing detection is always on: the patched
         # torch.utils.checkpoint marks checkpointed segments on the tracker,
         # which accounts their transient internals correctly.  With
