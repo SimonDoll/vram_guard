@@ -5,6 +5,18 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.1] - 2026-08-20
+
+### Fixed
+
+- **AdamW/Adam optimizer-step transient memory** — `optimizer_intermediate_memory`
+  now models the Adam-family update step as 2x the gradient size (8 bytes per
+  trainable element) instead of 1x, matching the transient update/denominator/
+  bias-correction/step-size buffers a real fused/foreach AdamW step materializes
+  on top of the resident gradient. This fixes the realistic-peak under-prediction
+  (e.g. ~23% on a ViT demo), which is the unsafe direction for a `--max-peak`
+  budget gate. LION keeps a lighter 1x transient; SGD/Adafactor stay at 0.
+
 ## [0.2.0] - 2026-08-20
 
 First release after the MVP. Adds a wide range of profiling features and
@@ -74,6 +86,7 @@ validation, and agent-friendly usage.
   `.gitignore` ([#35]).
 
 [0.2.0]: https://github.com/SimonDoll/vram_guard/releases/tag/v0.2.0
+[0.2.1]: https://github.com/SimonDoll/vram_guard/releases/tag/v0.2.1
 [#50]: https://github.com/SimonDoll/vram_guard/pull/50
 [#49]: https://github.com/SimonDoll/vram_guard/pull/49
 [#48]: https://github.com/SimonDoll/vram_guard/pull/48
