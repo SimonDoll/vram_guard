@@ -93,20 +93,32 @@ class MemoryBreakdown:
         """Realistic peak VRAM during a training step.
 
         Uses the HuggingFace/PyTorch phase model: peak is the larger of the
-        forward phase (parameters, optimizer state, master weights, and all
-        activations/saved tensors), the backward simulation peak (when
-        :attr:`backward_peak` is available), and the optimizer step phase
-        (parameters, optimizer state, master weights, gradients, and optimizer
-        intermediates). These phases do not peak simultaneously, so this is
-        never larger than :attr:`total`.
+        backward phase and the optimizer step phase, plus the always-resident
+        static components (parameters, optimizer state, and master weights).
+
+        The backward-phase term is the liveness-simulated :attr:`backward_peak`
+        when it is available (the profiler's backward simulation), because it
+        reflects the actual resident set — saved tensors are consumed and freed
+        layer-by-layer during the backward pass, so they do not all coexist.
+        Only when the backward simulation is unavailable (``backward_peak`` is
+        ``None``) does the estimate fall back to the conservative
+        ``activations_forward + activations_backward`` sum, which is a cumulative
+        total of every saved tensor rather than a peak.
+
+        These phases do not peak simultaneously, so this is never larger than
+        :attr:`total`.
         """
+        backward_term = (
+            self.backward_peak
+            if self.backward_peak is not None
+            else self.activations_forward + self.activations_backward
+        )
         return (
             self.parameters
             + self.master_weights
             + self.optimizer_states
             + max(
-                self.activations_forward + self.activations_backward,
-                self.backward_peak or 0,
+                backward_term,
                 self.gradients + self.optimizer_intermediates,
             )
         )

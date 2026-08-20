@@ -138,20 +138,19 @@ peak_estimate = (
     + master_weights
     + optimizer_states
     + max(
-        activations_forward + activations_backward,
-        backward_peak or 0,
+        backward_peak if backward_peak is not None
+        else activations_forward + activations_backward,
         gradients + optimizer_intermediates,
     )
 )
 ```
 
-`MemoryBreakdown.total` is the worst-case capacity-planning upper bound. `MemoryBreakdown.peak_estimate` models the realistic peak VRAM based on PyTorch/HuggingFace execution phases. It takes the maximum of three phases that do not peak simultaneously:
+`MemoryBreakdown.total` is the worst-case capacity-planning upper bound. `MemoryBreakdown.peak_estimate` models the realistic peak VRAM based on PyTorch/HuggingFace execution phases. It takes the maximum of two phases that do not peak simultaneously:
 
-- the forward phase: all forward activations plus the saved tensors for backward (`activations_forward + activations_backward`),
-- the backward phase: the simulated backward peak (`backward_peak`, see above), which replaces the raw activation sum when the layer ordering creates a worse coexistence,
+- the backward phase: the liveness-simulated `backward_peak` when it is available (see above), which reflects the true resident set — saved tensors are consumed and freed layer-by-layer during backward, so they do not all coexist. Only when `backward_peak` is unavailable (`None`) does the estimate fall back to the conservative `activations_forward + activations_backward` sum, which is a cumulative saved-tensor total rather than a peak,
 - the optimizer phase: gradients plus optimizer update-step temporaries (`gradients + optimizer_intermediates`).
 
-When `backward_peak` is unavailable (it is `None`), the formula falls back to the two-phase `max(activations_forward + activations_backward, gradients + optimizer_intermediates)`. Actual GPU VRAM may be slightly higher due to CUDA context (~500 MB), memory fragmentation, or cuDNN/NCCL workspace buffers.
+Actual GPU VRAM may be slightly higher due to CUDA context (~500 MB), memory fragmentation, or cuDNN/NCCL workspace buffers.
 
 ### Distributed sharding
 

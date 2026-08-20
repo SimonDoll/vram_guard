@@ -118,7 +118,7 @@ class TestMemoryBreakdown:
         bd = MemoryBreakdown()
         assert bd.backward_peak is None
 
-    def test_peak_estimate_uses_backward_peak_when_larger(self) -> None:
+    def test_peak_estimate_uses_backward_peak_when_available(self) -> None:
         bd = MemoryBreakdown(
             parameters=100,
             gradients=50,
@@ -129,10 +129,32 @@ class TestMemoryBreakdown:
             master_weights=10,
             backward_peak=600,
         )
-        # forward phase = 50 + 50 = 100; optimizer phase = 50 + 50 = 100;
-        # backward simulation = 600 → drives the peak.
+        # backward_peak is available → it replaces the naive
+        # activations_forward + activations_backward sum (100) as the
+        # backward-phase term; optimizer phase = 50 + 50 = 100.
         expected = 100 + 10 + 200 + 600
         assert bd.peak_estimate == expected
+
+    def test_peak_estimate_prefers_backward_peak_over_larger_naive_sum(self) -> None:
+        # The DETR case: the naive activations_forward + activations_backward
+        # sum (2661 MB in the DETR demo) is a cumulative saved-tensor total, not
+        # a peak — the liveness-simulated backward_peak (557 MB) is the accurate
+        # backward-phase resident set and must win even though it is smaller.
+        bd = MemoryBreakdown(
+            parameters=158,
+            gradients=158,
+            optimizer_states=316,
+            optimizer_intermediates=158,
+            activations_forward=551,
+            activations_backward=2110,
+            master_weights=0,
+            backward_peak=557,
+        )
+        # optimizer phase = 158 + 158 = 316 < 557 → backward_peak drives peak.
+        expected = 158 + 0 + 316 + 557
+        assert bd.peak_estimate == expected
+        # and it must stay below the old conservative bound.
+        assert bd.peak_estimate < 158 + 0 + 316 + (551 + 2110)
 
     def test_peak_estimate_falls_back_to_old_formula_when_backward_peak_none(self) -> None:
         bd = MemoryBreakdown(
