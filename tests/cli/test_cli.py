@@ -446,3 +446,53 @@ class TestProfileMaxPeak:
         assert result.returncode == 0  # type: ignore[union-attr]
         assert "breakdown" in json.loads(result.stdout)  # type: ignore[union-attr]
         assert result.stderr == ""  # type: ignore[union-attr]
+
+
+class TestProfileInputParsingWarnings:
+    def test_shape_ignored_when_input_provided(self, script_runner: ScriptRunner) -> None:
+        result = script_runner.run(
+            ["vguard", "profile", "--factory", _FACTORY, "--input", str(_BATCH_JSON), "--shape", "2,10"]
+        )
+        assert result.returncode == 0  # type: ignore[union-attr]
+        assert "--shape is ignored" in result.stderr  # type: ignore[union-attr]
+        assert "--input takes precedence" in result.stderr  # type: ignore[union-attr]
+
+    def test_input_dtype_ignored_when_input_provided(self, script_runner: ScriptRunner) -> None:
+        result = script_runner.run(
+            [
+                "vguard",
+                "profile",
+                "--factory",
+                _FACTORY,
+                "--input",
+                str(_BATCH_JSON),
+                "--input-dtype",
+                "float64",
+            ]
+        )
+        assert result.returncode == 0  # type: ignore[union-attr]
+        assert "--input-dtype is ignored" in result.stderr  # type: ignore[union-attr]
+
+    def test_input_dtype_not_warned_with_shape(self, script_runner: ScriptRunner) -> None:
+        result = script_runner.run(
+            ["vguard", "profile", "--factory", _FACTORY, "--shape", "2,10", "--input-dtype", "float64"]
+        )
+        assert result.returncode == 0  # type: ignore[union-attr]
+        assert "--input-dtype is ignored" not in result.stderr  # type: ignore[union-attr]
+
+
+class TestProfileMissingModelFactory:
+    def test_profile_config_without_model_factory_fails(self, script_runner: ScriptRunner, tmp_path: Path) -> None:
+        yaml_path = tmp_path / "no_factory.yaml"
+        yaml_path.write_text(
+            "batch_schema:\n"
+            "  shape: [2, 10]\n"
+            "  dtype: torch.float32\n"
+            "input_mode: schema\n"
+            "optimizer: adamw\n"
+            "output_format: markdown\n",
+            encoding="utf-8",
+        )
+        result = script_runner.run(["vguard", "profile", "--profile-config", str(yaml_path)])
+        assert result.returncode != 0  # type: ignore[union-attr]
+        assert "model_factory is required" in result.stderr  # type: ignore[union-attr]

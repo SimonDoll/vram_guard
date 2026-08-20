@@ -49,19 +49,25 @@ def build_model(factory_path: str, config_path: str | Path | None = None) -> nn.
         the factory function knows how to parse.
     :returns: The constructed :class:`torch.nn.Module`.
     :raises ValueError: If *config_path* is provided but the factory does
-        not accept a ``config_path`` argument, or if the factory does not
-        return a :class:`torch.nn.Module` instance.
-    :raises ImportError: If the module named in *factory_path* cannot be
-        imported.
-    :raises AttributeError: If the function named in *factory_path* does
-        not exist on the imported module.
+        not accept a ``config_path`` argument, if the module or function named
+        in *factory_path* cannot be imported/resolved (e.g. when PyTorch is
+        missing), or if the factory does not return a
+        :class:`torch.nn.Module` instance.
     """
     module_name, _, func_name = factory_path.rpartition(":")
     if not module_name or not func_name:
         raise ValueError(f"factory_path must be 'module:function', got {factory_path!r}")
 
-    module = importlib.import_module(module_name)
-    factory_func = getattr(module, func_name)
+    try:
+        module = importlib.import_module(module_name)
+        factory_func = getattr(module, func_name)
+    except (ImportError, AttributeError) as exc:
+        message = (
+            f"Failed to resolve factory '{factory_path}': {exc}. "
+            "If PyTorch is not installed, install it with: "
+            "uv pip install 'vram_guard[cpu]' (or gpu_nvidia / gpu_amd)."
+        )
+        raise ValueError(message) from exc
 
     model = _call_factory(factory_func, config_path)
 
