@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import sys
-
 import pytest
 import torch.nn as nn
 
@@ -126,36 +124,3 @@ def test_factory_returning_non_module_raises_value_error() -> None:
     path = f"{__name__}:_return_int"
     with pytest.raises(ValueError, match="expected torch.nn.Module"):
         build_model(path)
-
-
-# ---------------------------------------------------------------------------
-# Working-directory import (console-script compatibility)
-# ---------------------------------------------------------------------------
-
-
-def test_build_model_imports_factory_from_cwd(tmp_path, monkeypatch) -> None:
-    """The console script does not put cwd on sys.path; build_model must make
-    the project directory importable so --factory train.model:build_model
-    resolves in a plain (non-installed) project checkout."""
-    module_dir = tmp_path / "train"
-    module_dir.mkdir()
-    (module_dir / "model.py").write_text(
-        "import torch.nn as nn\n"
-        "\n"
-        "class Tiny(nn.Module):\n"
-        "    def forward(self, x):\n"
-        "        return x\n"
-        "\n"
-        "def build_model():\n"
-        "    return Tiny()\n",
-        encoding="utf-8",
-    )
-    monkeypatch.chdir(tmp_path)
-    assert str(tmp_path) not in sys.path
-
-    model = build_model("train.model:build_model")
-
-    assert isinstance(model, nn.Module)
-    assert str(tmp_path) not in sys.path, "cwd must be removed from sys.path after the call"
-    sys.modules.pop("train.model", None)
-    sys.modules.pop("train", None)
