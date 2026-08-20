@@ -9,37 +9,6 @@ from contextlib import contextmanager
 import torch
 
 
-def _torch_version_tuple() -> tuple[int, ...]:
-    """Parse ``torch.__version__`` into a comparable ``(major, minor, ...)`` tuple.
-
-    Strips any local/suffix markers (``+cu121``, ``.dev...``, ``a``/``b``/``rc``)
-    so only the numeric release components remain.
-    """
-    raw = torch.__version__.split("+", 1)[0]
-    parts: list[int] = []
-    for token in raw.split("."):
-        digits = ""
-        for ch in token:
-            if ch.isdigit():
-                digits += ch
-            else:
-                break
-        if digits:
-            parts.append(int(digits))
-        else:
-            break
-    return tuple(parts)
-
-
-def _check_torch_version() -> None:
-    """Raise :class:`RuntimeError` when PyTorch is older than 2.0."""
-    if _torch_version_tuple() < (2, 0):
-        raise RuntimeError(
-            f"vram_guard requires PyTorch >= 2.0 (got {torch.__version__}). "
-            "Install with: uv pip install 'vram_guard[cpu]'."
-        )
-
-
 def ensure_model_on_meta(model: torch.nn.Module) -> None:
     """Move every parameter and buffer onto the meta device, warning if any were not.
 
@@ -89,6 +58,5 @@ def init_meta_weights() -> Generator[None, None, None]:
             model = torch.nn.Linear(1024, 1024)
         assert model.weight.device.type == "meta"
     """
-    _check_torch_version()
     with torch.device("meta"):
         yield
