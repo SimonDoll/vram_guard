@@ -17,6 +17,7 @@ VRAM Guard builds your `nn.Module` on `torch.device("meta")`, runs a simulated f
 - **Distributed strategies** — DeepSpeed ZeRO-1/2/3 and FSDP via `--distributed-strategy` and `--world-size`.
 - **Quantization-aware accounting** — auto-detects int8, 4-bit, and fp8 parameters (bitsandbytes, AWQ, GPTQ) and counts them at their quantized size.
 - **GPU-validated estimates** — `uv run pytest --gpu` runs a real forward/backward/optimizer step on CUDA or ROCm and diffs the measured peak against the offline estimate.
+- **CI budget gate** — `vguard profile --max-total 6GiB` exits 1 when the estimated total exceeds the threshold, so CI fails on over-budget models.
 
 ## Where to go next
 
@@ -88,6 +89,8 @@ vguard profile \
   --shape 2,10 \
   --format json
 ```
+
+Add `--max-total 6GiB` to gate on the estimated total: the command exits 1 when the model exceeds the budget.
 
 ## Python API
 
