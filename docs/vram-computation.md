@@ -34,7 +34,7 @@ For quantized models (e.g. `bitsandbytes`, `AWQ`, `GPTQ`, or native PyTorch Int8
 sum(p.numel() * p.element_size() for p in model.parameters() if p.requires_grad)
 ```
 
-Same sum, but only for parameters with `requires_grad=True`. Frozen params are excluded.
+Same sum, but only for parameters with `requires_grad=True`. Frozen params are excluded. Quantized-but-trainable parameters (int8, int4, fp8) are an exception: autograd produces float32 gradients regardless of the parameter's storage dtype, so they are counted at 4 bytes per *original* element instead of their storage size. The common QLoRA case (quantized weights frozen) is excluded entirely by the `requires_grad` filter.
 
 ### Optimizer states
 
