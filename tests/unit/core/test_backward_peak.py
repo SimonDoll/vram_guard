@@ -148,6 +148,44 @@ def test_zero_byte_activation_allowed() -> None:
 
 
 # ---------------------------------------------------------------------------
+# Sharded simulation (distributed strategies)
+# ---------------------------------------------------------------------------
+
+
+def test_sharding_activations_and_gradients_scales_peak_exactly() -> None:
+    # Tensor/pipeline parallelism shard activations AND gradients by the same
+    # factor, so the per-rank backward peak is the unsharded peak divided by
+    # the world size (the max of a uniformly scaled sum scales exactly).
+    forward_order = [("big_last", 1024), ("rest1", 100), ("rest2", 100)]
+    grads = {"big_last": 2000, "rest1": 50, "rest2": 50}
+    full = compute_backward_peak(forward_order, grads)
+    sharded = compute_backward_peak(
+        [(name, bytes_ // 2) for name, bytes_ in forward_order],
+        {name: bytes_ // 2 for name, bytes_ in grads.items()},
+    )
+    assert full == 2100
+    assert sharded == full // 2
+
+
+def test_sharding_gradients_only_is_not_scalar_division_of_peak() -> None:
+    # ZeRO-2/3 and FSDP shard gradients but not activations. Sharding the
+    # gradient inputs is NOT the same as dividing the unsharded peak: the
+    # activation term stays full, so the peak can flip to the
+    # activation-dominated regime. A naive backward_peak // 2 would report
+    # 1050 while the true per-rank peak is 1224.
+    forward_order = [("big_last", 1024), ("rest1", 100), ("rest2", 100)]
+    grads = {"big_last": 2000, "rest1": 50, "rest2": 50}
+    full = compute_backward_peak(forward_order, grads)
+    sharded = compute_backward_peak(
+        forward_order,  # activations stay full (not sharded)
+        {name: bytes_ // 2 for name, bytes_ in grads.items()},
+    )
+    assert full == 2100
+    assert full // 2 < sharded < full
+    assert sharded == 1224  # the live-activation coexistence now dominates
+
+
+# ---------------------------------------------------------------------------
 # Negative byte values
 # ---------------------------------------------------------------------------
 

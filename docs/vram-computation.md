@@ -151,6 +151,18 @@ peak_estimate = (
 
 When `backward_peak` is unavailable (it is `None`), the formula falls back to the two-phase `max(activations_forward + activations_backward, gradients + optimizer_intermediates)`. Actual GPU VRAM may be slightly higher due to CUDA context (~500 MB), memory fragmentation, or cuDNN/NCCL workspace buffers.
 
+### Distributed sharding
+
+With a distributed strategy (`--distributed-strategy`) and `world_size > 1`, every `MemoryBreakdown` value is a per-rank (per-device) estimate. Sharding is split across two layers because the two groups of terms are produced at different points in the pipeline:
+
+- **Static components** (`parameters`, `gradients`, `optimizer_states`, `optimizer_intermediates`, `master_weights`) are derived from the model's shape before the forward pass runs. `apply_sharding` divides them by the world size for exactly the strategies that shard that component: ZeRO-1 shards only optimizer state; ZeRO-2/3 and FSDP shard gradients and optimizer state (FSDP additionally shards parameters); TP and PP shard all of them (each PP stage owns a slice of the layers).
+- **Measured activation terms** (`activations_forward`, `activations_backward`, `backward_peak`) are runtime measurements produced by the activation tracker and the saved-tensor estimate after the static model is built. The profiler applies `activation_shard_factors` to them so the final report is per-device:
+
+  - `activations_forward` and `activations_backward` are divided by the world size only for tensor parallelism (hidden-dimension split) and pipeline parallelism (per-stage layers); all other strategies keep them full per rank.
+  - `backward_peak` is recomputed by running the backward simulation on the sharded inputs rather than dividing the unsharded peak: the live activations are divided exactly when activations are sharded (TP/PP, so the peak scales exactly with the world size), and the per-layer gradients are divided whenever the strategy shards the `gradients` component (TP/PP, ZeRO-2/3, FSDP). For ZeRO-2/3 and FSDP the peak is a genuinely different trajectory — full activations coexisting with sharded gradients — which a scalar division of the unsharded peak cannot express.
+
+The cluster-level aggregates (`cluster_total`, `cluster_peak_estimate`) multiply the per-rank values by the world size.
+
 ## FLOPs
 
 FLOPs are a bonus metric, not memory. They are counted during the forward pass via `FlopCounterMode` and stored in `MemoryBreakdown.flops`. If FLOP counting fails, a note is attached to the report and counting is skipped (the forward pass still runs).
