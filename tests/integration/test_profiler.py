@@ -805,3 +805,25 @@ class TestProfilePerLayer:
         output = report.formatted_output or ""
         assert "### Per-layer activation breakdown" in output
         assert "| Module | Bytes |" in output
+
+
+# ------------------------------------------------------------------
+# Non-meta factory (hardcoded device) — must be rejected
+# ------------------------------------------------------------------
+
+
+def build_cpu_model(config_path: str | None = None) -> torch.nn.Module:
+    """Factory that hardcodes a real (CPU) device, violating the meta contract."""
+    del config_path  # unused
+    return torch.nn.Linear(4, 4, device="cpu")
+
+
+def test_profile_rejects_non_meta_factory(simple_model_batch_schema: BatchSchema) -> None:
+    config = ProfileConfig(
+        model_factory="tests.integration.test_profiler:build_cpu_model",
+        batch_schema=simple_model_batch_schema,
+        optimizer="adamw",
+        output_format="markdown",
+    )
+    with pytest.raises(RuntimeError, match="non-meta parameters/buffers"):
+        profile(config)

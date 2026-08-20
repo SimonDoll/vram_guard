@@ -27,7 +27,7 @@ from vram_guard.core.backward import estimate_saved_tensors_cpu, estimate_saved_
 from vram_guard.core.backward_peak import compute_backward_peak
 from vram_guard.core.checkpointing import GradientCheckpointingContext
 from vram_guard.core.config import ProfileConfig, validate_backward_mode, validate_output_format
-from vram_guard.core.devices import init_meta_weights
+from vram_guard.core.devices import assert_model_on_meta, init_meta_weights
 from vram_guard.core.engine import memory_breakdown, per_layer_gradient_memory
 from vram_guard.core.hooks import ActivationTracker
 from vram_guard.report import format_report
@@ -82,6 +82,7 @@ def profile(config: ProfileConfig) -> Report:
     #    ``torch.device("meta")``.
     with init_meta_weights():
         model = build_model(config.model_factory, config.config_path)
+        assert_model_on_meta(model)
 
         tracker = ActivationTracker()
         tracker.attach(model)
@@ -127,7 +128,12 @@ def profile(config: ProfileConfig) -> Report:
                 backward_bytes = estimate.bytes_used
                 backward_pct = estimate.error_pct
             except Exception as exc:
-                backward_note = f"Backward saved-tensor estimation unavailable: {exc}"
+                backward_note = (
+                    "WARNING: Backward saved-tensor estimation failed "
+                    f"({exc}). peak_estimate falls back to the analytic backward_peak "
+                    "(computed from per-layer gradient bytes and the forward live set); "
+                    "the Activations (Backward) row is omitted."
+                )
 
     # 4. For ``backward_mode="cpu"``, build a real CPU model and inputs and
     #    run an actual forward+backward pass to measure saved tensors.

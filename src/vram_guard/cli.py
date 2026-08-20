@@ -20,6 +20,18 @@ from vram_guard.core.profiler import profile
 from vram_guard.report import human_readable_bytes
 
 
+def _is_meta_device_error(exc: Exception) -> bool:
+    """Return True if *exc* looks like a meta-device incompatibility.
+
+    Detects the common failure modes when a model's ``forward`` is not
+    compatible with ``torch.device("meta")``: materialization calls such as
+    ``.item()`` / ``.cpu()`` / ``.numpy()``, and the "Cannot copy out of meta"
+    error PyTorch raises when a meta tensor is forced to a real device.
+    """
+    msg = str(exc)
+    return "meta" in msg or ".item()" in msg or "copy out of meta" in msg or "Cannot copy out of meta" in msg
+
+
 @click.group()
 def cli() -> None:
     """PyTorch VRAM profiler — estimate training memory on CPU via meta device."""
@@ -254,6 +266,13 @@ def profile_command(
         report = profile(config_obj)
     except Exception as exc:  # noqa: BLE001
         click.echo(f"Error during profiling: {exc}", err=True)
+        if _is_meta_device_error(exc):
+            click.echo(
+                "The model's forward pass is not compatible with the meta device — it likely "
+                "calls .item(), .cpu(), .numpy(), or branches on tensor values (see AGENTS.md). "
+                "Refactor forward to avoid materialization.",
+                err=True,
+            )
         raise click.exceptions.Exit(1)
 
     formatted = report.formatted_output or ""
