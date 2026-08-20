@@ -16,14 +16,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   on top of the resident gradient. This fixes the realistic-peak under-prediction
   (e.g. ~23% on a ViT demo), which is the unsafe direction for a `--max-peak`
   budget gate. LION keeps a lighter 1x transient; SGD/Adafactor stay at 0.
-- **Backward-phase peak over-counting for deep models** — `peak_estimate` now
-  uses the liveness-simulated `backward_peak` as the backward-phase term whenever
-  it is available, instead of adding it as a competing candidate against the
-  naive `activations_forward + activations_backward` sum. That sum is a cumulative
-  saved-tensor total across all layers, not a peak — for deep transformers (e.g. a
-  DETR) it over-reported the realistic peak by ~75%. Falling back to the naive sum
-  only when the backward simulation is unavailable keeps the conservative bound for
-  models without a computed `backward_peak`.
+- **Backward-phase over-prediction for deep models** — `estimate_saved_tensors_meta`
+  now deduplicates saved tensors by storage identity (aliased views of the same
+  storage are counted once, matching the CPU path), and `backward_peak` is simulated
+  over the resulting per-layer saved-tensor residency — the tensors the backward
+  pass actually holds and frees layer-by-layer — instead of the tracker's
+  live-at-forward-peak set. For deep transformers (e.g. a DETR) the old model either
+  over-reported the realistic peak by ~75% (naive aliased sum) or under-counted the
+  backward resident set; the saved-tensor residency lands between the two, near the
+  real measured peak. The simulation falls back to the tracker's live set only when
+  the saved-tensor estimate is unavailable.
 
 ## [0.2.0] - 2026-08-20
 

@@ -92,27 +92,27 @@ When the model supports it, `ActivationTracker` also runs `torch.fx.symbolic_tra
 
 The live set is keyed by storage identity: real tensors that share one storage (views, transposes) are counted once, keyed by `untyped_storage().data_ptr()`. On the meta device `data_ptr()` is always 0, so meta tensors are accounted per-object (in-place ops on shared storage are a known caveat on both surfaces).
 
-The model's external input batch is excluded from the forward peak by default: the top-level module is never a leaf, so its input never passes through a leaf post-hook and the tracker never sees it (the convention is that the input is the data pipeline's allocation). For input-heavy models where the batch is a significant resident allocation, pass `include_input_in_peak=True` (CLI: `--include-input-in-peak`) to pin the input tensors into the live set for the whole forward — they are counted in `activations_forward` and, since they stay live, also contribute to the simulated backward peak.
+The model's external input batch is excluded from the forward peak by default: the top-level module is never a leaf, so its input never passes through a leaf post-hook and the tracker never sees it (the convention is that the input is the data pipeline's allocation). For input-heavy models where the batch is a significant resident allocation, pass `include_input_in_peak=True` (CLI: `--include-input-in-peak`) to pin the input tensors into the live set for the whole forward — they are counted in `activations_forward`. The backward peak is unaffected by this flag: the external input is always a saved tensor (autograd retains it for the first layer's backward), so it is already resident in the backward-pass simulation.
 
 ### Activations (backward)
 
 The tensors autograd saves for the backward pass. Measured by `estimate_saved_tensors_cpu` via `torch.autograd.graph.saved_tensors_hooks` on a real forward+backward pass (`backward_mode="cpu"`, error margin ±5%), or estimated analytically from the saved-tensor shapes without running a backward pass by `estimate_saved_tensors_meta` (`backward_mode="meta"`, error margin ±15%). The estimate is reported with its error margin; if estimation fails, the count falls back to 0 and a note is attached to the report.
 
-`activations_backward` is the raw sum of saved tensors. It is not the backward-pass peak: during the backward pass, activations are freed layer by layer while gradients accumulate, so the two never coexist at their full sizes. The backward peak is simulated separately (see below).
+`activations_backward` is the deduplicated saved-tensor footprint: aliased views of the same storage are counted once (by storage identity on the meta device, matching the CPU path's `data_ptr()` dedup). Without this, attention/reshaping models that save many views of one intermediate would over-report — the raw sum is inflated by aliasing. It is still not the backward-pass peak: during the backward pass, activations are freed layer by layer while gradients accumulate, so they do not all coexist at full size beyond the resident footprint. The backward peak is simulated separately (see below).
 
 ### Backward peak (non-uniform layers)
 
-The backward pass runs in reverse execution order. Each step frees one layer's forward activation and produces that layer's gradient; gradients produced by earlier steps persist until the optimizer step. The peak coexistence of remaining activations plus accumulated gradients depends on the *ordering* of layer sizes.
+The backward pass runs in reverse execution order. Each step frees one layer's saved tensors and produces that layer's gradient; gradients produced by earlier steps persist until the optimizer step. The peak coexistence of remaining resident tensors plus accumulated gradients depends on the *ordering* of layer sizes.
 
-For uniformly sized layers, the backward peak is roughly `(activations + gradients) / 2`. For non-uniform layers it can be much higher: if a small layer is followed by a large one, the small layer's activation is freed early while the large layer's gradient is still being produced, so the large gradient coexists with most of the remaining activations.
+For uniformly sized layers, the backward peak is roughly `(saved tensors + gradients) / 2`. For non-uniform layers it can be much higher: if a small layer is followed by a large one, the small layer's saved tensors are freed early while the large layer's gradient is still being produced, so the large gradient coexists with most of the remaining saved tensors.
 
-`compute_backward_peak` (in `src/vram_guard/core/backward_peak.py`) simulates this exactly. It takes the tracker's live set at the forward peak — `per_layer_live_at_peak()`, a list of `(module_name, activation_bytes)` pairs grouped by producer module whose sum equals the forward peak — plus the per-layer gradient bytes (`per_layer_gradient_memory` in `src/vram_guard/core/engine.py`), then walks the layers in reverse order:
+`compute_backward_peak` (in `src/vram_guard/core/backward_peak.py`) simulates this exactly. It takes the per-layer saved-tensor residency at the backward start — `estimate_saved_tensors_meta`'s `per_layer`, a list of `(module_name, saved_bytes)` pairs in forward execution order whose sum is the deduplicated saved-tensor footprint — plus the per-layer gradient bytes (`per_layer_gradient_memory` in `src/vram_guard/core/engine.py`), then walks the layers in reverse order:
 
-1. Free the current layer's activation.
+1. Free the current layer's saved tensors.
 2. Add the current layer's gradient to the running cumulative.
-3. Record the coexistence of remaining activations plus cumulative gradients.
+3. Record the coexistence of remaining saved tensors plus cumulative gradients.
 
-The peak of all steps is the backward peak. It is carried on `MemoryBreakdown.backward_peak` and feeds `peak_estimate` only.
+All saved tensors coexist at the backward start, so the peak is at least the saved-tensor footprint; the walk adds each layer's gradient as it is produced. The peak of all steps is the backward peak. It is carried on `MemoryBreakdown.backward_peak` and feeds `peak_estimate` only. When the saved-tensor estimate is unavailable (it carries no per-layer residency), the simulation falls back to the tracker's live-at-forward-peak set (`per_layer_live_at_peak()`), whose sum equals the forward peak.
 
 Both improvements are automatic: they add no CLI flags and no configuration fields. `backward_peak` is exposed in the JSON export as `breakdown.backward_peak` (and `human_readable.backward_peak`, human-readable bytes) and as a "Backward Peak" row in the Markdown report whenever it is available; both are omitted when `backward_peak` is `None`.
 
@@ -138,8 +138,7 @@ peak_estimate = (
     + master_weights
     + optimizer_states
     + max(
-        backward_peak if backward_peak is not None
-        else activations_forward + activations_backward,
+        backward_peak if backward_peak is not None else activations_forward + activations_backward,
         gradients + optimizer_intermediates,
     )
 )

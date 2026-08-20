@@ -437,8 +437,9 @@ class TestProfileDistributed:
         """--no-checkpoint-detection accounts the model as if it did not checkpoint.
 
         Forward peak reverts to the fallback cumulative sum (568 B) and the
-        saved-tensor estimate neutralizes the checkpoint calls (3520 B),
-        letting the user compare against the default detected run.
+        saved-tensor estimate neutralizes the checkpoint calls (3360 B with
+        aliased saved views deduplicated), letting the user compare against
+        the default detected run.
         """
         result = _run_profile(
             script_runner,
@@ -452,7 +453,7 @@ class TestProfileDistributed:
         )
         data = json.loads(result.stdout)  # type: ignore[union-attr]
         assert data["breakdown"]["activations_forward"] == 568
-        assert data["breakdown"]["activations_backward"] == 3520
+        assert data["breakdown"]["activations_backward"] == 3360
         assert any("detection is disabled" in note for note in data["notes"])
 
 
