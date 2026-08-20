@@ -118,7 +118,7 @@ Both improvements are automatic: they add no CLI flags and no configuration fiel
 
 ### Optimizer intermediates
 
-Temporary buffers allocated during the optimizer update step (e.g. gradient casts, update step temporaries). Equal to 4 bytes per trainable element for `adam`, `adamw`, and `adamw_8bit`, and 0 for `sgd` and `adafactor`.
+Temporary buffers allocated during the optimizer update step (e.g. gradient casts, update step temporaries). Equal to 8 bytes per trainable element for `adam`, `adamw`, and `adamw_8bit` (2x the gradient size — a real fused/foreach AdamW step materializes transient update, denominator, bias-correction, and step-size buffers on top of the resident gradient), 4 bytes per trainable element for `lion`, and 0 for `sgd` and `adafactor`.
 
 ### Total & Realistic Peak
 

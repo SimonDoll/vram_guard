@@ -95,10 +95,14 @@ def test_optimizer_intermediate_memory_values() -> None:
     with init_meta_weights():
         model = nn.Linear(10, 20)
 
-    # Linear(10, 20) has 220 trainable elements. 4 bytes per elem = 880 B.
-    assert optimizer_intermediate_memory(model, optimizer="adamw") == 880
-    assert optimizer_intermediate_memory(model, optimizer="adam") == 880
-    assert optimizer_intermediate_memory(model, optimizer="adamw_8bit") == 880
+    # Linear(10, 20) has 220 trainable elements.
+    # Adam/AdamW materialize transient update/denominator/bias-correction/step-size
+    # buffers during the step, modeled as 2x gradient = 8 bytes per element = 1760 B.
+    assert optimizer_intermediate_memory(model, optimizer="adamw") == 1760
+    assert optimizer_intermediate_memory(model, optimizer="adam") == 1760
+    assert optimizer_intermediate_memory(model, optimizer="adamw_8bit") == 1760
+    # LION has a single momentum state and no bias correction: 1x gradient = 4 B/elem.
+    assert optimizer_intermediate_memory(model, optimizer="lion") == 880
     assert optimizer_intermediate_memory(model, optimizer="sgd") == 0
     assert optimizer_intermediate_memory(model, optimizer="adafactor") == 0
 
@@ -116,7 +120,7 @@ def test_memory_breakdown_exact_values() -> None:
     assert bd.gradients == 880
     assert bd.optimizer_states == 1760
     assert bd.activations_forward == 0
-    assert bd.total == 880 + 880 + 1760 + 880 + 0
+    assert bd.total == 880 + 880 + 1760 + 1760 + 0
 
 
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
@@ -283,7 +287,7 @@ def test_memory_breakdown_master_weights_stored_precision_mode() -> None:
     assert bd.gradients == 880
     assert bd.master_weights == 880
     assert bd.optimizer_states == 1760
-    assert bd.total == 440 + 880 + 1760 + 880 + 880
+    assert bd.total == 440 + 880 + 1760 + 1760 + 880
 
 
 def test_memory_breakdown_fp32_dtype_same_as_no_dtype() -> None:

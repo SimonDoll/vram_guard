@@ -129,8 +129,15 @@ def optimizer_intermediate_memory(model: nn.Module, optimizer: str | Optimizer =
 
     During the optimizer update step, temporary memory is allocated to compute
     parameter updates:
-    - ``adamw`` / ``adam`` / ``adamw_8bit`` / ``lion``: temporary gradient/update buffers
-      equal to gradient memory (4 bytes per trainable parameter element).
+    - ``adamw`` / ``adam`` / ``adamw_8bit``: 2x gradient memory (8 bytes per
+      trainable parameter element). A real fused/foreach AdamW step keeps the
+      gradient resident while it also materializes transient update, denominator,
+      bias-correction, and step-size buffers — typically another 2-3x the gradient
+      size. The 2x factor reflects the transient buffers on top of the resident
+      gradient (which is accounted separately via ``gradients``).
+    - ``lion``: temporary update buffers equal to gradient memory (4 bytes per
+      trainable parameter element); LION has a single momentum state and no
+      bias correction, so its step transient is lighter than Adam's.
     - ``sgd`` / ``adafactor``: 0 bytes (updates computed in-place or negligible
       extra memory).
 
@@ -147,7 +154,9 @@ def optimizer_intermediate_memory(model: nn.Module, optimizer: str | Optimizer =
     parsed = optimizer if isinstance(optimizer, Optimizer) else parse_optimizer(optimizer)
 
     match parsed:
-        case Optimizer.ADAMW | Optimizer.ADAM | Optimizer.ADAMW_8BIT | Optimizer.LION:
+        case Optimizer.ADAMW | Optimizer.ADAM | Optimizer.ADAMW_8BIT:
+            return 8 * _num_trainable_elements(model)
+        case Optimizer.LION:
             return 4 * _num_trainable_elements(model)
         case Optimizer.SGD | Optimizer.ADAFACTOR:
             return 0
