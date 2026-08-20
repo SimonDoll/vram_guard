@@ -34,7 +34,6 @@ gpu_amd = [
 
 [project.scripts]
 vguard = "vram_guard.cli:main"
-vram_guard = "vram_guard.cli:main"
 
 [build-system]
 requires = ["hatchling"]
