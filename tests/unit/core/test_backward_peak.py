@@ -11,6 +11,7 @@ and their gradients are not accumulated by the reverse simulation.
 from __future__ import annotations
 
 import pytest
+import torch
 
 from tests._fixtures import build_nonuniform_model
 from vram_guard._types import MemoryBreakdown
@@ -90,6 +91,24 @@ def test_nonuniform_fixture_backward_peak_exceeds_uniform_approximation() -> Non
     uniform_approximation = (sum(a for _, a in forward_order) + sum(per_layer_grads.values())) // 2
     assert result == 282_880
     assert result > uniform_approximation
+
+
+def test_per_layer_gradient_memory_default_matches_dtype_none_and_differs_from_bf16() -> None:
+    # For an fp32 model, per_layer_gradient_memory(model) must equal
+    # per_layer_gradient_memory(model, dtype=None) (both use p.element_size(),
+    # i.e. fp32) and must DIFFER from per_layer_gradient_memory(model,
+    # dtype=torch.bfloat16). This proves the stored-precision profiler path
+    # must call per_layer_gradient_memory with dtype=None (not param_dtype),
+    # otherwise backward_peak would undercount gradients relative to the
+    # fp32 grads term in the breakdown.
+    model = build_nonuniform_model()
+    default = per_layer_gradient_memory(model)
+    none_dtype = per_layer_gradient_memory(model, dtype=None)
+    bf16 = per_layer_gradient_memory(model, dtype=torch.bfloat16)
+    assert default == none_dtype
+    assert default != bf16
+    # bf16 gradients are exactly half the fp32 bytes.
+    assert bf16 == {name: b // 2 for name, b in default.items()}
 
 
 def test_nonuniform_fixture_backward_peak_drives_peak_estimate() -> None:

@@ -159,7 +159,7 @@ def profile(config: ProfileConfig) -> Report:
         distributed_strategy=config.distributed_strategy,
         world_size=config.world_size,
     )
-    per_layer_grads = per_layer_gradient_memory(model, dtype=param_dtype)
+    per_layer_grads = per_layer_gradient_memory(model, dtype=None)
     live_at_peak = tracker.per_layer_live_at_peak()
     # Activation terms are runtime measurements, so they are sharded here —
     # not in apply_sharding, which only models the static parameter/gradient/

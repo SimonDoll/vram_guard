@@ -95,7 +95,7 @@ def test_parameter_memory_fp8_auto_detect() -> None:
             self.weight = nn.Parameter(torch.empty(1024, dtype=torch.float8_e4m3fn), requires_grad=False)
 
     model = FP8Model()
-    assert parameter_memory(model) == 1056  # 1024 bytes + 32 bytes scale
+    assert parameter_memory(model) == 1024  # native FP8 is 1 byte/element, no scale overhead
 
 
 def test_parameter_memory_int4_name_heuristic() -> None:

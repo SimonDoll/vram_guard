@@ -81,13 +81,19 @@ def quantized_parameter_bytes(num_elements: int, fmt: QuantizationFormat | str) 
     ``Params4bit`` tensors that are already 2x-packed, pass the original element
     count (``tensor.numel() * 2``).
 
-    Includes block scale metadata overhead (1 float32 scale per 128 elements).
+    Includes block scale metadata overhead (1 float32 scale per 128 elements) for
+    INT4 and INT8. Native FP8 (float8_e4m3fn / float8_e5m2) is a real 1-byte dtype
+    with no block-scale metadata, so no scale overhead is added for FP8 formats.
 
     Raises:
         ValueError: If *fmt* is not a recognized quantization format.
     """
     bpe = bits_per_element(fmt)
     raw_bytes = math.ceil(num_elements * (bpe / 8.0))
-    # Block scale overhead: 4 bytes per 128 elements block
+    # Block scale overhead: 4 bytes per 128 elements block. Native FP8
+    # (float8_e4m3fn / float8_e5m2) is a real 1-byte dtype with no block-scale
+    # metadata, so the scale overhead applies only to INT4 and INT8.
+    if "fp8" in str(fmt).lower():
+        return raw_bytes
     scale_blocks = (num_elements + 127) // 128
     return raw_bytes + (scale_blocks * 4)
