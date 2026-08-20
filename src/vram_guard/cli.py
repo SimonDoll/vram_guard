@@ -142,7 +142,7 @@ def cli() -> None:
     default=None,
     metavar="SIZE",
     help="Fail (exit 1) if the estimated realistic peak VRAM exceeds this threshold. "
-    "Binary units: '6GiB', '7000MiB', or raw bytes '3000000' (GB aliases GiB; case-insensitive).",
+    "Binary units: '6GB', '7000MB', or raw bytes '3000000' (GiB/MiB/KiB also accepted; case-insensitive).",
 )
 @click.option(
     "--output",

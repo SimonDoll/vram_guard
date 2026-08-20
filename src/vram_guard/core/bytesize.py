@@ -25,8 +25,8 @@ _UNITS: Final[dict[str, int]] = {
 _PATTERN: Final = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*([A-Za-z]+)?\s*$", re.IGNORECASE)
 
 _MESSAGE: Final = (
-    "Invalid byte size '<value>'. Expected e.g. '6GiB', '7000MiB', '3000000' "
-    "(units are binary: KiB=2^10, MiB=2^20, GiB=2^30; plain numbers are bytes)."
+    "Invalid byte size '<value>'. Expected e.g. '6GB', '7000MB', '3000000' "
+    "(units are binary: KB=2^10, MB=2^20, GB=2^30, TB=2^40; plain numbers are bytes)."
 )
 
 

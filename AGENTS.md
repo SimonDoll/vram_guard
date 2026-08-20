@@ -113,7 +113,7 @@ config = ProfileConfig(
 )
 report = profile(config)
 
-budget = 6 * 1024**3  # 6 GiB
+budget = 6 * 1024**3  # 6 GB
 if report.breakdown.peak_estimate > budget:
     raise SystemExit(f"model peak needs {report.breakdown.peak_estimate} bytes, budget {budget}")
 print(report.formatted_output)
@@ -135,13 +135,13 @@ environment, then run the gate:
 - name: Install project deps (+ vram_guard)
   run: uv sync --extra vram-guard   # vram_guard declared in pyproject.toml (see section 2)
 - name: Check model VRAM budget
-  run: uv run vguard profile --factory train.model:build_model --shape 2,512 --max-peak 6GiB
+  run: uv run vguard profile --factory train.model:build_model --shape 2,512 --max-peak 6GB
 ```
 
 Exit codes: 0 = fits, 1 = over budget or error. The gate message goes to
 stderr; add `--format json` to keep stdout machine-readable, and `--output
 report.json` still writes the report file. `--max-peak` accepts binary sizes
-(GiB/MiB/KiB; GB is an alias for GiB).
+(GB/MB/KB; GiB/MiB/KiB also accepted).
 
 ## 7. Common pitfalls
 
@@ -151,7 +151,8 @@ report.json` still writes the report file. `--max-peak` accepts binary sizes
   shapes (no `.item()`, `.cpu()`, branching on tensor values).
 - HF-style models need a schema dict (`--input batch_schema.json`), not
   `--shape`.
-- All units are binary: GB == GiB here, do not assume decimal.
+- All units are binary: GB == GiB (GPU VRAM is marketed in GB but is a
+  binary amount), so do not assume decimal.
 - `--max-peak` gates on the per-device realistic peak (per-rank when
   `--world-size > 1`), NOT the cluster peak.
 - The gate compares `peak_estimate` (max over phases), not the sum of all

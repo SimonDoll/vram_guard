@@ -121,7 +121,7 @@ def test_json_includes_backward_peak_when_set() -> None:
     output = format_report(report, format="json")
     parsed = json.loads(output)
     assert parsed["breakdown"]["backward_peak"] == 1_048_576
-    assert parsed["human_readable"]["backward_peak"] == "1.00 MiB"
+    assert parsed["human_readable"]["backward_peak"] == "1.00 MB"
 
 
 def test_json_omits_backward_peak_when_none(base_breakdown: MemoryBreakdown) -> None:
@@ -142,7 +142,7 @@ def test_markdown_includes_backward_peak_row_when_set() -> None:
     )
     report = Report(breakdown=breakdown)
     output = format_report(report, format="markdown")
-    assert "| Backward Peak | 1,048,576 B (1.00 MiB) |" in output
+    assert "| Backward Peak | 1,048,576 B (1.00 MB) |" in output
 
 
 def test_markdown_omits_backward_peak_row_when_none(base_breakdown: MemoryBreakdown) -> None:

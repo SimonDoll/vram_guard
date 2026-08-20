@@ -1,7 +1,7 @@
 """Report formatting utilities.
 
 Formats a :class:`~vram_guard._types.Report` as Markdown or JSON
-with human-readable byte sizes using binary units (GiB / MiB / KiB)
+with human-readable byte sizes using binary units (GB / MB / KB)
 and scaled FLOP counts (MFLOPs / GFLOPs / TFLOPs).
 """
 
@@ -13,7 +13,7 @@ from typing import Any
 
 from vram_guard._types import Report
 
-_BINARY_UNITS = ("B", "KiB", "MiB", "GiB", "TiB")
+_BINARY_UNITS = ("B", "KB", "MB", "GB", "TB")
 _FLOP_UNITS = ("FLOPs", "KFLOPs", "MFLOPs", "GFLOPs", "TFLOPs")
 
 
@@ -24,7 +24,7 @@ def human_readable_bytes(n: int) -> str:
         n: Number of bytes (non-negative integer).
 
     Returns:
-        A string like ``"1.50 GiB"``, ``"80.00 MiB"``, or ``"1024.00 B"``.
+        A string like ``"1.50 GB"``, ``"80.00 MB"``, or ``"1024.00 B"``.
 
     Raises:
         ValueError: If *n* is negative.
