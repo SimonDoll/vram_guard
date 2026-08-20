@@ -282,3 +282,53 @@ def build_nonuniform_model(config_path: str | None = None) -> nn.Module:
         nn.Linear(64, 1024),
         nn.Linear(1024, 10),
     )
+
+
+# ------------------------------------------------------------------
+#  Tuple-output leaf module — per-output-position consumer counting
+# ------------------------------------------------------------------
+
+
+class _TupleLeafProj(nn.Module):
+    """Leaf module returning ``(h, h * 2)``; opts into per-position counting.
+
+    Setting ``_vram_guard_tuple_outputs`` makes the FX tracer keep this module
+    as a single ``call_module`` node instead of tracing through it, so the
+    consumer graph can count each tuple element's consumers separately instead
+    of applying one per-module count to every output.
+    """
+
+    _vram_guard_tuple_outputs = 2
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.weight = nn.Parameter(torch.randn(10, 20))
+
+    def forward(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        h = torch.matmul(x, self.weight)
+        return h, h * 2
+
+
+class _MultiOutputConsumerModel(nn.Module):
+    """Consumes tuple element ``a`` twice and element ``b`` once."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.proj = _TupleLeafProj()
+        self.a1 = nn.Linear(20, 5)
+        self.a2 = nn.Linear(20, 5)
+        self.b1 = nn.Linear(20, 5)
+
+    def forward(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        a, b = self.proj(x)
+        return self.a1(a), self.a2(a), self.b1(b)
+
+
+def build_multi_output_model(config_path: str | None = None) -> nn.Module:
+    """Return a model whose tuple-output leaf is consumed asymmetrically.
+
+    The *config_path* argument is accepted for signature compatibility with
+    :func:`vram_guard.builder.build_model` but is ignored.
+    """
+    del config_path  # unused
+    return _MultiOutputConsumerModel()
