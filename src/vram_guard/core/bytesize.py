@@ -31,7 +31,7 @@ _MESSAGE: Final = (
 
 
 def parse_byte_size(value: str) -> int:
-    """Parse ``value`` into an integer byte count, truncating any fraction."""
+    """Parse ``value`` into an integer byte count, rounding any fraction."""
     match = _PATTERN.match(value)
     if match is None:
         raise ValueError(_MESSAGE.replace("<value>", value))
@@ -41,4 +41,4 @@ def parse_byte_size(value: str) -> int:
     factor = _UNITS.get(unit.upper())
     if factor is None:
         raise ValueError(_MESSAGE.replace("<value>", value))
-    return int(float(number) * factor)
+    return round(float(number) * factor)

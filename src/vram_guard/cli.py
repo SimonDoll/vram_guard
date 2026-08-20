@@ -150,7 +150,9 @@ def cli() -> None:
     metavar="PATH",
     help="Write output to PATH instead of stdout.",
 )
+@click.pass_context
 def profile_command(
+    ctx: click.Context,
     factory: str | None,
     profile_config: str | None,
     model_config: str | None,
@@ -176,6 +178,11 @@ def profile_command(
         raise click.exceptions.Exit(1)
 
     batch_schema = None
+    if shape is not None and input_path is not None:
+        click.echo(
+            "Warning: --shape is ignored because --input/--input-path was provided; --input takes precedence.",
+            err=True,
+        )
     if shape is not None and input_path is None:
         try:
             parsed_shape = [int(dim.strip()) for dim in shape.split(",")]
@@ -183,6 +190,16 @@ def profile_command(
         except Exception as exc:
             click.echo(f"Error: Invalid --shape '{shape}': {exc}", err=True)
             raise click.exceptions.Exit(1)
+    elif (
+        shape is None
+        and input_path is not None
+        and ctx.get_parameter_source("input_dtype") is click.core.ParameterSource.COMMANDLINE
+    ):
+        click.echo(
+            "Warning: --input-dtype is ignored because --input (schema file) was provided; "
+            "--input-dtype only applies together with --shape.",
+            err=True,
+        )
 
     elif profile_config is None and input_path is None:
         click.echo("Error: Provide --input PATH or --shape SHAPE when --profile-config is omitted.", err=True)
@@ -225,7 +242,20 @@ def profile_command(
         click.echo(f"Error: config file not found: {exc}", err=True)
         raise click.exceptions.Exit(1)
     except (ValueError, OmegaConfBaseException) as exc:
+        if factory is None and "model_factory" in str(exc):
+            click.echo(
+                "Error: model_factory is required: pass --factory or set model_factory in the config file.",
+                err=True,
+            )
+            raise click.exceptions.Exit(1)
         click.echo(f"Error loading config: {exc}", err=True)
+        raise click.exceptions.Exit(1)
+
+    if not getattr(config_obj, "model_factory", None) and factory is None:
+        click.echo(
+            "Error: model_factory is required: pass --factory or set model_factory in the config file.",
+            err=True,
+        )
         raise click.exceptions.Exit(1)
 
     if config_obj.input_mode == "schema" and config_obj.batch_schema is None and config_obj.input_path:
