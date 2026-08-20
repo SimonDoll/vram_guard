@@ -28,6 +28,7 @@ from vram_guard.core.backward_peak import compute_backward_peak
 from vram_guard.core.checkpointing import GradientCheckpointingContext
 from vram_guard.core.config import ProfileConfig, validate_backward_mode, validate_output_format
 from vram_guard.core.devices import ensure_model_on_meta, init_meta_weights
+from vram_guard.core.distributed import activation_shard_factors
 from vram_guard.core.engine import memory_breakdown, per_layer_gradient_memory
 from vram_guard.core.hooks import ActivationTracker
 from vram_guard.report import format_report
@@ -160,14 +161,27 @@ def profile(config: ProfileConfig) -> Report:
     )
     per_layer_grads = per_layer_gradient_memory(model, dtype=param_dtype)
     live_at_peak = tracker.per_layer_live_at_peak()
-    backward_peak = compute_backward_peak(live_at_peak, per_layer_grads)
+    # Activation terms are runtime measurements, so they are sharded here —
+    # not in apply_sharding, which only models the static parameter/gradient/
+    # optimizer components. The backward simulation runs on the per-rank live
+    # activations and per-layer gradients, so the returned peak is already
+    # per-device: TP/PP divide both inputs (the peak scales exactly), while
+    # ZeRO-2/3 and FSDP divide only the gradients and keep activations full
+    # (the peak is recomputed over the mixed trajectory, which a scalar
+    # division of the unsharded peak cannot express).
+    act_factors = activation_shard_factors(config.distributed_strategy, config.world_size)
+    sharded_live_at_peak = [(name, bytes_ // act_factors.activation_divisor) for name, bytes_ in live_at_peak]
+    sharded_per_layer_grads = {name: bytes_ // act_factors.gradient_divisor for name, bytes_ in per_layer_grads.items()}
+    backward_peak = compute_backward_peak(sharded_live_at_peak, sharded_per_layer_grads)
     # The live-at-peak snapshot is read above; finalize the tracker's per-run
     # live state so the profiler's tracker stays single-run (T7 cleanup).
     tracker.finalize_forward()
+    if per_layer_mem is not None:
+        per_layer_mem = {name: bytes_ // act_factors.activation_divisor for name, bytes_ in per_layer_mem.items()}
     breakdown = dataclasses.replace(
         breakdown,
-        activations_forward=activation_mem,
-        activations_backward=backward_bytes,
+        activations_forward=activation_mem // act_factors.activation_divisor,
+        activations_backward=backward_bytes // act_factors.activation_divisor,
         activations_backward_pct=backward_pct,
         flops=flops,
         per_layer_memory=per_layer_mem,

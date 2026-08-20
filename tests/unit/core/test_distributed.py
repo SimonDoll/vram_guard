@@ -9,8 +9,10 @@ from vram_guard._types import MemoryBreakdown
 from vram_guard.core.devices import init_meta_weights
 from vram_guard.core.distributed import (
     SUPPORTED_DISTRIBUTED_STRATEGIES,
+    ActivationShardFactors,
     DistributedStrategy,
     UnsupportedDistributedStrategyError,
+    activation_shard_factors,
     apply_sharding,
     parse_distributed_strategy,
 )
@@ -185,7 +187,9 @@ def test_apply_sharding_tensor_parallelism() -> None:
     assert result.parameters == 1000 // 4
     assert result.gradients == 800 // 4
     assert result.optimizer_states == 600 // 4
-    assert result.activations_forward == 200 // 4
+    # Activations are runtime measurements, sharded by the profiler via
+    # activation_shard_factors, never inside apply_sharding.
+    assert result.activations_forward == 200
 
 
 def test_apply_sharding_pipeline_parallelism() -> None:
@@ -194,4 +198,41 @@ def test_apply_sharding_pipeline_parallelism() -> None:
     assert result.parameters == 1000 // 4
     assert result.gradients == 800 // 4
     assert result.optimizer_states == 600 // 4
-    assert result.activations_forward == 200 // 4
+    assert result.activations_forward == 200
+
+
+# ---------------------------------------------------------------------------
+# Activation shard factors
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("strategy", "activation_divisor", "gradient_divisor"),
+    [
+        (DistributedStrategy.NONE, 1, 1),
+        (DistributedStrategy.DEEPSPEED_ZERO_1, 1, 1),
+        (DistributedStrategy.DEEPSPEED_ZERO_2, 1, 4),
+        (DistributedStrategy.DEEPSPEED_ZERO_3, 1, 4),
+        (DistributedStrategy.FSDP_FULL_SHARD, 1, 4),
+        (DistributedStrategy.FSDP_SHARD_GRAD_OP, 1, 4),
+        (DistributedStrategy.TENSOR_PARALLELISM, 4, 4),
+        (DistributedStrategy.PIPELINE_PARALLELISM, 4, 4),
+    ],
+)
+def test_activation_shard_factors_per_strategy(
+    strategy: DistributedStrategy, activation_divisor: int, gradient_divisor: int
+) -> None:
+    factors = activation_shard_factors(strategy, world_size=4)
+    assert factors.activation_divisor == activation_divisor
+    assert factors.gradient_divisor == gradient_divisor
+
+
+def test_activation_shard_factors_accepts_string_names() -> None:
+    factors = ActivationShardFactors(activation_divisor=4, gradient_divisor=4)
+    assert activation_shard_factors("tp", 4) == factors
+    assert activation_shard_factors("deepspeed_zero_3", 4) == ActivationShardFactors(1, 4)
+
+
+def test_activation_shard_factors_none_or_single_rank_are_identity() -> None:
+    assert activation_shard_factors(None, 4) == ActivationShardFactors(1, 1)
+    assert activation_shard_factors("deepspeed_zero_3", 1) == ActivationShardFactors(1, 1)
