@@ -384,3 +384,71 @@ class TestProfileDistributed:
         assert data["breakdown"]["activations_forward"] == 568
         assert data["breakdown"]["activations_backward"] == 3520
         assert any("detection is disabled" in note for note in data["notes"])
+
+
+class TestProfileMaxTotal:
+    def test_over_budget_exits_one(self, script_runner: ScriptRunner) -> None:
+        baseline_result = _run_profile(script_runner, "schema", _BATCH_JSON, "--format", "json")
+        baseline_data = json.loads(baseline_result.stdout)  # type: ignore[union-attr]
+        total = baseline_data["breakdown"]["total"]
+        result = _run_profile(script_runner, "schema", _BATCH_JSON, "--max-total", str(total - 1))
+        assert result.returncode == 1  # type: ignore[union-attr]
+
+    def test_exact_boundary_passes(self, script_runner: ScriptRunner) -> None:
+        baseline_result = _run_profile(script_runner, "schema", _BATCH_JSON, "--format", "json")
+        baseline_data = json.loads(baseline_result.stdout)  # type: ignore[union-attr]
+        total = baseline_data["breakdown"]["total"]
+        result = _run_profile(script_runner, "schema", _BATCH_JSON, "--max-total", str(total))
+        assert result.returncode == 0  # type: ignore[union-attr]
+
+    def test_under_budget_passes(self, script_runner: ScriptRunner) -> None:
+        baseline_result = _run_profile(script_runner, "schema", _BATCH_JSON, "--format", "json")
+        baseline_data = json.loads(baseline_result.stdout)  # type: ignore[union-attr]
+        total = baseline_data["breakdown"]["total"]
+        result = _run_profile(script_runner, "schema", _BATCH_JSON, "--max-total", str(total + 1))
+        assert result.returncode == 0  # type: ignore[union-attr]
+
+    def test_human_readable_threshold(self, script_runner: ScriptRunner) -> None:
+        one_kib = _run_profile(script_runner, "schema", _BATCH_JSON, "--max-total", "1KiB")
+        assert one_kib.returncode == 1  # type: ignore[union-attr]
+        eight_kib = _run_profile(script_runner, "schema", _BATCH_JSON, "--max-total", "8KiB")
+        assert eight_kib.returncode == 0  # type: ignore[union-attr]
+        one_gib = _run_profile(script_runner, "schema", _BATCH_JSON, "--max-total", "1GiB")
+        assert one_gib.returncode == 0  # type: ignore[union-attr]
+
+    def test_invalid_max_total_rejected(self, script_runner: ScriptRunner) -> None:
+        result = _run_profile(script_runner, "schema", _BATCH_JSON, "--max-total", "notabytes")
+        assert result.returncode != 0  # type: ignore[union-attr]
+        assert "Invalid byte size" in result.stderr  # type: ignore[union-attr]
+
+    def test_gate_message_on_stderr(self, script_runner: ScriptRunner) -> None:
+        result = _run_profile(script_runner, "schema", _BATCH_JSON, "--max-total", "1KiB")
+        assert result.returncode == 1  # type: ignore[union-attr]
+        assert "exceeds --max-total" in result.stderr  # type: ignore[union-attr]
+
+    def test_json_format_with_gate(self, script_runner: ScriptRunner) -> None:
+        result = _run_profile(script_runner, "schema", _BATCH_JSON, "--format", "json", "--max-total", "1KiB")
+        assert result.returncode == 1  # type: ignore[union-attr]
+        data = json.loads(result.stdout)  # type: ignore[union-attr]
+        assert "breakdown" in data
+        assert "exceeds --max-total" in result.stderr  # type: ignore[union-attr]
+
+    def test_output_file_with_gate(self, script_runner: ScriptRunner, tmp_path: Path) -> None:
+        out_file = tmp_path / "report.md"
+        result = _run_profile(script_runner, "schema", _BATCH_JSON, "--output", str(out_file), "--max-total", "1KiB")
+        assert result.returncode == 1  # type: ignore[union-attr]
+        assert out_file.exists()
+        assert "Parameters" in out_file.read_text()
+        assert "exceeds --max-total" in result.stderr  # type: ignore[union-attr]
+
+    def test_max_total_with_profile_config(self, script_runner: ScriptRunner) -> None:
+        config_path = _FIXTURES_DIR / "_fixtures" / "profile_schema.yaml"
+        result = script_runner.run(["vguard", "profile", "--profile-config", str(config_path), "--max-total", "1KiB"])
+        assert result.returncode == 1  # type: ignore[union-attr]
+
+    def test_under_budget_json_stdout_clean(self, script_runner: ScriptRunner) -> None:
+        result = _run_profile(script_runner, "schema", _BATCH_JSON, "--format", "json", "--max-total", "1GiB")
+        assert result.returncode == 0  # type: ignore[union-attr]
+        data = json.loads(result.stdout)  # type: ignore[union-attr]
+        assert "breakdown" in data
+        assert result.stderr == ""  # type: ignore[union-attr]

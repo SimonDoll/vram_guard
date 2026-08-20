@@ -1,0 +1,44 @@
+"""Parse human-readable byte sizes into integer byte counts.
+
+Units are binary (1024-based): B=1, KB/KiB=2^10, MB/MiB=2^20, GB/GiB=2^30,
+TB/TiB=2^40, with GB/GiB aliased and case-insensitive. A bare number is
+interpreted as raw bytes.
+"""
+
+from __future__ import annotations
+
+import re
+from typing import Final
+
+_UNITS: Final[dict[str, int]] = {
+    "B": 1,
+    "KB": 1024,
+    "KIB": 1024,
+    "MB": 1024**2,
+    "MIB": 1024**2,
+    "GB": 1024**3,
+    "GIB": 1024**3,
+    "TB": 1024**4,
+    "TIB": 1024**4,
+}
+
+_PATTERN: Final = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*([A-Za-z]+)?\s*$", re.IGNORECASE)
+
+_MESSAGE: Final = (
+    "Invalid byte size '<value>'. Expected e.g. '6GiB', '7000MiB', '3000000' "
+    "(units are binary: KiB=2^10, MiB=2^20, GiB=2^30; plain numbers are bytes)."
+)
+
+
+def parse_byte_size(value: str) -> int:
+    """Parse ``value`` into an integer byte count, truncating any fraction."""
+    match = _PATTERN.match(value)
+    if match is None:
+        raise ValueError(_MESSAGE.replace("<value>", value))
+    number, unit = match.groups()
+    if unit is None:
+        return int(number)
+    factor = _UNITS.get(unit.upper())
+    if factor is None:
+        raise ValueError(_MESSAGE.replace("<value>", value))
+    return int(float(number) * factor)

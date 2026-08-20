@@ -24,6 +24,8 @@ from __future__ import annotations
 
 import importlib
 import inspect
+import os
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -37,6 +39,11 @@ def build_model(factory_path: str, config_path: str | Path | None = None) -> nn.
     ``"module.submodule:function_name"``.  The module is imported via
     :func:`importlib.import_module` and the function is looked up with
     :func:`getattr`.
+
+    The current working directory is added to ``sys.path`` for the duration
+    of the import and the factory call, so a factory module living in the
+    project directory is importable even when vguard runs as a console
+    script (console scripts do not put cwd on ``sys.path``).
 
     The factory is called with no arguments by default.  If *config_path*
     is provided, it is passed as a keyword argument only when the factory
@@ -60,10 +67,17 @@ def build_model(factory_path: str, config_path: str | Path | None = None) -> nn.
     if not module_name or not func_name:
         raise ValueError(f"factory_path must be 'module:function', got {factory_path!r}")
 
-    module = importlib.import_module(module_name)
-    factory_func = getattr(module, func_name)
-
-    model = _call_factory(factory_func, config_path)
+    cwd = os.getcwd()
+    cwd_on_path = cwd in sys.path
+    if not cwd_on_path:
+        sys.path.insert(0, cwd)
+    try:
+        module = importlib.import_module(module_name)
+        factory_func = getattr(module, func_name)
+        model = _call_factory(factory_func, config_path)
+    finally:
+        if not cwd_on_path:
+            sys.path.remove(cwd)
 
     if not isinstance(model, nn.Module):
         raise ValueError(f"Factory {factory_path!r} returned {type(model).__name__}, expected torch.nn.Module")

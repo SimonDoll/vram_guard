@@ -11,11 +11,13 @@ import click
 from omegaconf.errors import OmegaConfBaseException
 
 from vram_guard.capture import create_batch_schema, load_batch_schema
+from vram_guard.core.bytesize import parse_byte_size
 from vram_guard.core.config import VALID_BACKWARD_MODES, validate_output_format
 from vram_guard.core.config_loader import load_profile_config
 from vram_guard.core.distributed import SUPPORTED_DISTRIBUTED_STRATEGIES, DistributedStrategy
 from vram_guard.core.optimizers import SUPPORTED_OPTIMIZERS, Optimizer, parse_optimizer
 from vram_guard.core.profiler import profile
+from vram_guard.report import human_readable_bytes
 
 
 @click.group()
@@ -141,6 +143,13 @@ def cli() -> None:
     metavar="PATH",
     help="Write output to PATH instead of stdout.",
 )
+@click.option(
+    "--max-total",
+    default=None,
+    metavar="SIZE",
+    help="Fail (exit 1) if the estimated total VRAM exceeds this threshold. "
+    "Binary units: '6GiB', '7000MiB', or raw bytes '3000000' (GB aliases GiB; case-insensitive).",
+)
 def profile_command(
     factory: str | None,
     profile_config: str | None,
@@ -159,6 +168,7 @@ def profile_command(
     per_layer: bool | None,
     output_format: str | None,
     output: str | None,
+    max_total: str | None,
 ) -> None:
     """Profile a model's VRAM usage for a given batch configuration."""
     if profile_config is None and factory is None:
@@ -177,6 +187,14 @@ def profile_command(
     elif profile_config is None and input_path is None:
         click.echo("Error: Provide --input PATH or --shape SHAPE when --profile-config is omitted.", err=True)
         raise click.exceptions.Exit(1)
+
+    max_total_bytes: int | None = None
+    if max_total is not None:
+        try:
+            max_total_bytes = parse_byte_size(max_total)
+        except ValueError as exc:
+            click.echo(f"Error: {exc}", err=True)
+            raise click.exceptions.Exit(1)
 
     cli_overrides: dict[str, Any] = {
         key: value
@@ -248,6 +266,15 @@ def profile_command(
             raise click.exceptions.Exit(1)
     else:
         click.echo(formatted)
+
+    if max_total_bytes is not None and report.breakdown.total > max_total_bytes:
+        message = (
+            f"Error: Estimated total VRAM {report.breakdown.total} bytes "
+            f"({human_readable_bytes(report.breakdown.total)}) exceeds --max-total limit of "
+            f"{max_total_bytes} bytes ({human_readable_bytes(max_total_bytes)})."
+        )
+        click.echo(message, err=True)
+        raise click.exceptions.Exit(1)
 
 
 def main(argv: list[str] | None = None) -> int:
