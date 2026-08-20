@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
 import torch
 from pytest_console_scripts import ScriptRunner
 
@@ -384,3 +385,64 @@ class TestProfileDistributed:
         assert data["breakdown"]["activations_forward"] == 568
         assert data["breakdown"]["activations_backward"] == 3520
         assert any("detection is disabled" in note for note in data["notes"])
+
+
+@pytest.fixture
+def _peak(script_runner: ScriptRunner) -> int:
+    baseline = _run_profile(script_runner, "schema", _BATCH_JSON, "--format", "json")
+    data = json.loads(baseline.stdout)  # type: ignore[union-attr]
+    return data["breakdown"]["peak_estimate"]
+
+
+class TestProfileMaxPeak:
+    @pytest.mark.parametrize(("offset", "expected_code"), [(-1, 1), (0, 0), (1, 0)])
+    def test_gate_threshold_is_strict_greater(
+        self,
+        script_runner: ScriptRunner,
+        _peak: int,
+        offset: int,
+        expected_code: int,
+    ) -> None:
+        # Over budget fails (strict >); equal and under pass.
+        result = _run_profile(script_runner, "schema", _BATCH_JSON, "--max-peak", str(_peak + offset))
+        assert result.returncode == expected_code  # type: ignore[union-attr]
+
+    def test_max_peak_accepts_gb_units(self, script_runner: ScriptRunner) -> None:
+        # Primary GB/MB/KB spellings parse through the CLI (1KB over, 1GB under).
+        assert _run_profile(script_runner, "schema", _BATCH_JSON, "--max-peak", "1KB").returncode == 1  # type: ignore[union-attr]
+        assert _run_profile(script_runner, "schema", _BATCH_JSON, "--max-peak", "1GB").returncode == 0  # type: ignore[union-attr]
+
+    def test_invalid_max_peak_rejected(self, script_runner: ScriptRunner) -> None:
+        result = _run_profile(script_runner, "schema", _BATCH_JSON, "--max-peak", "notabytes")
+        assert result.returncode != 0  # type: ignore[union-attr]
+        assert "Invalid byte size" in result.stderr  # type: ignore[union-attr]
+
+    def test_gate_message_on_stderr(self, script_runner: ScriptRunner) -> None:
+        result = _run_profile(script_runner, "schema", _BATCH_JSON, "--max-peak", "1KB")
+        assert result.returncode == 1  # type: ignore[union-attr]
+        assert "exceeds --max-peak" in result.stderr  # type: ignore[union-attr]
+
+    def test_gate_with_json_keeps_stdout_pure(self, script_runner: ScriptRunner) -> None:
+        result = _run_profile(script_runner, "schema", _BATCH_JSON, "--format", "json", "--max-peak", "1KB")
+        assert result.returncode == 1  # type: ignore[union-attr]
+        assert "breakdown" in json.loads(result.stdout)  # type: ignore[union-attr]
+        assert "exceeds --max-peak" in result.stderr  # type: ignore[union-attr]
+
+    def test_output_file_with_gate(self, script_runner: ScriptRunner, tmp_path: Path) -> None:
+        out_file = tmp_path / "report.md"
+        result = _run_profile(script_runner, "schema", _BATCH_JSON, "--output", str(out_file), "--max-peak", "1KB")
+        assert result.returncode == 1  # type: ignore[union-attr]
+        assert out_file.exists()
+        assert "Parameters" in out_file.read_text()
+        assert "exceeds --max-peak" in result.stderr  # type: ignore[union-attr]
+
+    def test_max_peak_with_profile_config(self, script_runner: ScriptRunner) -> None:
+        config_path = _FIXTURES_DIR / "_fixtures" / "profile_schema.yaml"
+        result = script_runner.run(["vguard", "profile", "--profile-config", str(config_path), "--max-peak", "1KB"])
+        assert result.returncode == 1  # type: ignore[union-attr]
+
+    def test_under_budget_json_stdout_clean(self, script_runner: ScriptRunner) -> None:
+        result = _run_profile(script_runner, "schema", _BATCH_JSON, "--format", "json", "--max-peak", "1GB")
+        assert result.returncode == 0  # type: ignore[union-attr]
+        assert "breakdown" in json.loads(result.stdout)  # type: ignore[union-attr]
+        assert result.stderr == ""  # type: ignore[union-attr]

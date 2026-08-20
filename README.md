@@ -17,6 +17,7 @@ VRAM Guard builds your `nn.Module` on `torch.device("meta")`, runs a simulated f
 - **Distributed strategies** — DeepSpeed ZeRO-1/2/3 and FSDP via `--distributed-strategy` and `--world-size`.
 - **Quantization-aware accounting** — auto-detects int8, 4-bit, and fp8 parameters (bitsandbytes, AWQ, GPTQ) and counts them at their quantized size.
 - **GPU-validated estimates** — `uv run pytest --gpu` runs a real forward/backward/optimizer step on CUDA or ROCm and diffs the measured peak against the offline estimate.
+- **CI budget gate** — `vguard profile --max-peak 6GB` exits 1 when the estimated realistic peak VRAM exceeds the threshold, so CI fails on over-budget models.
 
 ## Where to go next
 
@@ -68,13 +69,13 @@ Output:
 |---|---|
 | Parameters | 964 B (964.00 B) |
 | Gradients | 964 B (964.00 B) |
-| Optimizer States | 1,928 B (1.88 KiB) |
+| Optimizer States | 1,928 B (1.88 KB) |
 | Optimizer Intermediates | 964 B (964.00 B) |
 | Activations (Forward) | 320 B (320.00 B) |
-| Activations (Backward) | 1,280 B (1.25 KiB) ±15% |
+| Activations (Backward) | 1,280 B (1.25 KB) ±15% |
 | FLOPs | 880 (880.00 FLOPs) |
-| **Total** | 6,420 B (6.27 KiB) |
-| **Realistic Peak** | 4,820 B (4.71 KiB) |
+| **Total** | 6,420 B (6.27 KB) |
+| **Realistic Peak** | 4,820 B (4.71 KB) |
 
 ### Notes
 - Realistic Peak is phase-based (max(forward activations, optimizer step intermediates)). Actual GPU VRAM may be higher due to CUDA context, memory fragmentation, or cuDNN/NCCL workspace buffers.
@@ -88,6 +89,8 @@ vguard profile \
   --shape 2,10 \
   --format json
 ```
+
+Add `--max-peak 6GB` to gate on the estimated realistic peak: the command exits 1 when the model exceeds the budget.
 
 ## Python API
 

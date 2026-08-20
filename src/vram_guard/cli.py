@@ -11,11 +11,13 @@ import click
 from omegaconf.errors import OmegaConfBaseException
 
 from vram_guard.capture import create_batch_schema, load_batch_schema
+from vram_guard.core.bytesize import parse_byte_size
 from vram_guard.core.config import VALID_BACKWARD_MODES, validate_output_format
 from vram_guard.core.config_loader import load_profile_config
 from vram_guard.core.distributed import SUPPORTED_DISTRIBUTED_STRATEGIES, DistributedStrategy
 from vram_guard.core.optimizers import SUPPORTED_OPTIMIZERS, Optimizer, parse_optimizer
 from vram_guard.core.profiler import profile
+from vram_guard.report import human_readable_bytes
 
 
 @click.group()
@@ -136,6 +138,13 @@ def cli() -> None:
     help="Output format: 'markdown' or 'json' (default: 'markdown').",
 )
 @click.option(
+    "--max-peak",
+    default=None,
+    metavar="SIZE",
+    help="Fail (exit 1) if the estimated realistic peak VRAM exceeds this threshold. "
+    "Binary units: '6GB', '7000MB', or raw bytes '3000000' (GiB/MiB/KiB also accepted; case-insensitive).",
+)
+@click.option(
     "--output",
     default=None,
     metavar="PATH",
@@ -159,6 +168,7 @@ def profile_command(
     per_layer: bool | None,
     output_format: str | None,
     output: str | None,
+    max_peak: str | None,
 ) -> None:
     """Profile a model's VRAM usage for a given batch configuration."""
     if profile_config is None and factory is None:
@@ -177,6 +187,14 @@ def profile_command(
     elif profile_config is None and input_path is None:
         click.echo("Error: Provide --input PATH or --shape SHAPE when --profile-config is omitted.", err=True)
         raise click.exceptions.Exit(1)
+
+    max_peak_bytes: int | None = None
+    if max_peak is not None:
+        try:
+            max_peak_bytes = parse_byte_size(max_peak)
+        except ValueError as exc:
+            click.echo(f"Error: {exc}", err=True)
+            raise click.exceptions.Exit(1)
 
     cli_overrides: dict[str, Any] = {
         key: value
@@ -249,9 +267,22 @@ def profile_command(
     else:
         click.echo(formatted)
 
+    if max_peak_bytes is not None and report.breakdown.peak_estimate > max_peak_bytes:
+        message = (
+            f"Error: Estimated peak VRAM {report.breakdown.peak_estimate} bytes "
+            f"({human_readable_bytes(report.breakdown.peak_estimate)}) exceeds --max-peak limit of "
+            f"{max_peak_bytes} bytes ({human_readable_bytes(max_peak_bytes)})."
+        )
+        click.echo(message, err=True)
+        raise click.exceptions.Exit(1)
+
 
 def main(argv: list[str] | None = None) -> int:
     """Entry point for the ``vguard`` CLI.
+
+    The factory module must be importable in the environment where the CLI
+    runs (install the model project into the same venv, e.g. ``uv pip
+    install -e .``). The CLI never mutates ``sys.path``.
 
     Args:
         argv: Command-line arguments (defaults to ``sys.argv[1:]``).
