@@ -284,6 +284,11 @@ def profile_command(
         report = profile(config_obj)
     except Exception as exc:  # noqa: BLE001
         click.echo(f"Error during profiling: {exc}", err=True)
+        click.echo(
+            "This error may be caused by hardcoded calls in the model factory or forward "
+            "(e.g. .to('cuda'), .item(), .cpu()) — vram_guard requires all tensors on the meta device.",
+            err=True,
+        )
         raise click.exceptions.Exit(1)
 
     formatted = report.formatted_output or ""
