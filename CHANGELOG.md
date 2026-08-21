@@ -5,7 +5,14 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.2.1] - 2026-08-20
+## [0.2.1] - 2026-08-21
+
+Corrects the realistic-peak model for training memory. Two demo models exposed
+opposing biases (measured on an RX 9070 XT, torch 2.13.0+rocm7.1, AdamW, fp32,
+batch 1): ViT under-predicted by ~23% (unsafe for a `--max-peak` gate) while
+DETR over-predicted by ~75%. This release reworks the optimizer-step and
+backward/forward phase accounting so `peak_estimate` lands closer to the real
+measured peak.
 
 ### Fixed
 
@@ -13,9 +20,48 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   now models the Adam-family update step as 2x the gradient size (8 bytes per
   trainable element) instead of 1x, matching the transient update/denominator/
   bias-correction/step-size buffers a real fused/foreach AdamW step materializes
-  on top of the resident gradient. This fixes the realistic-peak under-prediction
-  (e.g. ~23% on a ViT demo), which is the unsafe direction for a `--max-peak`
-  budget gate. LION keeps a lighter 1x transient; SGD/Adafactor stay at 0.
+  on top of the resident gradient. This closes the ViT under-prediction (from
+  ~23% to ~7%). LION keeps a lighter 1x transient; SGD/Adafactor stay at 0.
+- **Backward peak simulated over deduplicated saved-tensor residency** — the
+  backward-phase peak is now simulated over the per-layer *saved-tensor
+  residency* (the tensors autograd actually holds and frees layer-by-layer)
+  instead of the tracker's live-at-forward-peak set, which only held a small
+  slice of layers on deep transformers. This removes the DETR over-prediction
+  (~75%); the resident set lands near the real measured peak and always keeps
+  `peak ≤ total`.
+- **Saved-tensor estimates deduplicate by storage identity** on both modes.
+  `estimate_saved_tensors_meta` now dedups aliased views of the same storage
+  (previously impossible on meta tensors), and the CPU path dedups by
+  `id(t.untyped_storage())` instead of the transient `id(tensor)` wrapper —
+  whose ids are recycled mid-forward, silently dropping real storages (~45%
+  under-count). Both estimators now agree on the same model.
+- **Forward activation peak includes autograd-pinned saved tensors** — the
+  profiler pins each tensor autograd saves for the backward pass into the
+  tracker's live set (`saved_tensors_context`), so activation-heavy models
+  (e.g. a ResNet backbone) are no longer under-counted by the whole saved set.
+  Gradient-checkpointing segments install their own inner hooks and remain
+  correctly scoped.
+- **Parameter/buffer storages excluded from saved-tensor estimates** — autograd
+  saves weights and running statistics, but they are always-resident static
+  memory already counted by `parameters`/`optimizer_states`, so they are no
+  longer double-counted in the backward phase.
+- **`peak_estimate` includes the forward phase** in the three-phase maximum —
+  forward-bound models are no longer under-predicted by the whole forward
+  allocation. When the backward simulation is unavailable, the fallback is now
+  `activations_forward + gradients` (the forward allocation already contains
+  every saved tensor) instead of the old double-counting sum.
+- **External input always counted in the backward peak** — autograd retains the
+  model's external input for the first layer's backward, so it is resident in
+  the backward simulation regardless of `include_input_in_peak`, which now
+  affects only `activations_forward`.
+
+### Changed
+
+- **Packaging: PEP 639 license table** — replaced the deprecated list-form
+  `license-files = ["LICENSE"]` (rejected by hatchling >= 1.29) with the
+  `[project.license-files]` table, and fixed TOML ordering so `requires-python`
+  and `dependencies` stay under `[project]` (a dotted subtable header would
+  otherwise capture every subsequent key).
 
 ## [0.2.0] - 2026-08-20
 
