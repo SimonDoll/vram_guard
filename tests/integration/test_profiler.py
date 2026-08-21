@@ -253,8 +253,10 @@ class TestProfileBackwardMode:
 
         The old ``gradient_checkpointing=True`` validation rejected this
         combination; the real checkpoint runs inside the CPU estimate and
-        shadows its segment's saves, so it measures correctly (720 B for the
-        checkpointed fixture, after CPU storage dedup).
+        shadows its segment's saves, so it measures correctly. The value must
+        match the meta estimate (800 B: input 80 + stem weight 400 + boundary
+        80 + segment output saved by head 160 + head weight 80) — both
+        estimators deduplicate by storage identity, so CPU and meta agree.
         """
         config = ProfileConfig(
             model_factory="tests._fixtures:build_checkpointed_model",
@@ -264,7 +266,7 @@ class TestProfileBackwardMode:
             backward_mode="cpu",
         )
         report: Report = profile(config)
-        assert report.breakdown.activations_backward == 720
+        assert report.breakdown.activations_backward == 800
         assert report.breakdown.activations_backward_pct == 5
 
     def test_unknown_backward_mode_raises(self, simple_model_batch_schema: BatchSchema) -> None:
