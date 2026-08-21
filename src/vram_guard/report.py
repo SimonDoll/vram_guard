@@ -104,6 +104,8 @@ def _format_markdown(report: Report) -> str:
         rows.append(("Backward Peak", _format_memory_cell(b.backward_peak)))
     if b.master_weights > 0:
         rows.append(("Master Weights", _format_memory_cell(b.master_weights)))
+    if b.platform_overhead > 0:
+        rows.append(("Platform Overhead", _format_memory_cell(b.platform_overhead)))
     if b.flops is not None:
         rows.append(("FLOPs", _format_flops_cell(b.flops)))
     rows.append(("**Total**", _format_memory_cell(b.total)))
@@ -129,8 +131,10 @@ def _format_markdown(report: Report) -> str:
 
     notes = list(report.notes)
     notes.append(
-        "Realistic Peak is phase-based (max(forward activations, backward phase, optimizer step intermediates)). "
-        "Actual GPU VRAM may be higher due to CUDA context, memory fragmentation, or cuDNN/NCCL workspace buffers."
+        "Realistic Peak is phase-based (max(forward activations, backward phase, optimizer step intermediates)) "
+        "plus the configured platform-overhead padding (Platform Overhead row). "
+        "Actual GPU VRAM may still be higher due to memory fragmentation or unmodeled workspace buffers; "
+        "raise --platform-overhead / platform_overhead_bytes to add headroom."
     )
 
     lines.append("")
@@ -150,6 +154,7 @@ def _format_json(report: Report) -> str:
         "optimizer_intermediates": b.optimizer_intermediates,
         "activations_forward": b.activations_forward,
         "master_weights": b.master_weights,
+        "platform_overhead": b.platform_overhead,
         "total": b.total,
         "peak_estimate": b.peak_estimate,
     }
@@ -160,6 +165,7 @@ def _format_json(report: Report) -> str:
         "optimizer_intermediates": human_readable_bytes(b.optimizer_intermediates),
         "activations_forward": human_readable_bytes(b.activations_forward),
         "master_weights": human_readable_bytes(b.master_weights),
+        "platform_overhead": human_readable_bytes(b.platform_overhead),
         "total": human_readable_bytes(b.total),
         "peak_estimate": human_readable_bytes(b.peak_estimate),
     }
@@ -187,8 +193,10 @@ def _format_json(report: Report) -> str:
 
     notes = list(report.notes)
     notes.append(
-        "Realistic Peak is phase-based (max(forward activations, backward phase, optimizer step intermediates)). "
-        "Actual GPU VRAM may be higher due to CUDA context, memory fragmentation, or cuDNN/NCCL workspace buffers."
+        "Realistic Peak is phase-based (max(forward activations, backward phase, optimizer step intermediates)) "
+        "plus the configured platform-overhead padding (Platform Overhead row). "
+        "Actual GPU VRAM may still be higher due to memory fragmentation or unmodeled workspace buffers; "
+        "raise --platform-overhead / platform_overhead_bytes to add headroom."
     )
 
     payload = {

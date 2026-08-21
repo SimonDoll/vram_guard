@@ -1,6 +1,13 @@
 """Core data types for vram_guard.
 
 This module defines the dataclasses used throughout the package.
+
+``MemoryBreakdown.peak_estimate`` carries an optional platform-overhead
+padding (``platform_overhead_bytes`` in :class:`ProfileConfig`) that models
+the always-resident per-device workspace real training runs allocate on top
+of the model components (e.g. the ~158-215 MiB hipBLASLt workspace measured
+on ROCm, or CUDA context on NVIDIA). It is additive with a 256 MiB default
+and configurable per platform.
 """
 
 from __future__ import annotations
@@ -52,6 +59,11 @@ class ProfileConfig:
     backward_mode: str = "meta"
     per_layer: bool = False
     include_input_in_peak: bool = False
+    no_flash_attn: bool = False
+    # Padding added to peak_estimate for the always-resident per-device
+    # platform workspace (measured ~158-215 MiB ROCm hipBLASLt; CUDA context
+    # on NVIDIA). Configurable per platform; 0 disables it.
+    platform_overhead_bytes: int = 256 * 1024**2
 
 
 @dataclass(frozen=True)
@@ -75,6 +87,10 @@ class MemoryBreakdown:
     world_size: int = 1
     per_layer_memory: dict[str, int] | None = None
     backward_peak: int | None = None
+    # Always-resident per-device platform workspace padding (see
+    # ProfileConfig.platform_overhead_bytes). Included in peak_estimate only;
+    # total stays the pure model-component sum.
+    platform_overhead: int = 0
 
     @property
     def total(self) -> int:
@@ -111,7 +127,11 @@ class MemoryBreakdown:
         those plus the accumulated gradients.
 
         These phases do not peak simultaneously, so this is never larger than
-        :attr:`total`.
+        :attr:`total` unless a platform-overhead padding
+        (:attr:`platform_overhead`) is configured — the padding models the
+        always-resident per-device workspace (CUDA context, kernel workspaces)
+        that is not a model component, so it is added on top of the phase
+        model and can push the peak above the pure component sum.
         """
         backward_term = (
             self.backward_peak if self.backward_peak is not None else self.activations_forward + self.gradients
@@ -125,6 +145,7 @@ class MemoryBreakdown:
                 backward_term,
                 self.gradients + self.optimizer_intermediates,
             )
+            + self.platform_overhead
         )
 
     @property

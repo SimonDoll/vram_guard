@@ -212,3 +212,51 @@ class TestMemoryBreakdown:
         # backward_peak == 0 contributes nothing; optimizer phase drives peak.
         expected = 100 + 10 + 200 + 300
         assert bd.peak_estimate == expected
+
+    def test_peak_estimate_includes_platform_overhead(self) -> None:
+        # The padding term is additive on top of the phase model: it models
+        # the always-resident platform workspace (measured ~158-215 MiB
+        # ROCm hipBLASLt) that the component sum cannot express.
+        bd = MemoryBreakdown(
+            parameters=100,
+            gradients=200,
+            optimizer_states=200,
+            optimizer_intermediates=100,
+            activations_forward=50,
+            activations_backward=50,
+            master_weights=10,
+            platform_overhead=256 * 1024**2,
+        )
+        assert bd.peak_estimate == 100 + 10 + 200 + 300 + 256 * 1024**2
+
+    def test_total_excludes_platform_overhead(self) -> None:
+        # total stays the pure model-component worst-case sum; the padding is
+        # a peak-only allowance, so docs must cite peak_estimate for it.
+        bd = MemoryBreakdown(
+            parameters=100,
+            gradients=200,
+            optimizer_states=200,
+            optimizer_intermediates=100,
+            activations_forward=50,
+            activations_backward=50,
+            master_weights=10,
+            platform_overhead=512,
+        )
+        assert bd.total == 100 + 200 + 200 + 100 + 50 + 50 + 10
+        # peak = static (310) + max(forward 50, backward 250, step 300) + padding.
+        assert bd.peak_estimate == 100 + 10 + 200 + 300 + 512
+
+    def test_peak_estimate_with_padding_can_exceed_total(self) -> None:
+        # With the padding active the peak is no longer bounded by total —
+        # the padding models per-device platform overhead (CUDA context,
+        # kernel workspaces) that is not a model component. This is the
+        # documented semantic change; total remains the pure component sum.
+        bd = MemoryBreakdown(
+            parameters=100,
+            gradients=100,
+            optimizer_states=200,
+            platform_overhead=10_000,
+        )
+        assert bd.total == 400
+        assert bd.peak_estimate == 400 + 10_000
+        assert bd.peak_estimate > bd.total

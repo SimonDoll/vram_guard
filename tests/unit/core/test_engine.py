@@ -96,15 +96,21 @@ def test_optimizer_intermediate_memory_values() -> None:
         model = nn.Linear(10, 20)
 
     # Linear(10, 20) has 220 trainable elements.
-    # Adam/AdamW materialize transient update/denominator/bias-correction/step-size
-    # buffers during the step, modeled as 2x gradient = 8 bytes per element = 1760 B.
-    assert optimizer_intermediate_memory(model, optimizer="adamw") == 1760
-    assert optimizer_intermediate_memory(model, optimizer="adam") == 1760
+    # adamw/adam: measured step transient is exactly 1.0x gradients (one
+    # denominator sqrt temp, artifacts/gpu/opt-transients.json) = 4 B/elem = 880 B.
+    assert optimizer_intermediate_memory(model, optimizer="adamw") == 880
+    assert optimizer_intermediate_memory(model, optimizer="adam") == 880
+    # adamw_8bit: unmeasured on the GPU — kept at the historical 2x estimate
+    # (8 B/elem), conservative.
     assert optimizer_intermediate_memory(model, optimizer="adamw_8bit") == 1760
-    # LION has a single momentum state and no bias correction: 1x gradient = 4 B/elem.
+    # LION: unmeasured (torch.optim.Lion absent from the measuring build),
+    # kept at 1x gradient = 4 B/elem, conservative.
     assert optimizer_intermediate_memory(model, optimizer="lion") == 880
+    # SGD: measured in-place momentum update, 0 transient.
     assert optimizer_intermediate_memory(model, optimizer="sgd") == 0
-    assert optimizer_intermediate_memory(model, optimizer="adafactor") == 0
+    # Adafactor: measured 0.9403x, rounded UP to 1.0x (the factor must never
+    # round below the measured transient) = 4 B/elem.
+    assert optimizer_intermediate_memory(model, optimizer="adafactor") == 880
 
 
 # ---------------------------------------------------------------------------
@@ -120,7 +126,30 @@ def test_memory_breakdown_exact_values() -> None:
     assert bd.gradients == 880
     assert bd.optimizer_states == 1760
     assert bd.activations_forward == 0
-    assert bd.total == 880 + 880 + 1760 + 1760 + 0
+    assert bd.total == 880 + 880 + 1760 + 880 + 0
+
+
+def test_optimizer_intermediates_vit_b8_scale_matches_measured() -> None:
+    # ViTForImageClassification(ViTConfig(num_labels=1000)) has 86,464,512
+    # trainable elements (demo GPU: params ~330 MiB, grads ~346 MB). The
+    # measured adamw step transient on RX 9070 XT / torch 2.13.0+rocm7.1 is
+    # exactly 1.0000x gradients (artifacts/gpu/opt-transients.json), so the
+    # intermediates drop from the old 2x heuristic (~660 MB) to ~330 MB and
+    # the step term (gradients + optimizer_intermediates) lands within 20% of
+    # the measured ViT b8 step delta (703,257,088 B).
+    with init_meta_weights():
+        model = nn.Linear(6143, 14073)  # 86,464,512 trainable elements
+    grads = gradient_memory(model)
+    assert grads == 86_464_512 * 4
+
+    intermediates = optimizer_intermediate_memory(model, optimizer="adamw")
+    assert intermediates == grads  # 1.0x measured factor
+    assert intermediates == 345_858_048  # ~330 MB, down from ~660 MB at 2x
+
+    step_term = grads + intermediates
+    measured_step_delta = 703_257_088
+    assert step_term <= measured_step_delta * 1.2
+    assert step_term >= measured_step_delta * 0.8
 
 
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
@@ -287,7 +316,7 @@ def test_memory_breakdown_master_weights_stored_precision_mode() -> None:
     assert bd.gradients == 880
     assert bd.master_weights == 880
     assert bd.optimizer_states == 1760
-    assert bd.total == 440 + 880 + 1760 + 1760 + 880
+    assert bd.total == 440 + 880 + 1760 + 880 + 880
 
 
 def test_memory_breakdown_fp32_dtype_same_as_no_dtype() -> None:

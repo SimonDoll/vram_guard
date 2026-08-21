@@ -100,6 +100,23 @@ The tensors autograd saves for the backward pass. Measured by `estimate_saved_te
 
 `activations_backward` is the deduplicated saved-tensor footprint: aliased views of the same storage are counted once, by storage identity (`id(t.untyped_storage())`). Parameter and buffer storages are excluded: autograd saves weights and running statistics for the backward pass, but they are always-resident static memory counted by the `parameters` / `optimizer_states` components, so folding them into the activation footprint would double-count. It is still not the backward-pass peak: during the backward pass, activations are freed layer by layer while gradients accumulate, so they do not all coexist at full size. The backward peak is simulated separately (see below).
 
+### Attention kernel accounting
+
+Attention is the one place where what a training run *saves* for the backward pass depends on which kernel executes, not on the math. On a real GPU, `scaled_dot_product_attention` (SDPA) is a single fused op; on the meta device it runs the *math decomposition* — a sequence of ordinary primitives (matmul, `transpose`, `_safe_softmax`, `view`/`clone`), none of which carries the SDPA name. The `_safe_softmax` op is the SDPA signature in the dispatch trace: it only appears inside SDPA math decompositions (`torch.softmax` never dispatches it).
+
+The kernel choice changes what is saved:
+
+- **Math path** (`SDPBackend.MATH`, and any execution of the math decomposition): the softmax output — the `[B, H, N, N]` attention-probability matrix — is genuinely *saved* for the backward pass, because the softmax gradient needs it.
+- **Flash / memory-efficient kernels** (modern GPUs): the kernel *recomputes* the attention matrix in backward instead of saving it. The saving is one `[B, H, N, N]` float32 matrix per attention head per layer.
+
+vram_guard detects SDPA ops in the dispatch trace — ops whose name starts with `_scaled_dot_product` (the fused flash/mem-efficient kernel variants, including `_scaled_dot_product_flash_attention_for_cpu`) or that are exactly `_safe_softmax` (the meta/math signature) — and models the attention matrix as **recomputed by default**, matching what the flash/mem-efficient kernel does on a real GPU. The marked storages are excluded from the tracker's saved-tensor pin (they do not inflate `activations_forward`) and from the meta saved-tensor estimate (they do not inflate `activations_backward` / `backward_peak`).
+
+Pass `--no-flash-attn` (`ProfileConfig.no_flash_attn=True`) to force the conservative math-path counting — the matrix is counted as saved — for unknown or old targets where flash/mem-efficient eligibility cannot be assumed. The flag is only meaningful with `backward_mode="meta"`: `estimate_saved_tensors_cpu` measures real saves and has no recompute assumption, so combining the flag with `"cpu"` is an error.
+
+Manual attention (matmul + `softmax`) never matches the SDPA detection: `torch.softmax` does not dispatch `_safe_softmax`, so the matrix is always counted as saved — which is correct, because a manual implementation genuinely saves it.
+
+The report surfaces the assumption: `TraceLivenessTracker.used_sdpa_recompute` is True and `sdpa_notes` names the affected ops when any SDPA op ran in recompute mode; the report then carries a consolidated note ("scaled_dot_product_attention: the [B,H,N,N] attention-probability matrix is modeled as recomputed in backward (flash/mem-efficient kernel assumption), not counted as saved. Pass --no-flash-attn to force the conservative math-path counting."). With the flag set, the note instead reads "Conservative SDPA accounting active (--no-flash-attn): ... counted as saved for backward (math-path semantics)."
+
 ### Backward peak (non-uniform layers)
 
 The backward pass runs in reverse execution order. Each step frees one layer's saved tensors and produces that layer's gradient; gradients produced by earlier steps persist until the optimizer step. The peak coexistence of remaining resident tensors plus accumulated gradients depends on the *ordering* of layer sizes.
@@ -120,7 +137,21 @@ All saved tensors coexist at the backward start, so the peak is at least the sav
 
 ### Optimizer intermediates
 
-Temporary buffers allocated during the optimizer update step (e.g. gradient casts, update step temporaries). Equal to 8 bytes per trainable element for `adam`, `adamw`, and `adamw_8bit`, 4 bytes per trainable element for `lion`, and 0 for `sgd` and `adafactor`.
+Temporary buffers allocated during the optimizer update step on top of the
+resident gradients. The per-element factors are calibrated from GPU measurement
+(`artifacts/gpu/opt-transients.json`, RX 9070 XT / ROCm 7.1 / torch
+2.13.0+rocm7.1, byte-exact across two runs):
+
+- `adam` / `adamw`: **4 B/elem** — measured 1.0x gradients (one denominator
+  `sqrt` temp for the non-fused and foreach paths; the fused kernel allocates
+  none and is not modeled separately).
+- `adafactor`: **4 B/elem** — measured 0.9403x, rounded up to 1.0x so the
+  estimate never falls below the measured transient.
+- `lion`: **4 B/elem** — unmeasured on the calibration GPU
+  (`torch.optim.Lion` is absent from the torch 2.13 rocm build); kept
+  conservative.
+- `adamw_8bit`: **8 B/elem** — unmeasured; kept conservative.
+- `sgd`: **0 B/elem** — measured in-place momentum update (transient 0).
 
 ### Total & Realistic Peak
 
@@ -144,6 +175,7 @@ peak_estimate = (
         backward_peak if backward_peak is not None else activations_forward + gradients,
         gradients + optimizer_intermediates,
     )
+    + platform_overhead
 )
 ```
 
@@ -153,7 +185,13 @@ peak_estimate = (
 - the backward phase: the liveness-simulated `backward_peak` when available; otherwise `activations_forward + gradients` (the forward allocation already contains every saved tensor, and the backward phase can at most hold those plus the accumulated gradients),
 - the optimizer phase: gradients plus optimizer update-step temporaries (`gradients + optimizer_intermediates`).
 
-Actual GPU VRAM may be slightly higher due to CUDA context (~500 MB), memory fragmentation, or cuDNN/NCCL workspace buffers.
+#### Platform overhead padding
+
+Real GPUs hold an always-resident per-device workspace that is not a model component: on ROCm this is the hipBLASLt kernel workspace (~158-215 MiB, measured on an RX 9070 XT / ROCm 7.1 — a live allocation held by the hipBLASLt handle that `empty_cache()` cannot free), and on NVIDIA the CUDA context plays the same role. The workspace sits inside the measured steady-state base on a real GPU, so an estimate that omits it under-predicts the real peak on exactly the models whose components are otherwise exact (see [Real-world accuracy](#real-world-accuracy)).
+
+`ProfileConfig.platform_overhead_bytes` (default 256 MiB; CLI `--platform-overhead`, accepting binary sizes like `--platform-overhead 128MiB`; `0` disables it) models this per-device workspace. The padding is added to `peak_estimate` only — it is exposed as `MemoryBreakdown.platform_overhead` and as a "Platform Overhead" row in the markdown report (and `platform_overhead` in JSON) whenever it is nonzero, but `total` stays the pure model-component sum, so with the padding active `peak_estimate` can exceed `total`. It scales per-rank (`cluster_peak_estimate = peak_estimate * world_size`): every rank owns its own workspace.
+
+The default 256 MiB is a conservative round-up of the measured workspace and covers the worst observed gap with margin (the largest under-prediction with the padding disabled was ViT b8 meta at ~223 MiB); the GPU-validated matrix never under-predicts with it. Tune it per platform — `--platform-overhead 0` on a backend with no workspace, a larger value where drivers reserve more. Actual GPU VRAM may still be slightly higher than `peak_estimate` due to memory fragmentation or unmodeled workspace buffers; `--platform-overhead` is the headroom knob.
 
 ### Distributed sharding
 
@@ -173,19 +211,47 @@ FLOPs are a bonus metric, not memory. They are counted during the forward pass v
 
 ## Worked example
 
-A model with 964 B of float32 parameters that are all trainable, profiled with AdamW and meta backward mode:
+A model with 964 B of float32 parameters that are all trainable, profiled with AdamW and meta backward mode (default settings, including the 256 MiB platform-overhead padding):
 
 | Component | Bytes | Derivation |
 |-----------|-------|------------|
 | Parameters | 964 | 241 elements × 4 B |
 | Gradients | 964 | same, all trainable |
 | Optimizer States | 1,928 | 8 B × 241 elements |
-| Optimizer Intermediates | 1,928 | 8 B × 241 elements |
+| Optimizer Intermediates | 964 | 4 B × 241 elements (measured 1.0x grads) |
 | Activations (Forward) | 320 | measured by hooks |
 | Activations (Backward) | 240 | meta estimate, ±15% |
 | Backward Peak | 964 | simulated |
-| **Total** | 6,344 | worst-case sum |
-| **Realistic Peak** | 5,784 | phase-based max |
+| Platform Overhead | 268,435,456 | default 256 MiB padding, peak only |
+| **Total** | 5,380 | worst-case sum (padding excluded) |
+| **Realistic Peak** | 268,440,276 | phase-based max + 256 MiB padding |
+
+The padding is what the CLI prints by default; pass `--platform-overhead 0` to drop it (peak back to 4,820 B).
+
+## Real-world accuracy
+
+The estimate is validated against real GPU training runs on an AMD Radeon RX 9070 XT (15.9 GB, ROCm 7.1, torch 2.13.0+rocm7.1) with two real Hugging Face models — ViT-b/16 (86.6M parameters, 224²) and DETR (ResNet50 backbone + transformer, 41.4M parameters, 800²), AdamW fp32, batch sizes 1 and 8, in both backward modes. The measurement protocol reads steady-state per-phase deltas in a fresh process after optimizer warmup; `pct` is `(peak_estimate - abs_peak) / peak_estimate`, positive when the estimate is above the measured steady-state peak. Full evidence: `artifacts/gpu/summary.md`.
+
+| Config | Pre-fix | After fixes, no padding | After fixes + 256 MiB padding |
+|---|---:|---:|---:|
+| ViT b1 (meta) | +9.7% | -9.4% | **+5.2%** |
+| ViT b1 (cpu) | +9.7% | -9.4% | **+5.2%** |
+| ViT b8 (meta) | +16.6% | -10.3% | **+1.5%** |
+| ViT b8 (cpu) | +14.2% | -8.7% | **+3.8%** |
+| DETR b1 (meta) | +35.5% | +6.5% | **+17.3%** |
+| DETR b1 (cpu) | +35.5% | +10.5% | **+20.4%** |
+| DETR b8 (meta) | +26.8% | +13.8% | **+15.6%** |
+| DETR b8 (cpu) | +26.8% | +17.6% | **+19.2%** |
+
+The documented tolerance band: **on these real-world models the estimate with the default padding over-predicts the measured steady-state peak by roughly +1% to +20%, and it never under-predicts in the tested matrix.** With the padding disabled, the platform workspace (~150-200 MiB on ROCm) is not modeled and ViT-sized peaks can under-predict by up to ~10% (the worst case, ViT b8 meta at -10.3%).
+
+Interpretation:
+
+- **DETR b1 carries the padding's fixed cost.** Its measured peak is the smallest in the matrix (1.8 GB), so the 256 MiB padding alone contributes ~14 percentage points of over-prediction there. The padding is sized for the worst config (ViT b8's ~223 MiB unmodeled workspace gap); the binding acceptance — never under-predict — takes precedence over the soft per-config target.
+- **SDPA recompute** shrank the backward term on every config that runs SDPA (DETR b1 meta backward +23.6% → +19.2%, and the forward term dropped from +20.6% to +15.8% at DETR b8) — the demo HF ViT uses SDPA in this transformers build, so it benefits too (ViT b1 forward +16.2% → +2.0%).
+- **Calibrated transients** brought the optimizer step term to within -0.5% to -1.5% of the measured step delta on every config (it was +32-33% pre-fix).
+- **`backward_mode="cpu"` measures real saves and has no recompute assumption**, so DETR's cpu-mode backward keeps the attention matrix counted (+19.6% to +23.6%) — the documented trade-off of the meta-only recompute flag.
+- These figures describe the tested matrix on one GPU; other platforms can differ, which is why `--platform-overhead` and `--no-flash-attn` are configurable.
 
 ## Limitations
 

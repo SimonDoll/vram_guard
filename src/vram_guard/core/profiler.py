@@ -26,7 +26,13 @@ from vram_guard.capture import load_sample_input
 from vram_guard.core.backward import SavedTensorEstimate, estimate_saved_tensors_cpu, estimate_saved_tensors_meta
 from vram_guard.core.backward_peak import compute_backward_peak
 from vram_guard.core.checkpointing import GradientCheckpointingContext
-from vram_guard.core.config import ProfileConfig, validate_backward_mode, validate_output_format
+from vram_guard.core.config import (
+    ProfileConfig,
+    validate_backward_mode,
+    validate_no_flash_attn,
+    validate_output_format,
+    validate_platform_overhead,
+)
 from vram_guard.core.devices import ensure_model_on_meta, init_meta_weights
 from vram_guard.core.distributed import activation_shard_factors
 from vram_guard.core.engine import memory_breakdown, per_layer_gradient_memory
@@ -68,6 +74,8 @@ def profile(config: ProfileConfig) -> Report:
     # 1. Validate output format, backward mode, and input mode consistency.
     validate_output_format(config.output_format)
     validate_backward_mode(config.backward_mode)
+    validate_no_flash_attn(config.no_flash_attn, config.backward_mode)
+    validate_platform_overhead(config.platform_overhead_bytes)
     mp_dtype = _parse_mixed_precision(config.mixed_precision)
     if config.master_weights and mp_dtype is None:
         raise ValueError("master_weights=True requires mixed_precision (e.g. 'bf16' or 'fp16')")
@@ -83,7 +91,7 @@ def profile(config: ProfileConfig) -> Report:
         model = build_model(config.model_factory, config.config_path)
         ensure_model_on_meta(model)
 
-        tracker = TraceLivenessTracker()
+        tracker = TraceLivenessTracker(no_flash_attn=config.no_flash_attn)
         tracker.attach(model)
         flops = None
         flops_note: str | None = None
@@ -134,7 +142,10 @@ def profile(config: ProfileConfig) -> Report:
         if config.backward_mode == "meta":
             try:
                 estimate = estimate_saved_tensors_meta(
-                    model, inputs, disable_checkpointing=not config.detect_checkpointing
+                    model,
+                    inputs,
+                    disable_checkpointing=not config.detect_checkpointing,
+                    no_flash_attn=config.no_flash_attn,
                 )
                 backward_bytes = estimate.bytes_used
                 backward_pct = estimate.error_pct
@@ -216,6 +227,7 @@ def profile(config: ProfileConfig) -> Report:
         flops=flops,
         per_layer_memory=per_layer_mem,
         backward_peak=backward_peak,
+        platform_overhead=config.platform_overhead_bytes,
     )
 
     # 6. Format and return the report.
@@ -234,7 +246,21 @@ def profile(config: ProfileConfig) -> Report:
             "Gradient-checkpointing detection is disabled (--no-checkpoint-detection): "
             "torch.utils.checkpoint segments are accounted as if the model did not checkpoint."
         )
-    notes = [note for note in (flops_note, backward_note, checkpoint_note) if note]
+    sdpa_note: str | None = None
+    if config.no_flash_attn:
+        sdpa_note = (
+            "Conservative SDPA accounting active (--no-flash-attn): the [B,H,N,N] "
+            "attention-probability matrix of the scaled_dot_product_attention op "
+            "family is counted as saved for backward (math-path semantics)."
+        )
+    elif tracker.used_sdpa_recompute:
+        sdpa_note = (
+            "scaled_dot_product_attention: the [B,H,N,N] attention-probability matrix "
+            "is modeled as recomputed in backward (flash/mem-efficient kernel "
+            "assumption), not counted as saved. Pass --no-flash-attn to force the "
+            "conservative math-path counting."
+        )
+    notes = [note for note in (flops_note, backward_note, checkpoint_note, sdpa_note) if note]
     if tracker.used_conservative_fallback:
         notes.append(
             "Activation liveness handled uncertain dispatch (custom autograd "

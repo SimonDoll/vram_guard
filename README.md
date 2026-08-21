@@ -16,7 +16,9 @@ VRAM Guard builds your `nn.Module` on `torch.device("meta")`, runs a simulated f
 - **Gradient checkpointing** — detected automatically: if the model calls `torch.utils.checkpoint`, its segments are accounted with checkpoint-scope semantics — a checkpointed segment's transient internal activations count toward the forward peak and are released when the segment completes, while the retained boundary activation stays live. The backward saved-tensor estimate re-runs the model's forward under the real `torch.utils.checkpoint`, so the segment's internal saves are excluded there too — the savings show up in `Activations (Backward)`. Run with `--no-checkpoint-detection` to account the model as if it did not checkpoint, and compare the two runs to see the VRAM gained by gradient checkpointing.
 - **Distributed strategies** — DeepSpeed ZeRO-1/2/3 and FSDP via `--distributed-strategy` and `--world-size`.
 - **Quantization-aware accounting** — auto-detects int8, 4-bit, and fp8 parameters (bitsandbytes, AWQ, GPTQ) and counts them at their quantized size.
-- **GPU-validated estimates** — `uv run pytest --gpu` runs a real forward/backward/optimizer step on CUDA or ROCm and diffs the measured peak against the offline estimate.
+- **Kernel-aware attention accounting** — `scaled_dot_product_attention` ops are auto-detected in the dispatch trace and their `[B,H,N,N]` attention matrix is modeled as recomputed by the flash/mem-efficient kernel (matching real GPUs) instead of saved. `--no-flash-attn` forces the conservative math-path counting for unknown or old targets.
+- **Platform-overhead padding** — `--platform-overhead` models the always-resident per-device workspace (CUDA context / kernel workspaces; default 256 MiB) on top of the realistic peak.
+- **GPU-validated estimates** — `uv run pytest --gpu` runs a real forward/backward/optimizer step on CUDA or ROCm and diffs the measured peak against the offline estimate. On the validated ViT/DETR matrix (RX 9070 XT, ROCm 7.1) the estimate with the default padding over-predicts the measured steady-state peak by roughly +1% to +20% and never under-predicts; disabling the padding leaves ViT-sized peaks under-predicting by up to ~10% (unmodeled platform workspace).
 - **CI budget gate** — `vguard profile --max-peak 6GB` exits 1 when the estimated realistic peak VRAM exceeds the threshold, so CI fails on over-budget models.
 
 ## Where to go next
@@ -70,17 +72,22 @@ Output:
 | Parameters | 964 B (964.00 B) |
 | Gradients | 964 B (964.00 B) |
 | Optimizer States | 1,928 B (1.88 KB) |
-| Optimizer Intermediates | 1,928 B (1.88 KB) |
+| Optimizer Intermediates | 964 B (964.00 B) |
 | Activations (Forward) | 320 B (320.00 B) |
 | Activations (Backward) | 240 B (240.00 B) ±15% |
 | Backward Peak | 964 B (964.00 B) |
+| Platform Overhead | 268,435,456 B (256.00 MB) |
 | FLOPs | 880 (880.00 FLOPs) |
-| **Total** | 6,344 B (6.20 KB) |
-| **Realistic Peak** | 5,784 B (5.65 KB) |
+| **Total** | 5,380 B (5.25 KB) |
+| **Realistic Peak** | 268,440,276 B (256.00 MB) |
 
 ### Notes
-- Realistic Peak is phase-based (max(forward activations, backward phase, optimizer step intermediates)). Actual GPU VRAM may be higher due to CUDA context, memory fragmentation, or cuDNN/NCCL workspace buffers.
+- Realistic Peak is phase-based (max(forward activations, backward phase, optimizer step intermediates)) plus the configured platform-overhead padding (Platform Overhead row). Actual GPU VRAM may still be higher due to memory fragmentation or unmodeled workspace buffers; raise --platform-overhead / platform_overhead_bytes to add headroom.
 ```
+
+The Platform Overhead row models the always-resident per-device workspace
+(CUDA context / kernel workspaces, default 256 MiB); `--platform-overhead 0`
+disables it.
 
 JSON output:
 
@@ -91,7 +98,7 @@ vguard profile \
   --format json
 ```
 
-Add `--max-peak 6GB` to gate on the estimated realistic peak: the command exits 1 when the model exceeds the budget.
+Add `--max-peak 6GB` to gate on the estimated realistic peak: the command exits 1 when the model exceeds the budget. Add `--no-flash-attn` to force conservative SDPA accounting (count the attention matrix as saved) for unknown or old targets.
 
 ## Python API
 

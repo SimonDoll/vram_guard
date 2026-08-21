@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 import torch.utils.checkpoint
 
 
@@ -332,3 +333,45 @@ def build_multi_output_model(config_path: str | None = None) -> nn.Module:
     """
     del config_path  # unused
     return _MultiOutputConsumerModel()
+
+
+# ------------------------------------------------------------------
+#  SDPA attention — kernel-aware saved-tensor accounting
+# ------------------------------------------------------------------
+
+
+class _SdpaAttentionModel(nn.Module):
+    """One projection to stacked q/k/v, then a single SDPA call.
+
+    Fixture dims B=2, H=2, N=8, D=16 (fp32): the attention matrix
+    [2,2,8,8] is 256 elements = 1024 B — a unique byte value against the
+    2048-B q/k/v views and the 6144-B qkv projection output, so any
+    recompute-vs-saved delta of exactly 1024 B identifies the matrix.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.proj = nn.Linear(16, 96)  # stacked q,k,v: B*N*H*D*3
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        Bn, Nn, _ = x.shape
+        qkv = self.proj(x)  # (2,8,96) = 6144 B
+        q, k, v = qkv.chunk(3, dim=-1)  # views of the qkv storage
+        q = q.view(Bn, Nn, 2, 16).transpose(1, 2)  # (2,2,8,16) views
+        k = k.view(Bn, Nn, 2, 16).transpose(1, 2)
+        v = v.view(Bn, Nn, 2, 16).transpose(1, 2)
+        return F.scaled_dot_product_attention(q, k, v)  # (2,2,8,16) = 2048 B
+
+
+def build_sdpa_attention_model(config_path: str | None = None) -> nn.Module:
+    """Return a model whose forward calls ``F.scaled_dot_product_attention``.
+
+    Expects a ``(2, 8, 16)`` fp32 input. The [B,H,N,N] attention matrix is
+    modeled as recomputed by default (flash/mem-efficient kernel assumption)
+    and counted as saved under ``no_flash_attn=True`` — a 1024-B delta.
+
+    The *config_path* argument is accepted for signature compatibility with
+    :func:`vram_guard.builder.build_model` but is ignored.
+    """
+    del config_path  # unused
+    return _SdpaAttentionModel()

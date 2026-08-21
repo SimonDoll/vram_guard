@@ -695,8 +695,8 @@ class TestProfileSinglePass:
         created: list[TraceLivenessTracker] = []
 
         class RecordingTracker(TraceLivenessTracker):
-            def __init__(self) -> None:
-                super().__init__()
+            def __init__(self, no_flash_attn: bool = False) -> None:
+                super().__init__(no_flash_attn=no_flash_attn)
                 created.append(self)
 
         monkeypatch.setattr(profiler_module, "TraceLivenessTracker", RecordingTracker)
@@ -859,3 +859,79 @@ class TestProfileIncludeInputInPeak:
         assert with_input_backward_peak is not None
         assert with_input_report.breakdown.activations_forward == default_report.breakdown.activations_forward + 80
         assert with_input_backward_peak == default_backward_peak
+
+
+# ------------------------------------------------------------------
+# no_flash_attn — SDPA attention-matrix recompute vs conservative counting
+# ------------------------------------------------------------------
+
+
+class TestProfileNoFlashAttn:
+    """``no_flash_attn`` switches SDPA saved-tensor accounting between the
+    flash/mem-efficient recompute assumption (default) and the conservative
+    math-path counting (pre-fix behavior).
+
+    The fixture's attention matrix [2,2,8,8] fp32 is exactly 1024 B, so the
+    flag's effect is a deterministic 1024-B delta in both the forward peak
+    and the saved-tensor estimate.
+    """
+
+    @staticmethod
+    def _config(
+        *,
+        no_flash_attn: bool = False,
+        backward_mode: str = "meta",
+    ) -> ProfileConfig:
+        return ProfileConfig(
+            model_factory="tests._fixtures:build_sdpa_attention_model",
+            batch_schema=create_batch_schema(shape=[2, 8, 16], dtype="float32"),
+            optimizer="adamw",
+            output_format="markdown",
+            no_flash_attn=no_flash_attn,
+            backward_mode=backward_mode,
+        )
+
+    def test_default_recompute_excludes_attention_matrix(self) -> None:
+        """Default (no_flash_attn=False): the matrix is recomputed, not saved.
+
+        Saved set = x (1024) + q/k/v bmm copies (6144) = 7168 B; the
+        [B,H,N,N] matrix (1024 B) is excluded. The report names the SDPA
+        recompute assumption and the --no-flash-attn escape hatch.
+        """
+        report: Report = profile(self._config())
+        assert report.breakdown.activations_backward == 7168
+        assert report.breakdown.activations_forward == 16384
+        assert any("scaled_dot_product_attention" in note for note in report.notes)
+        assert any("--no-flash-attn" in note for note in report.notes)
+
+    def test_no_flash_attn_restores_pre_fix_counting(self) -> None:
+        """no_flash_attn=True: the matrix is counted as saved (pre-fix behavior).
+
+        Saved set = x (1024) + q/k/v bmm copies (6144) + matrix (1024) =
+        8192 B; the forward peak grows by the same 1024 B. The report names
+        the conservative math-path assumption.
+        """
+        report: Report = profile(self._config(no_flash_attn=True))
+        assert report.breakdown.activations_backward == 8192
+        assert report.breakdown.activations_forward == 17408
+        assert any("Conservative SDPA accounting active" in note for note in report.notes)
+        assert any("--no-flash-attn" in note for note in report.notes)
+
+    def test_flag_delta_is_exactly_the_attention_matrix(self) -> None:
+        """Both flag states differ by exactly the 1024-B attention matrix."""
+        default = profile(self._config())
+        conservative = profile(self._config(no_flash_attn=True))
+        assert conservative.breakdown.activations_backward == default.breakdown.activations_backward + 1024
+        assert conservative.breakdown.activations_forward == default.breakdown.activations_forward + 1024
+
+    def test_no_flash_attn_with_cpu_backward_mode_raises(self) -> None:
+        """The flag is meaningless with backward_mode='cpu' (real kernels decide
+        what is saved) — the combination must raise, never silently no-op."""
+        with pytest.raises(ValueError, match="no_flash_attn=True requires backward_mode='meta'"):
+            profile(self._config(no_flash_attn=True, backward_mode="cpu"))
+
+    def test_cpu_backward_mode_without_flag_succeeds(self) -> None:
+        """backward_mode='cpu' without the flag is unaffected."""
+        report: Report = profile(self._config(backward_mode="cpu"))
+        assert report.breakdown.activations_backward > 0
+        assert report.formatted_output is not None

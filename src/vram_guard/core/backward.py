@@ -18,10 +18,52 @@ from typing import Any
 import torch
 import torch.nn as nn
 import torch.utils.checkpoint
+from torch.utils._python_dispatch import TorchDispatchMode
 from torch.utils.hooks import RemovableHandle
 
 _META_ERROR_PCT = 15
 _CPU_ERROR_PCT = 5
+
+
+class _SdpaRecomputeMarker(TorchDispatchMode):
+    """Live-mark SDPA attention-matrix storages for the saved-tensor estimate.
+
+    On the meta device an SDPA call decomposes into the math primitives
+    (bmm / ``_safe_softmax`` / bmm).  The ``_safe_softmax`` op is the
+    SDPA-math signature: its input (the qk^T product) and output (the
+    ``[B,H,N,N]`` attention-probability matrix) are exactly what a flash /
+    mem-efficient kernel recomputes in backward.  Input storages are marked
+    before the op runs (the qk save fires inside its dispatch); output
+    storages are marked after (the matrix save fires when the following bmm
+    dispatches).  ``no_flash_attn=True`` disables the marking so the matrix
+    is counted (the pre-fix behavior).
+    """
+
+    def __init__(self, no_flash_attn: bool) -> None:
+        super().__init__()
+        self.no_flash_attn = no_flash_attn
+        self.recompute_storages: set[int] = set()
+
+    def __torch_dispatch__(
+        self, func: Any, types: tuple[type, ...], args: tuple[Any, ...] = (), kwargs: dict[str, Any] | None = None
+    ) -> Any:
+        kwargs = kwargs or {}
+        base_name = func.__name__.split(".", 1)[0]
+        active = base_name == "_safe_softmax" and not self.no_flash_attn and _args_on_meta(args)
+        if active:
+            for arg in args:
+                if isinstance(arg, torch.Tensor):
+                    self.recompute_storages.add(id(arg.untyped_storage()))
+        result = func(*args, **kwargs)
+        if active:
+            for tensor in _iter_output_tensors(result):
+                self.recompute_storages.add(id(tensor.untyped_storage()))
+        return result
+
+
+def _args_on_meta(args: tuple[Any, ...]) -> bool:
+    """True when any tensor argument of *args* lives on the meta device."""
+    return any(isinstance(arg, torch.Tensor) and arg.device.type == "meta" for arg in args)
 
 
 @dataclass(frozen=True)
@@ -39,7 +81,7 @@ class SavedTensorEstimate:
 
 
 def estimate_saved_tensors_meta(
-    model: nn.Module, inputs: Any, *, disable_checkpointing: bool = False
+    model: nn.Module, inputs: Any, *, disable_checkpointing: bool = False, no_flash_attn: bool = False
 ) -> SavedTensorEstimate:
     """Estimate saved-tensor memory on the meta device.
 
@@ -82,12 +124,24 @@ def estimate_saved_tensors_meta(
     (every internal saved tensor counted).  This supports comparing the two
     to quantify the VRAM gained by checkpointing.
 
+    SDPA recompute awareness: flash / mem-efficient SDPA kernels recompute the
+    ``[B,H,N,N]`` attention matrix in backward, but on the meta device the op
+    decomposes into the math primitives (bmm / ``_safe_softmax`` / bmm) which
+    save it.  By default (*no_flash_attn* False) the estimate applies the
+    no-GPU modern-GPU assumption and drops the ``_safe_softmax`` input/output
+    storages (the qk^T product and the attention matrix) from the count —
+    matching what a real flash/mem-efficient kernel keeps resident.  Set
+    *no_flash_attn* True to restore the pre-fix behavior and count them.
+
     Args:
         model: A model whose parameters and buffers live on the meta device.
         inputs: Reconstructed inputs (meta tensors). Non-tensor leaves are
             ignored for the purpose of setting ``requires_grad``.
         disable_checkpointing: When True, run the forward with checkpoint
             calls neutralized (see above).
+        no_flash_attn: When True, count the SDPA attention matrix as saved
+            (math-path semantics); when False (default), model flash /
+            mem-efficient kernels that recompute it.
 
     Returns:
         A :class:`SavedTensorEstimate` with the meta-device heuristic.
@@ -98,6 +152,7 @@ def estimate_saved_tensors_meta(
     seen_storages: set[int] = set()
     active_stack: list[str] = []
     handles: list[RemovableHandle] = []
+    sdpa_marker = _SdpaRecomputeMarker(no_flash_attn)
     module_name = {id(module): name for name, module in model.named_modules() if len(list(module.children())) == 0}
     # Parameter and buffer storages are always-resident static memory counted
     # separately by the breakdown (parameters / optimizer states), so the
@@ -118,6 +173,11 @@ def estimate_saved_tensors_meta(
     def pack_hook(tensor: torch.Tensor) -> torch.Tensor:
         nonlocal total_bytes
         storage_id = id(tensor.untyped_storage())
+        # SDPA attention matrices modeled as recomputed are not saved for
+        # backward: the flash/mem-efficient kernel recomputes them, so they
+        # must not be counted in the saved-tensor footprint.
+        if storage_id in sdpa_marker.recompute_storages:
+            return tensor
         if storage_id not in seen_storages and storage_id not in static_tids:
             seen_storages.add(storage_id)
             size = tensor.numel() * tensor.element_size()
@@ -148,13 +208,13 @@ def estimate_saved_tensors_meta(
             torch.utils.checkpoint.checkpoint = _noop_checkpoint
             torch.utils.checkpoint.checkpoint_sequential = _noop_checkpoint_sequential
             try:
-                with torch.autograd.graph.saved_tensors_hooks(pack_hook, unpack_hook):
+                with torch.autograd.graph.saved_tensors_hooks(pack_hook, unpack_hook), sdpa_marker:
                     _run_forward(model, grad_inputs)
             finally:
                 torch.utils.checkpoint.checkpoint = original_checkpoint
                 torch.utils.checkpoint.checkpoint_sequential = original_checkpoint_sequential
         else:
-            with torch.autograd.graph.saved_tensors_hooks(pack_hook, unpack_hook):
+            with torch.autograd.graph.saved_tensors_hooks(pack_hook, unpack_hook), sdpa_marker:
                 _run_forward(model, grad_inputs)
     finally:
         for handle in handles:

@@ -40,6 +40,18 @@ Conservative non-negotiables (never under-predict)
 - In-place / custom / unsupported ops never silently lower the estimate: the
   affected storages are retained conservatively and a note is recorded in
   :attr:`conservative_notes`, with :attr:`used_conservative_fallback` set.
+
+SDPA recompute awareness
+------------------------
+Flash / mem-efficient SDPA kernels recompute the ``[B,H,N,N]`` attention
+matrix in backward; the math decomposition saves it.  The tracker models SDPA
+as recomputed by default (the no-GPU modern-GPU assumption, and the actual
+behavior of fused kernel ops like ``_scaled_dot_product_flash_attention_for_cpu``),
+so the attention-probability matrix is excluded from the saved-tensor pin
+(:attr:`used_sdpa_recompute` + :attr:`sdpa_notes` report the assumption).
+Forced math paths (``sdpa_kernel(SDPBackend.MATH)`` on a real device) and
+``no_flash_attn=True`` keep counting the matrix.  Manual attention
+(matmul + softmax) never matches an SDPA op and always counts it.
 """
 
 from __future__ import annotations
@@ -219,6 +231,20 @@ def _storage_key(t: torch.Tensor) -> int:
     return id(t.untyped_storage())
 
 
+def _args_are_meta(args: tuple[Any, ...]) -> bool:
+    """True when any tensor argument of *args* lives on the meta device."""
+    return any(isinstance(a, torch.Tensor) and a.device.type == "meta" for a in args)
+
+
+#: Note appended when an SDPA op runs in recompute mode (the attention matrix
+#: is modeled as recomputed by the flash/mem-efficient kernel in backward).
+_SDPA_RECOMPUTE_NOTE = (
+    "the [B,H,N,N] attention-probability matrix of the _scaled_dot_product_attention* "
+    "op family is modeled as recomputed in backward (flash/mem-efficient kernel "
+    "assumption), not counted as saved"
+)
+
+
 @dataclass
 class _OpRecord:
     """One dispatched ATen op captured during the tracked forward."""
@@ -234,6 +260,8 @@ class _OpRecord:
     scope: int = 0  # checkpoint-scope depth when this op ran (0 = outside)
     scope_begin: bool = False
     scope_end: bool = False
+    sdpa: bool = False  # op belongs to the SDPA family (_scaled_dot_product* / _safe_softmax)
+    sdpa_recompute: bool = False  # the op ran in recompute mode (matrix not saved)
 
 
 class TraceLivenessTracker(TorchDispatchMode):
@@ -242,8 +270,9 @@ class TraceLivenessTracker(TorchDispatchMode):
     See the module docstring for the liveness model and conservative policy.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, no_flash_attn: bool = False) -> None:
         super().__init__()
+        self._no_flash_attn = no_flash_attn
         self._peak_bytes: int = 0
         self._trace: list[_OpRecord] = []
         self._live: dict[int, int] = {}  # storage_key -> bytes
@@ -260,6 +289,9 @@ class TraceLivenessTracker(TorchDispatchMode):
         self._param_storages: set[int] = set()
         self._checkpointed: set[str] = set()
         self._notes: list[str] = []
+        self._sdpa_recompute_storages: set[int] = set()  # attention matrices modeled as recomputed
+        self._used_sdpa_recompute: bool = False
+        self._sdpa_notes: list[str] = []
         self._collecting: bool = False
         self._module_stack: list[str] = []
         self._handles: list[RemovableHandle] = []
@@ -323,6 +355,9 @@ class TraceLivenessTracker(TorchDispatchMode):
         self._external_storages.clear()
         self._checkpointed.clear()
         self._notes.clear()
+        self._sdpa_recompute_storages.clear()
+        self._used_sdpa_recompute = False
+        self._sdpa_notes.clear()
         self._collecting = False
         self._module_stack.clear()
 
@@ -384,12 +419,31 @@ class TraceLivenessTracker(TorchDispatchMode):
         """Notes describing each conservative handling decision."""
         return tuple(self._notes)
 
+    @property
+    def used_sdpa_recompute(self) -> bool:
+        """True when any SDPA op ran in recompute mode.
+
+        Recomputed SDPA ops model the [B,H,N,N] attention matrix as recomputed
+        by the flash/mem-efficient kernel in backward (not counted as saved).
+        """
+        return self._used_sdpa_recompute
+
+    @property
+    def sdpa_notes(self) -> tuple[str, ...]:
+        """Notes naming the SDPA recompute assumption per affected op."""
+        return tuple(self._sdpa_notes)
+
     @contextmanager
     def saved_tensors_context(self) -> Iterator[None]:
         """Pin autograd saved tensors into the live set (union semantics)."""
 
         def pack(tensor: torch.Tensor) -> torch.Tensor:
             key = _storage_key(tensor)
+            # SDPA attention matrices modeled as recomputed are not saved for
+            # backward: the flash/mem-efficient kernel recomputes them, so they
+            # must not be pinned through the forward/backward boundary.
+            if key in self._sdpa_recompute_storages:
+                return tensor
             # Exclude parameters/buffers and registered external inputs: they
             # are static memory or pinned separately, not incremental saves.
             if key not in self._param_storages and key not in self._external_storages:
@@ -410,11 +464,50 @@ class TraceLivenessTracker(TorchDispatchMode):
         self, func: Any, types: tuple[type, ...], args: tuple[Any, ...] = (), kwargs: dict[str, Any] | None = None
     ) -> Any:
         kwargs = kwargs or {}
+        base_name = func.__name__.split(".", 1)[0]
+        # SDPA recompute handling: when an SDPA op runs in recompute mode, mark
+        # the attention-probability matrix storages (the _safe_softmax input —
+        # the qk^T product — and output, which alias on the meta device) so the
+        # saved-tensor pack hook skips them. Input storages must be marked
+        # BEFORE the op runs: the qk save fires inside its dispatch. The
+        # fused-kernel ops (_scaled_dot_product_flash_attention* /
+        # _scaled_dot_product_flash_attention_for_cpu / mem-efficient variants)
+        # recompute the matrix; the *_math path and a real-device math
+        # decomposition save it. On meta we assume the no-GPU modern-GPU
+        # default (flash/mem-efficient eligibility) and model it as recomputed.
+        recompute = self._collecting and not self._no_flash_attn and self._sdpa_op_recompute(base_name, args)
+        if recompute and base_name == "_safe_softmax":
+            for arg in args:
+                if isinstance(arg, torch.Tensor):
+                    self._sdpa_recompute_storages.add(_storage_key(arg))
         result = func(*args, **kwargs)
+        if recompute and base_name == "_safe_softmax":
+            for out in _extract_tensors(result):
+                self._sdpa_recompute_storages.add(_storage_key(out))
+        if recompute:
+            self._used_sdpa_recompute = True
+            self._sdpa_notes.append(f"{func.__name__}: {_SDPA_RECOMPUTE_NOTE}")
         if not self._collecting:
             return result
         self._record_op(func.__name__, args, result)
         return result
+
+    def _sdpa_op_recompute(self, base_name: str, args: tuple[Any, ...]) -> bool:
+        """True when an SDPA-family op runs in recompute mode.
+
+        Fused kernel ops (``_scaled_dot_product_flash_attention*``,
+        ``_scaled_dot_product_flash_attention_for_cpu``, mem-efficient
+        variants) recompute the attention matrix in backward.  The ``_math``
+        variant and a real-device ``_safe_softmax`` (the math decomposition
+        actually executing) genuinely save it.  On the meta device the kernel
+        cannot be probed, so ``_safe_softmax`` assumes the no-GPU modern-GPU
+        default: flash/mem-efficient eligibility, hence recompute.
+        """
+        if base_name.startswith("_scaled_dot_product"):
+            return "_math" not in base_name
+        if base_name == "_safe_softmax":
+            return _args_are_meta(args)
+        return False
 
     # ------------------------------------------------------------------
     #  Forward hooks
@@ -433,6 +526,9 @@ class TraceLivenessTracker(TorchDispatchMode):
         self._trace.clear()
         self._saved_sizes.clear()
         self._scope_stack.clear()
+        self._sdpa_recompute_storages.clear()
+        self._used_sdpa_recompute = False
+        self._sdpa_notes.clear()
 
     def _root_post_hook(self, module: nn.Module, _args: Any, output: Any) -> None:
         del module, _args
@@ -472,6 +568,8 @@ class TraceLivenessTracker(TorchDispatchMode):
         rec.uncertain = base_name not in _SAFE_OPS
         rec.module = self._module_stack[-1] if self._module_stack else _ROOT_LABEL
         rec.scope = len(self._scope_stack)
+        rec.sdpa = base_name.startswith("_scaled_dot_product") or base_name == "_safe_softmax"
+        rec.sdpa_recompute = rec.sdpa and not self._no_flash_attn and self._sdpa_op_recompute(base_name, args)
         self._trace.append(rec)
 
     def begin_checkpoint_block(self) -> None:
@@ -683,4 +781,7 @@ class TraceLivenessTracker(TorchDispatchMode):
         self._saved_sizes.clear()
         self._input_sizes.clear()
         self._notes.clear()
+        self._sdpa_recompute_storages.clear()
+        self._used_sdpa_recompute = False
+        self._sdpa_notes.clear()
         self._module_stack.clear()

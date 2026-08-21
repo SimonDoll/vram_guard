@@ -141,12 +141,32 @@ def cli() -> None:
     ),
 )
 @click.option(
+    "--no-flash-attn",
+    is_flag=True,
+    default=None,
+    help=(
+        "Force conservative SDPA accounting: count the [B,H,N,N] attention-probability "
+        "matrix of scaled_dot_product_attention as saved for backward (math-path "
+        "semantics). By default the flash/mem-efficient kernel assumption models it as "
+        "recomputed. Only meaningful with --backward-mode meta."
+    ),
+)
+@click.option(
     "--format",
     "output_format",
     default=None,
     type=click.Choice(["markdown", "json"]),
     metavar="FMT",
     help="Output format: 'markdown' or 'json' (default: 'markdown').",
+)
+@click.option(
+    "--platform-overhead",
+    default=None,
+    metavar="SIZE",
+    help="Padding added to the realistic peak for the always-resident per-device "
+    "platform workspace (CUDA context, kernel workspaces). Binary units like "
+    "--max-peak: '256MiB', '200MB', '1GB' (GiB/MiB/KiB also accepted; case-insensitive). "
+    "Default: 256MiB; '0' disables it.",
 )
 @click.option(
     "--max-peak",
@@ -180,8 +200,10 @@ def profile_command(
     backward_mode: str | None,
     per_layer: bool | None,
     include_input_in_peak: bool | None,
+    no_flash_attn: bool | None,
     output_format: str | None,
     output: str | None,
+    platform_overhead: str | None,
     max_peak: str | None,
 ) -> None:
     """Profile a model's VRAM usage for a given batch configuration."""
@@ -225,6 +247,14 @@ def profile_command(
             click.echo(f"Error: {exc}", err=True)
             raise click.exceptions.Exit(1)
 
+    platform_overhead_bytes: int | None = None
+    if platform_overhead is not None:
+        try:
+            platform_overhead_bytes = parse_byte_size(platform_overhead)
+        except ValueError as exc:
+            click.echo(f"Error: {exc}", err=True)
+            raise click.exceptions.Exit(1)
+
     cli_overrides: dict[str, Any] = {
         key: value
         for key, value in {
@@ -244,6 +274,8 @@ def profile_command(
             "backward_mode": backward_mode,
             "per_layer": per_layer,
             "include_input_in_peak": include_input_in_peak,
+            "no_flash_attn": no_flash_attn,
+            "platform_overhead_bytes": platform_overhead_bytes,
             "output_format": output_format,
         }.items()
         if value is not None

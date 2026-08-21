@@ -2,7 +2,9 @@
 
 Each supported optimizer has a documented byte-per-parameter model. The models
 are analytical estimates, not measured allocations, and assume float32 states
-unless the optimizer is explicitly quantized.
+unless the optimizer is explicitly quantized. The optimizer *intermediate*
+(step-transient) factors are calibrated from GPU measurement — see
+:func:`optimizer_intermediate_memory` and ``artifacts/gpu/opt-transients.json``.
 """
 
 from __future__ import annotations
@@ -30,6 +32,33 @@ class Optimizer(str, Enum):
 
 SUPPORTED_OPTIMIZERS: tuple[str, ...] = tuple(Optimizer)
 """Canonical string names accepted for the ``--optimizer`` option."""
+
+
+# ---------------------------------------------------------------------------
+# GPU-calibrated step-transient factors (todo 7 of improve_estimates_plan)
+# ---------------------------------------------------------------------------
+# Evidence: artifacts/gpu/opt-transients.json (git-excluded), measured on an
+# AMD Radeon RX 9070 XT / torch 2.13.0+rocm7.1 / ROCm 7.1, byte-exact across
+# two runs. The factor is the peak allocation during ``optimizer.step()``
+# above the resident gradients (the estimate's step term is
+# ``gradients + optimizer_intermediates``):
+#
+#   adamw (non-fused)  factor 1.0000x -> 4 B/elem (exact)
+#   adamw (foreach)    factor 1.0000x -> 4 B/elem
+#   adamw (fused)      factor 0.0000x (single fused kernel, no temps; the
+#                      fused variant is not modeled separately)
+#   sgd (momentum)     factor 0.0000x (in-place momentum update)  -> 0 B/elem
+#   adafactor          factor 0.9403x -> 4 B/elem (rounded UP to 1.0x: the
+#                      factor must never round below the measured transient,
+#                      so the estimate stays conservative)
+#   lion               unmeasured (torch.optim.Lion absent from this build)
+#                      -> 4 B/elem (historical 1x, unverified, conservative)
+#   adamw_8bit         unmeasured -> 8 B/elem (historical 2x, unverified,
+#                      conservative)
+_INTERMEDIATE_BYTES_PER_ELEM_ADAMW = 4
+_INTERMEDIATE_BYTES_PER_ELEM_ADA_FACTOR = 4
+_INTERMEDIATE_BYTES_PER_ELEM_LION = 4
+_INTERMEDIATE_BYTES_PER_ELEM_ADAMW_8BIT = 8
 
 
 class UnsupportedOptimizerError(ValueError):
@@ -127,19 +156,24 @@ def optimizer_memory(model: nn.Module, optimizer: str | Optimizer = Optimizer.AD
 def optimizer_intermediate_memory(model: nn.Module, optimizer: str | Optimizer = Optimizer.ADAMW) -> int:
     """Compute memory required for temporary optimizer intermediate buffers in bytes.
 
-    During the optimizer update step, temporary memory is allocated to compute
-    parameter updates:
-    - ``adamw`` / ``adam`` / ``adamw_8bit``: 2x gradient memory (8 bytes per
-      trainable parameter element). A real fused/foreach AdamW step keeps the
-      gradient resident while it also materializes transient update, denominator,
-      bias-correction, and step-size buffers — typically another 2-3x the gradient
-      size. The 2x factor reflects the transient buffers on top of the resident
-      gradient (which is accounted separately via ``gradients``).
-    - ``lion``: temporary update buffers equal to gradient memory (4 bytes per
-      trainable parameter element); LION has a single momentum state and no
-      bias correction, so its step transient is lighter than Adam's.
-    - ``sgd`` / ``adafactor``: 0 bytes (updates computed in-place or negligible
-      extra memory).
+    During the optimizer update step, temporary memory is allocated on top of
+    the resident gradients (which are accounted separately via ``gradients``).
+    The per-element factors are calibrated from GPU measurement
+    (``artifacts/gpu/opt-transients.json`` — AMD Radeon RX 9070 XT / ROCm 7.1 /
+    torch 2.13.0+rocm7.1, byte-exact across two runs):
+
+    - ``adamw`` / ``adam``: 4 bytes per trainable element. The measured step
+      transient is exactly 1.0x gradients (one denominator ``sqrt`` temp for
+      the non-fused and foreach paths; the fused kernel allocates none and is
+      not modeled separately).
+    - ``adamw_8bit``: 8 bytes per trainable element. Unverified on the
+      measuring GPU — kept at the historical 2x estimate, conservative.
+    - ``lion``: 4 bytes per trainable element. Unmeasured
+      (``torch.optim.Lion`` is absent from the measuring torch build) — kept
+      at the historical 1x estimate, conservative.
+    - ``adafactor``: 4 bytes per trainable element. Measured 0.9403x, rounded
+      UP to 1.0x so the estimate never falls below the measured transient.
+    - ``sgd``: 0 bytes (in-place momentum update, measured transient 0).
 
     Args:
         model: A PyTorch module (typically on the ``meta`` device).
@@ -154,11 +188,15 @@ def optimizer_intermediate_memory(model: nn.Module, optimizer: str | Optimizer =
     parsed = optimizer if isinstance(optimizer, Optimizer) else parse_optimizer(optimizer)
 
     match parsed:
-        case Optimizer.ADAMW | Optimizer.ADAM | Optimizer.ADAMW_8BIT:
-            return 8 * _num_trainable_elements(model)
+        case Optimizer.ADAMW | Optimizer.ADAM:
+            return _INTERMEDIATE_BYTES_PER_ELEM_ADAMW * _num_trainable_elements(model)
+        case Optimizer.ADAMW_8BIT:
+            return _INTERMEDIATE_BYTES_PER_ELEM_ADAMW_8BIT * _num_trainable_elements(model)
         case Optimizer.LION:
-            return 4 * _num_trainable_elements(model)
-        case Optimizer.SGD | Optimizer.ADAFACTOR:
+            return _INTERMEDIATE_BYTES_PER_ELEM_LION * _num_trainable_elements(model)
+        case Optimizer.ADAFACTOR:
+            return _INTERMEDIATE_BYTES_PER_ELEM_ADA_FACTOR * _num_trainable_elements(model)
+        case Optimizer.SGD:
             return 0
 
 
