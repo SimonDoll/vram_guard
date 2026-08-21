@@ -191,12 +191,23 @@ class _SharedModuleModel(nn.Module):
         return self.head(h2)
 
 
+class _NoInitLinear(nn.Linear):
+    """Linear whose ``reset_parameters`` is a no-op.
+
+    Avoids torch's ``kaiming_uniform_`` warning ("Initializing zero-element
+    tensors is a no-op") on the empty weight of a zero-output-size Linear.
+    """
+
+    def reset_parameters(self) -> None:
+        pass
+
+
 class _ZeroSizeModel(nn.Module):
     """Linear with zero output features (produces a zero-sized tensor)."""
 
     def __init__(self) -> None:
         super().__init__()
-        self.linear = nn.Linear(10, 0)
+        self.linear = _NoInitLinear(10, 0)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         return self.linear(x)
