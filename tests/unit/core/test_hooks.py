@@ -144,6 +144,81 @@ def test_per_layer_memory_tuple_output() -> None:
 
 
 # ------------------------------------------------------------------
+#  Saved-tensor pinning — the forward peak includes autograd-pinned tensors
+# ------------------------------------------------------------------
+
+
+def test_saved_tensors_context_pins_autograd_saved_tensors() -> None:
+    """With the saved-tensor context active, the peak is live ∪ saved-so-far.
+
+    On a real GPU, autograd keeps every saved tensor allocated through the
+    forward (they are consumed only during backward), so the true forward
+    allocation is the union of the program-live set and the saved tensors
+    accumulated so far. The tracker's program-liveness-only peak (320 B)
+    under-counts this: Linear(10,20) saves its input (2,10)=80 and the
+    ReLU saves its input (2,20)=160, so the forward peak is
+    x(80) + linear_out(160) + relu_out(160) = 400 B. Parameter storages
+    (the Linear weight) are excluded — they are always-resident static
+    memory counted separately by the breakdown.
+    """
+    model = _build_linear_relu()
+    tracker = ActivationTracker()
+    tracker.attach(model)
+
+    x = torch.randn(2, 10, requires_grad=True)
+    with tracker.saved_tensors_context():
+        model(x)
+
+    # x(80, saved) + linear_out(160) + relu_out(160) = 400; weight excluded.
+    assert tracker.get_activation_memory() == 400
+    tracker.detach()
+
+
+def test_saved_tensors_context_skips_external_inputs() -> None:
+    """Registered external inputs are excluded from saved-tensor pinning.
+
+    The model's external input batch is resident memory but is only counted
+    toward the peak when the profiler opts in via ``add_model_inputs``
+    (``include_input_in_peak``); autograd saving it must not silently change
+    that. With the input registered, the saved pin skips it: the peak stays
+    the program-live peak (320 B).
+    """
+    model = _build_linear_relu()
+    tracker = ActivationTracker()
+    tracker.attach(model)
+
+    x = torch.randn(2, 10, requires_grad=True)
+    tracker.register_external_inputs(x)
+    with tracker.saved_tensors_context():
+        model(x)
+
+    assert tracker.get_activation_memory() == 320
+    tracker.detach()
+
+
+def test_saved_tensors_context_dedups_shared_storage_on_meta() -> None:
+    """A storage that is both a module output and a saved tensor counts once.
+
+    On the meta device the module-output hook and the saved-tensor pack hook
+    receive different tensor wrappers; storage-identity keying (not per-object
+    ``id(t)``) must dedup them so the union does not double-count the shared
+    storage. ReLU's output aliases its input, and the input is saved by the
+    ReLU — the peak must be x(80) + linear_out(160) + relu_out(160) = 400,
+    not 480.
+    """
+    model = _build_linear_relu().to("meta")
+    tracker = ActivationTracker()
+    tracker.attach(model)
+
+    x = torch.empty(2, 10, device="meta", requires_grad=True)
+    with tracker.saved_tensors_context():
+        model(x)
+
+    assert tracker.get_activation_memory() == 400
+    tracker.detach()
+
+
+# ------------------------------------------------------------------
 #  Tests — detach()
 # ------------------------------------------------------------------
 
@@ -1141,15 +1216,23 @@ def test_meta_device_behavior_unchanged() -> None:
 
 
 def test_meta_view_stays_per_object() -> None:
-    """On meta, views are counted per-object (no storage dedup)."""
+    """On meta, views alias one storage and are deduplicated.
+
+    Meta tensors always report ``data_ptr() == 0``, but
+    ``untyped_storage()`` still returns the stable per-storage wrapper that
+    aliased views share, so the tracker keys the live set by storage identity
+    on the meta device too. A view of the linear output (2,20) shares its
+    storage, so the peak is 160 B — the view must not be counted a second
+    time as if it were a fresh allocation.
+    """
     model = nn.Sequential(nn.Linear(10, 20), _ViewModule()).to("meta")
     tracker = ActivationTracker()
     tracker.attach(model)
 
     model(torch.empty(2, 10, device="meta"))
 
-    # linear 160 + view 160 counted separately on meta -> 320 (no dedup)
-    assert tracker.get_activation_memory() == 320
+    # linear 160; the view aliases the same storage -> counted once.
+    assert tracker.get_activation_memory() == 160
     tracker.detach()
 
 
