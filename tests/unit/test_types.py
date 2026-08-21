@@ -42,10 +42,8 @@ class TestMemoryBreakdown:
 
         The DETR case: the real forward allocation (live program set plus
         autograd-pinned saved tensors) exceeds both the liveness-simulated
-        backward peak and the optimizer step, so the phase model must select
-        ``activations_forward`` — previously the forward phase never entered
-        ``peak_estimate`` at all, silently under-predicting activation-heavy
-        models by the whole forward term.
+        backward peak and the optimizer step, so the phase model selects
+        ``activations_forward``.
         """
         bd = MemoryBreakdown(
             parameters=100,
@@ -194,8 +192,9 @@ class TestMemoryBreakdown:
             master_weights=10,
             backward_peak=None,
         )
-        # backward_peak is None → ignored; optimizer phase (200 + 100 = 300)
-        # drives the peak, matching the pre-T6 formula.
+        # backward_peak is None → the fallback backward term
+        # (activations_forward + gradients = 50 + 200 = 250) loses to the
+        # optimizer phase (200 + 100 = 300), which drives the peak.
         expected = 100 + 10 + 200 + 300
         assert bd.peak_estimate == expected
 

@@ -84,10 +84,8 @@ def test_cpu_mode_matches_meta_mode_on_deep_sequential() -> None:
     Both paths deduplicate saved tensors by storage identity
     (``id(t.untyped_storage())``); autograd's saved-tensor set is
     device-independent (decided by the formula graph's ``needs_input_grad``),
-    so a deep model with 60 unique saved storages must produce identical
-    byte totals on CPU and on the meta device. The old CPU path deduplicated
-    by ``id(tensor)`` — the transient Python wrapper — whose ids are recycled
-    mid-forward, silently dropping real storages (48160 B vs the true 52800 B).
+    so a deep model with 30 unique saved activations must produce identical
+    byte totals on CPU and on the meta device.
     """
     torch.manual_seed(0)
     model = nn.Sequential(*[nn.Linear(20, 20) for _ in range(30)])

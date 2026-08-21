@@ -254,12 +254,11 @@ class TestProfileBackwardMode:
     def test_cpu_mode_with_self_checkpointing_model_works(self, simple_model_batch_schema: BatchSchema) -> None:
         """CPU backward mode must work on a self-checkpointing model.
 
-        The old ``gradient_checkpointing=True`` validation rejected this
-        combination; the real checkpoint runs inside the CPU estimate and
-        shadows its segment's saves, so it measures correctly. The value must
-        match the meta estimate (320 B: input 80 + boundary 80 + segment
-        output saved by head 160, parameter storages excluded) — both
-        estimators deduplicate by storage identity, so CPU and meta agree.
+        The real checkpoint runs inside the CPU estimate and shadows its
+        segment's saves, so it measures correctly. The value must match the
+        meta estimate (320 B: input 80 + boundary 80 + segment output saved by
+        head 160, parameter storages excluded) — both estimators deduplicate
+        by storage identity, so CPU and meta agree.
         """
         config = ProfileConfig(
             model_factory="tests._fixtures:build_checkpointed_model",
@@ -348,7 +347,7 @@ class TestProfileBackwardMode:
 
 
 # ------------------------------------------------------------------
-# Non-uniform model — backward peak (T7)
+# Non-uniform model — backward peak
 # ------------------------------------------------------------------
 
 
@@ -377,7 +376,7 @@ class TestProfileNonuniformModel:
 
 
 class TestProfileFallbackNote:
-    """Untraceable models report the dynamic-fallback note (T9)."""
+    """Untraceable models report the dynamic-fallback note."""
 
     def test_untraceable_fan_out_reports_fallback_note(self) -> None:
         config = ProfileConfig(
@@ -699,7 +698,7 @@ class TestProfileSinglePass:
         assert first.notes == second.notes
 
     def test_single_pass_matches_expected_values(self, simple_model_batch_schema: BatchSchema) -> None:
-        """Hardcoded pre-refactor values for ``build_simple_model`` on (2, 10)."""
+        """Hardcoded expected values for ``build_simple_model`` on (2, 10)."""
         config = ProfileConfig(
             model_factory="tests._fixtures:build_simple_model",
             batch_schema=simple_model_batch_schema,
