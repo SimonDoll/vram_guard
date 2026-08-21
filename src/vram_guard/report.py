@@ -129,7 +129,7 @@ def _format_markdown(report: Report) -> str:
 
     notes = list(report.notes)
     notes.append(
-        "Realistic Peak is phase-based (max(forward activations, optimizer step intermediates)). "
+        "Realistic Peak is phase-based (max(forward activations, backward phase, optimizer step intermediates)). "
         "Actual GPU VRAM may be higher due to CUDA context, memory fragmentation, or cuDNN/NCCL workspace buffers."
     )
 
@@ -187,7 +187,7 @@ def _format_json(report: Report) -> str:
 
     notes = list(report.notes)
     notes.append(
-        "Realistic Peak is phase-based (max(forward activations, optimizer step intermediates)). "
+        "Realistic Peak is phase-based (max(forward activations, backward phase, optimizer step intermediates)). "
         "Actual GPU VRAM may be higher due to CUDA context, memory fragmentation, or cuDNN/NCCL workspace buffers."
     )
 
