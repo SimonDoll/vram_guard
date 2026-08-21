@@ -13,8 +13,9 @@ import torch
 import torch.nn as nn
 
 from tests._fixtures import build_gpu_headroom_model, build_simple_model
-from tests.gpu._gpu_utils import measure_peak_allocated, model_parameter_bytes, run_training_step
+from tests.gpu._gpu_utils import measure_peak_allocated, run_training_step
 from vram_guard import ProfileConfig, profile
+from vram_guard.core.engine import parameter_memory
 
 
 @pytest.fixture
@@ -59,7 +60,7 @@ def test_measured_peak_within_headroom_of_estimate(
     measured = measure_peak_allocated(training_step)
     estimate = profile(headroom_profile_config).breakdown.peak_estimate
 
-    assert measured >= model_parameter_bytes(model)
+    assert measured >= parameter_memory(model)
     assert measured <= estimate * 1.2, f"measured {measured} B exceeds estimate {estimate} B * 1.2"
 
 
@@ -72,4 +73,4 @@ def test_measured_peak_covers_parameters(
     """A plain forward pass keeps at least the parameters resident on the GPU."""
     model = build_simple_model().to(gpu_device)
     measured_peak = measure_peak_allocated(lambda: model(simple_gpu_inputs))
-    assert measured_peak >= model_parameter_bytes(model)
+    assert measured_peak >= parameter_memory(model)

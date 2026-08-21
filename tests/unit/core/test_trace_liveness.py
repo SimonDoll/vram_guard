@@ -52,6 +52,7 @@ import torch.nn.functional as F
 from torch.nn.attention import SDPBackend, sdpa_kernel
 
 from tests._fixtures import build_simple_model
+from vram_guard.core._util import tensor_bytes
 from vram_guard.core.trace_liveness import TraceLivenessTracker
 
 # ---------------------------------------------------------------------------
@@ -567,7 +568,7 @@ def test_parameters_not_counted_as_activation_bytes() -> None:
 
     model(torch.empty(2, 10, device="meta"))
 
-    assert sum(p.numel() * p.element_size() for p in model.parameters()) == 964
+    assert sum(tensor_bytes(p) for p in model.parameters()) == 964
     assert tracker.get_activation_memory() == 320
     tracker.detach()
 
