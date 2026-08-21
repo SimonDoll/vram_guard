@@ -23,6 +23,7 @@ except ImportError:  # torch < 2.1
 from vram_guard._types import Report
 from vram_guard.builder import build_model
 from vram_guard.capture import load_sample_input
+from vram_guard.core._util import run_forward
 from vram_guard.core.backward import SavedTensorEstimate, estimate_saved_tensors_cpu, estimate_saved_tensors_meta
 from vram_guard.core.backward_peak import compute_backward_peak
 from vram_guard.core.checkpointing import GradientCheckpointingContext
@@ -322,18 +323,12 @@ def _resolve_inputs(
 
 
 def _run_forward(model: torch.nn.Module, inputs: Any, dtype: torch.dtype | None = None) -> None:
+    """Run the model forward under optional autocast, delegating dispatch to :func:`run_forward`."""
     if dtype is not None:
         with torch.autocast(device_type="cpu", dtype=dtype):
-            _run_forward(model, inputs, dtype=None)
+            run_forward(model, inputs)
         return
-    if isinstance(inputs, torch.Tensor):
-        model(inputs)
-    elif isinstance(inputs, list | tuple):
-        model(*inputs)
-    elif isinstance(inputs, dict):
-        model(**inputs)
-    else:
-        raise TypeError(f"Unsupported reconstructed input type: {type(inputs).__name__}")
+    run_forward(model, inputs)
 
 
 # ------------------------------------------------------------------

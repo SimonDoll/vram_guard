@@ -20,7 +20,6 @@ def test_meta_mode_returns_positive_estimate() -> None:
 
     assert isinstance(estimate, SavedTensorEstimate)
     assert estimate.bytes_used > 0
-    assert estimate.error_pct == 15
 
 
 def test_cpu_mode_returns_positive_estimate() -> None:
@@ -31,7 +30,6 @@ def test_cpu_mode_returns_positive_estimate() -> None:
 
     assert isinstance(estimate, SavedTensorEstimate)
     assert estimate.bytes_used > 0
-    assert estimate.error_pct == 5
 
 
 def test_cpu_mode_deduplicates_aliased_views() -> None:
@@ -152,7 +150,6 @@ def test_cpu_mode_autocast_bf16_with_fp32_weights() -> None:
     estimate = estimate_saved_tensors_cpu(model, inputs, autocast_dtype=torch.bfloat16)
 
     assert estimate.bytes_used > 0
-    assert estimate.error_pct == 5
 
 
 def test_cpu_mode_accepts_dict_output() -> None:
@@ -162,7 +159,6 @@ def test_cpu_mode_accepts_dict_output() -> None:
     estimate = estimate_saved_tensors_cpu(model, inputs)
 
     assert estimate.bytes_used > 0
-    assert estimate.error_pct == 5
 
 
 def test_cpu_mode_accepts_tuple_with_non_tensor_leaf() -> None:
@@ -180,7 +176,6 @@ def test_cpu_mode_accepts_tuple_with_non_tensor_leaf() -> None:
     estimate = estimate_saved_tensors_cpu(model, inputs)
 
     assert estimate.bytes_used > 0
-    assert estimate.error_pct == 5
 
 
 def test_cpu_mode_non_tensor_output_returns_zero() -> None:
@@ -195,7 +190,6 @@ def test_cpu_mode_non_tensor_output_returns_zero() -> None:
     estimate = estimate_saved_tensors_cpu(model, inputs)
 
     assert estimate.bytes_used == 0
-    assert estimate.error_pct == 5
 
 
 def test_cpu_mode_accepts_dict_inputs() -> None:
@@ -208,7 +202,6 @@ def test_cpu_mode_accepts_dict_inputs() -> None:
     estimate = estimate_saved_tensors_cpu(model, inputs)
 
     assert estimate.bytes_used > 0
-    assert estimate.error_pct == 5
 
 
 class _PlainCheckpointedTwin(nn.Module):

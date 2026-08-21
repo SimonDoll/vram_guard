@@ -66,6 +66,9 @@ import torch.nn as nn
 from torch.utils._python_dispatch import TorchDispatchMode, _pop_mode, _push_mode
 from torch.utils.hooks import RemovableHandle
 
+from vram_guard.core._util import iter_output_tensors, storage_key
+from vram_guard.core.sdpa import sdpa_op_recompute
+
 #: Producer label for external model inputs pinned via :meth:`add_model_inputs`.
 #: Cannot collide with a module name (``named_modules()`` never uses ``<>``).
 _MODEL_INPUT_LABEL = "<model_input>"
@@ -198,20 +201,8 @@ _SAFE_OPS: frozenset[str] = frozenset(
 
 
 def _extract_tensors(obj: object) -> list[torch.Tensor]:
-    """Recursively extract every :class:`torch.Tensor` leaf in *obj*."""
-    if isinstance(obj, torch.Tensor):
-        return [obj]
-    if isinstance(obj, tuple | list):
-        result: list[torch.Tensor] = []
-        for item in obj:
-            result.extend(_extract_tensors(item))
-        return result
-    if isinstance(obj, dict):
-        result = []
-        for value in obj.values():
-            result.extend(_extract_tensors(value))
-        return result
-    return []
+    """Return every :class:`torch.Tensor` leaf in *obj* (as a list)."""
+    return list(iter_output_tensors(obj))
 
 
 def _tensor_bytes(t: torch.Tensor) -> int:
@@ -229,11 +220,6 @@ def _storage_key(t: torch.Tensor) -> int:
     key to remain unique while it is live.
     """
     return id(t.untyped_storage())
-
-
-def _args_are_meta(args: tuple[Any, ...]) -> bool:
-    """True when any tensor argument of *args* lives on the meta device."""
-    return any(isinstance(a, torch.Tensor) and a.device.type == "meta" for a in args)
 
 
 #: Note appended when an SDPA op runs in recompute mode (the attention matrix
@@ -475,15 +461,15 @@ class TraceLivenessTracker(TorchDispatchMode):
         # recompute the matrix; the *_math path and a real-device math
         # decomposition save it. On meta we assume the no-GPU modern-GPU
         # default (flash/mem-efficient eligibility) and model it as recomputed.
-        recompute = self._collecting and not self._no_flash_attn and self._sdpa_op_recompute(base_name, args)
+        recompute = self._collecting and sdpa_op_recompute(base_name, args, self._no_flash_attn)
         if recompute and base_name == "_safe_softmax":
             for arg in args:
                 if isinstance(arg, torch.Tensor):
-                    self._sdpa_recompute_storages.add(_storage_key(arg))
+                    self._sdpa_recompute_storages.add(storage_key(arg))
         result = func(*args, **kwargs)
         if recompute and base_name == "_safe_softmax":
             for out in _extract_tensors(result):
-                self._sdpa_recompute_storages.add(_storage_key(out))
+                self._sdpa_recompute_storages.add(storage_key(out))
         if recompute:
             self._used_sdpa_recompute = True
             self._sdpa_notes.append(f"{func.__name__}: {_SDPA_RECOMPUTE_NOTE}")
@@ -491,23 +477,6 @@ class TraceLivenessTracker(TorchDispatchMode):
             return result
         self._record_op(func.__name__, args, result)
         return result
-
-    def _sdpa_op_recompute(self, base_name: str, args: tuple[Any, ...]) -> bool:
-        """True when an SDPA-family op runs in recompute mode.
-
-        Fused kernel ops (``_scaled_dot_product_flash_attention*``,
-        ``_scaled_dot_product_flash_attention_for_cpu``, mem-efficient
-        variants) recompute the attention matrix in backward.  The ``_math``
-        variant and a real-device ``_safe_softmax`` (the math decomposition
-        actually executing) genuinely save it.  On the meta device the kernel
-        cannot be probed, so ``_safe_softmax`` assumes the no-GPU modern-GPU
-        default: flash/mem-efficient eligibility, hence recompute.
-        """
-        if base_name.startswith("_scaled_dot_product"):
-            return "_math" not in base_name
-        if base_name == "_safe_softmax":
-            return _args_are_meta(args)
-        return False
 
     # ------------------------------------------------------------------
     #  Forward hooks
@@ -569,7 +538,7 @@ class TraceLivenessTracker(TorchDispatchMode):
         rec.module = self._module_stack[-1] if self._module_stack else _ROOT_LABEL
         rec.scope = len(self._scope_stack)
         rec.sdpa = base_name.startswith("_scaled_dot_product") or base_name == "_safe_softmax"
-        rec.sdpa_recompute = rec.sdpa and not self._no_flash_attn and self._sdpa_op_recompute(base_name, args)
+        rec.sdpa_recompute = rec.sdpa and sdpa_op_recompute(base_name, args, self._no_flash_attn)
         self._trace.append(rec)
 
     def begin_checkpoint_block(self) -> None:
