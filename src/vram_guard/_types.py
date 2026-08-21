@@ -5,9 +5,8 @@ This module defines the dataclasses used throughout the package.
 ``MemoryBreakdown.peak_estimate`` carries an optional platform-overhead
 padding (``platform_overhead_bytes`` in :class:`ProfileConfig`) that models
 the always-resident per-device workspace real training runs allocate on top
-of the model components (e.g. the ~158-215 MiB hipBLASLt workspace measured
-on ROCm, or CUDA context on NVIDIA). It is additive with a 256 MiB default
-and configurable per platform.
+of the model components (CUDA context / kernel workspaces). It is additive
+with a 256 MiB default and configurable per platform.
 """
 
 from __future__ import annotations
@@ -61,8 +60,8 @@ class ProfileConfig:
     include_input_in_peak: bool = False
     no_flash_attn: bool = False
     # Padding added to peak_estimate for the always-resident per-device
-    # platform workspace (measured ~158-215 MiB ROCm hipBLASLt; CUDA context
-    # on NVIDIA). Configurable per platform; 0 disables it.
+    # platform workspace (CUDA context / kernel workspaces). Configurable per
+    # platform; 0 disables it.
     platform_overhead_bytes: int = 256 * 1024**2
 
 

@@ -47,8 +47,8 @@ def build_gpu_headroom_model(config_path: str | None = None) -> nn.Module:
     """Return a realistically sized MLP for GPU-vs-estimate headroom tests.
 
     The tiny :func:`build_simple_model` (964 B of parameters) is dwarfed on
-    ROCm by the caching-allocator and kernel-workspace fixed overhead
-    (~190 MB), so its measured peak cannot be compared against the estimate.
+    GPU by the caching-allocator and kernel-workspace fixed overhead, so its
+    measured peak cannot be compared against the estimate.
     This model (estimate ~1.4 GB) dominates that overhead and the measured /
     estimate ratio converges to ~1.1.
 

@@ -41,13 +41,13 @@ def test_measured_peak_within_headroom_of_estimate(
 ) -> None:
     """A real training step's peak GPU allocation fits inside the estimate.
 
-    The model must be realistically sized: on ROCm the caching allocator and
-    kernel workspaces impose a fixed overhead of roughly 190 MB, which
-    dwarfs :func:`build_simple_model` (estimate ~5 KB) and makes the ratio
+    The model must be realistically sized: on GPU the caching allocator and
+    kernel workspaces impose a fixed overhead, which dwarfs
+    :func:`build_simple_model` (estimate ~5 KB) and makes the ratio
     unbounded for small models.  ``build_gpu_headroom_model`` yields a
     ~1.4 GB estimate so the measured peak dominates that overhead and the
-    measured/estimate ratio converges to ~1.1 (verified on ROCm 7.0 /
-    RX 9070 XT: measured 1587 MB vs estimate 1428 MB, stable across runs).
+    measured/estimate ratio converges to ~1.1 on a real GPU, stable across
+    runs.
     """
     model = build_gpu_headroom_model().to("cuda")
     optimizer = torch.optim.AdamW(model.parameters())

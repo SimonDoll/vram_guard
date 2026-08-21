@@ -215,8 +215,8 @@ class TestMemoryBreakdown:
 
     def test_peak_estimate_includes_platform_overhead(self) -> None:
         # The padding term is additive on top of the phase model: it models
-        # the always-resident platform workspace (measured ~158-215 MiB
-        # ROCm hipBLASLt) that the component sum cannot express.
+        # the always-resident platform workspace (CUDA context / kernel
+        # workspaces) that the component sum cannot express.
         bd = MemoryBreakdown(
             parameters=100,
             gradients=200,

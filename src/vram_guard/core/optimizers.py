@@ -35,12 +35,11 @@ SUPPORTED_OPTIMIZERS: tuple[str, ...] = tuple(Optimizer)
 
 
 # ---------------------------------------------------------------------------
-# GPU-calibrated step-transient factors (todo 7 of improve_estimates_plan)
+# GPU-calibrated step-transient factors
 # ---------------------------------------------------------------------------
-# Calibrated from GPU step-transient measurement (factor per optimizer,
-# conservative), byte-exact across two runs. The factor is the peak
-# allocation during ``optimizer.step()`` above the resident gradients (the
-# estimate's step term is ``gradients + optimizer_intermediates``):
+# Calibrated on a real GPU: the factor is the peak allocation during
+# ``optimizer.step()`` above the resident gradients (the estimate's step
+# term is ``gradients + optimizer_intermediates``):
 #
 #   adamw (non-fused)  factor 1.0000x -> 4 B/elem (exact)
 #   adamw (foreach)    factor 1.0000x -> 4 B/elem
@@ -50,8 +49,8 @@ SUPPORTED_OPTIMIZERS: tuple[str, ...] = tuple(Optimizer)
 #   adafactor          factor 0.9403x -> 4 B/elem (rounded UP to 1.0x: the
 #                      factor must never round below the measured transient,
 #                      so the estimate stays conservative)
-#   lion               unmeasured (torch.optim.Lion absent from this build)
-#                      -> 4 B/elem (historical 1x, unverified, conservative)
+#   lion               unmeasured -> 4 B/elem (historical 1x, unverified,
+#                      conservative)
 #   adamw_8bit         unmeasured -> 8 B/elem (historical 2x, unverified,
 #                      conservative)
 _INTERMEDIATE_BYTES_PER_ELEM_ADAMW = 4
@@ -157,8 +156,7 @@ def optimizer_intermediate_memory(model: nn.Module, optimizer: str | Optimizer =
 
     During the optimizer update step, temporary memory is allocated on top of
     the resident gradients (which are accounted separately via ``gradients``).
-    The per-element factors are calibrated from GPU measurement (byte-exact
-    across two runs):
+    The per-element factors are calibrated on a real GPU:
 
     - ``adamw`` / ``adam``: 4 bytes per trainable element. The measured step
       transient is exactly 1.0x gradients (one denominator ``sqrt`` temp for
@@ -167,8 +165,8 @@ def optimizer_intermediate_memory(model: nn.Module, optimizer: str | Optimizer =
     - ``adamw_8bit``: 8 bytes per trainable element. Unverified on the
       measuring GPU — kept at the historical 2x estimate, conservative.
     - ``lion``: 4 bytes per trainable element. Unmeasured
-      (``torch.optim.Lion`` is absent from the measuring torch build) — kept
-      at the historical 1x estimate, conservative.
+      (``torch.optim.Lion`` is unavailable) — kept at the historical 1x
+      estimate, conservative.
     - ``adafactor``: 4 bytes per trainable element. Measured 0.9403x, rounded
       UP to 1.0x so the estimate never falls below the measured transient.
     - ``sgd``: 0 bytes (in-place momentum update, measured transient 0).

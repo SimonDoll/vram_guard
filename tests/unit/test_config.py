@@ -85,8 +85,8 @@ def test_validate_no_flash_attn_rejects_cpu_combination() -> None:
 
 
 def test_profile_config_platform_overhead_defaults_to_256_mib() -> None:
-    # The default padding covers the measured ROCm hipBLASLt workspace
-    # (~158-215 MiB) observed in the demo steady-state base.
+    # The default padding covers the always-resident platform workspace
+    # (CUDA context / kernel workspaces).
     config = ProfileConfig(model_factory="tests._fixtures:build_simple_model")
     assert config.platform_overhead_bytes == 256 * 1024**2
 

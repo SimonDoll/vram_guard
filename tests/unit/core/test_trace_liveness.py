@@ -821,7 +821,7 @@ def test_mark_checkpointed_and_checkpointed_modules() -> None:
 # it when the math path applies or `no_flash_attn=True` is set, and never
 # classify manual attention (matmul + softmax) as SDPA.
 #
-# Backends exercised (torch 2.13, CPU venv):
+# Backends exercised (CPU):
 # - meta: the SDPA kernel cannot be probed; the op decomposes into the math
 #   primitives (bmm / _safe_softmax / ...) which save the matrix. The
 #   contract is the no-GPU modern-GPU default: recompute.
@@ -868,7 +868,7 @@ def test_sdpa_recompute_meta_default_excludes_attention_matrix() -> None:
 def test_sdpa_math_path_forced_counts_attention_matrix() -> None:
     """Forcing the math path (real CPU) keeps the matrix counted.
 
-    torch 2.13's CPU default SDPA kernel is
+    the CPU default SDPA kernel is
     ``_scaled_dot_product_flash_attention_for_cpu`` (recomputes the matrix);
     ``sdpa_kernel(SDPBackend.MATH)`` forces the math decomposition — the
     same path meta runs — which saves the [B,H,N,N] matrix (1024 B).

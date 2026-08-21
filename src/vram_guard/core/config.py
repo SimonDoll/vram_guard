@@ -85,9 +85,9 @@ def validate_platform_overhead(platform_overhead_bytes: int) -> None:
     """Validate the platform-overhead padding byte count.
 
     The padding models the always-resident per-device workspace real training
-    runs allocate on top of the model components (measured ~158-215 MiB ROCm
-    hipBLASLt workspace; CUDA context on NVIDIA). It must be non-negative —
-    zero disables the padding, a negative value is a configuration error.
+    runs allocate on top of the model components (CUDA context / kernel
+    workspaces). It must be non-negative — zero disables the padding, a
+    negative value is a configuration error.
 
     Args:
         platform_overhead_bytes: The value from :class:`ProfileConfig`.

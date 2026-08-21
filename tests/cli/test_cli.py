@@ -634,9 +634,9 @@ class TestProfileNoFlashAttn:
 class TestProfilePlatformOverhead:
     """--platform-overhead sets the peak padding; the default is 256 MiB.
 
-    The padding models the always-resident platform workspace (measured
-    ~158-215 MiB ROCm hipBLASLt) that the component sum cannot express, and
-    shows up in the JSON breakdown as ``platform_overhead``.
+    The padding models the always-resident platform workspace that the
+    component sum cannot express, and shows up in the JSON breakdown as
+    ``platform_overhead``.
     """
 
     _DEFAULT = 256 * 1024**2
