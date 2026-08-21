@@ -1,157 +1,127 @@
-# VRAM computation
+# VRAM Computation
 
-How vram_guard estimates the training memory footprint of an `nn.Module`.
+How `vram_guard` estimates the training memory footprint of a PyTorch `nn.Module`.
 
-## Meta-device approach
+## Overview
 
-The model is built on `torch.device("meta")`, so every parameter and intermediate tensor is shape-only. A model with billions of parameters uses near-zero real RAM. The memory figures are computed analytically, not by allocation.
+Models are instantiated on `torch.device("meta")`, using near-zero real RAM. Memory requirements are calculated analytically:
+- **Forward activations**: Tracked via dispatch-mode exact last-use storage liveness.
+- **Backward activations & peak**: Simulated analytically or via autograd hooks.
+- **Static components**: Derived directly from tensor shapes, dtypes, and optimizer configs.
 
-The profiler runs a simulated forward pass under a dispatch-mode activation tracker that computes exact last-use storage liveness, and computes the analytical memory requirements for the backward pass.
+---
 
-## The components
+## Memory Components
 
-`MemoryBreakdown` carries byte counts for `parameters`, `gradients`, `optimizer_states`, `optimizer_intermediates`, `master_weights` (when enabled), `activations_forward`, and `activations_backward` (when a backward mode is active).
+`MemoryBreakdown` tracks byte counts across the following components:
 
 ### Parameters
+
+$$\text{Memory}_{\text{params}} = \sum_{p \in \text{params}} \text{numel}(p) \times \text{element\_size}(p)$$
 
 ```python
 sum(p.numel() * p.element_size() for p in model.parameters())
 ```
 
-Every parameter is counted with its dtype size (4 B for float32).
-
-#### Quantized Parameters (Int8, Int4, FP8)
-
-For quantized models (e.g. `bitsandbytes`, `AWQ`, `GPTQ`, or native PyTorch Int8/FP8), parameters are auto-detected and calculated with specialized models:
-
-- **4-bit / Int4 Packing**: PyTorch lacks a native `torch.int4` dtype and packs two 4-bit elements into a single 8-bit container byte. `vram_guard` accounts for this packing ($0.5\text{ B / element}$) rather than raw container size.
-- **Quantization Metadata Overhead**: Includes per-block scale metadata ($4\text{ B}$ float32 scale per 128 elements).
+- **Standard Dtypes**: Counted at storage size (e.g., 4 B for float32, 2 B for float16/bfloat16).
+- **Int4 / 4-bit Packing**: Accounts for 2 elements per container byte ($0.5\text{ B / element}$).
+- **Quantization Metadata**: Adds per-block scales (e.g., 4 B float32 scale per 128 elements).
 
 ### Gradients
+
+$$\text{Memory}_{\text{grads}} = \sum_{p \in \text{trainable}} \text{numel}(p) \times \text{element\_size}(p)$$
 
 ```python
 sum(p.numel() * p.element_size() for p in model.parameters() if p.requires_grad)
 ```
 
-Same sum, but only for parameters with `requires_grad=True`. Frozen params are excluded. Quantized-but-trainable parameters (int8, int4, fp8) are an exception: autograd produces float32 gradients regardless of the parameter's storage dtype, so they are counted at 4 bytes per *original* element instead of their storage size. The common QLoRA case (quantized weights frozen) is excluded entirely by the `requires_grad` filter.
+- Only parameters with `requires_grad=True` are counted. Frozen weights (e.g., base weights in LoRA/QLoRA) are excluded ($0\text{ B}$).
+- Quantized-but-trainable weights produce float32 gradients in autograd ($4\text{ B / element}$).
 
-### Optimizer states
+### Optimizer States
 
-The profiler supports a small set of common optimizers. Each has a documented,
-analytical state model:
+Memory for optimizer state buffers maintained across training steps:
 
-| Optimizer | State model | Bytes per trainable element (typical) |
-|-----------|-------------|----------------------------------------|
+| Optimizer | State Model | Bytes / Trainable Element |
+|---|---|---|
 | `adamw` / `adam` | Two float32 moment buffers | `8` |
 | `sgd` | One float32 momentum buffer | `4` |
-| `adafactor` | Factored second-moment vectors | depends on tensor shape |
-| `adamw_8bit` | Two 8-bit quantized states + float32 block scales | `~2 + 8/2048` |
+| `adafactor` | Factored second moments | Shape-dependent |
+| `adamw_8bit` | Two 8-bit states + float32 block scales | $\approx 2 + \frac{8}{2048}$ |
 
-For `adamw` and `adam`:
+**Formulas by Optimizer:**
 
-```python
-8 * sum(p.numel() for p in model.parameters() if p.requires_grad)
-```
+- **Adam / AdamW**:
+  ```python
+  8 * sum(p.numel() for p in model.parameters() if p.requires_grad)
+  ```
+- **SGD (with momentum)**:
+  ```python
+  4 * sum(p.numel() for p in model.parameters() if p.requires_grad)
+  ```
+- **Adafactor**:
+  ```python
+  # For parameter shape (d_0, ..., d_{n-1}):
+  4 * (d_0 * ... * d_{n-2} + d_{n-1}) if n >= 2 else 4 * numel
+  ```
+- **8-bit AdamW**:
+  ```python
+  2 * numel + 8 * ceil(numel / 2048)
+  ```
 
-For `sgd` (with momentum):
+*Note: Optimizer state sizes depend on the optimizer's internal representation, not the parameter storage dtype.*
 
-```python
-4 * sum(p.numel() for p in model.parameters() if p.requires_grad)
-```
+### Optimizer Intermediates
 
-For `adafactor`, an `n`-dimensional parameter with `shape = (d_0, ..., d_{n-1})`
-uses a factored second moment:
+Temporary buffers allocated during the optimizer update step:
 
-```python
-4 * (d_0 * ... * d_{n-2} + d_{n-1})   # when n >= 2
-4 * numel                               # when n == 1
-```
+- `adam` / `adamw`: **4 B / elem** (1.0× gradient size temp buffer for non-fused/foreach paths).
+- `adafactor`: **4 B / elem** (1.0× gradient size temp buffer).
+- `adamw_8bit`: **0 B / elem** (in-place float32 update via bitsandbytes).
+- `sgd`: **0 B / elem** (in-place momentum update).
 
-For `adamw_8bit`, each trainable parameter contributes two 8-bit states plus one
-float32 scale per 2048-element block per state:
+### Activations (Forward)
 
-```python
-2 * numel + 8 * ceil(numel / 2048)
-```
+Measured by `TraceLivenessTracker` (`TorchDispatchMode`), which intercepts every ATen operation and computes exact last-use storage liveness.
 
-These are fixed byte counts, not dtype-scaled, because optimizer states are
-stored in their own representation regardless of the parameter dtype.
+- **Peak Coexistence**: Measures the maximum simultaneous live storage during forward execution.
+- **Storage Aliasing**: Views (`view`, `transpose`, `expand`, `as_strided`, slices) sharing storage are counted once at maximum observed size and freed on final use.
+- **Branching Topologies**: Shared tensors (e.g., skip connections, QKV projections) are deduplicated.
+- **Saved Tensors**: Tensors retained for the backward pass are pinned into the live set.
+- **Input Batch**: Excluded by default; included if `include_input_in_peak=True` (`--include-input-in-peak`).
+- **Per-Layer Metrics**: Tracks layer attribution for `vguard profile --per-layer`.
 
-### Activations (forward)
+### Attention Kernel Accounting
 
-Measured by `TraceLivenessTracker`, a `torch.utils._python_dispatch.TorchDispatchMode` that intercepts **every ATen operation dispatched during the forward pass** and computes the deterministic last-use storage liveness. The profiler records each dispatched op's identity, input/output storage keys, byte sizes, alias/in-place classification, module-invocation label, and sequence index, then replays the trace to free each storage exactly when its final consumer runs. The reported `activations_forward` is the peak coexistence of live storage across the forward pass — not the sum of all outputs, and not a module-granularity approximation.
+Attention memory saving depends on the kernel executed:
 
-This dispatch-level model is exact for **all** operations, not just leaf-module boundaries: residual adds, `view`/`reshape`/`transpose`, `cat`/`split`, matrix multiplications, activations, and every other op dispatched inside the model are each a liveness event. Because freeing is modeled at true last-use, a tensor is released the moment its last consumer has read it, even when that happens *inside* a module — the coarse module/consumer-boundary freeing that inflated the old FX/refcount estimator is gone.
+- **Math Path (`SDPBackend.MATH`)**: Saves the $[B, H, N, N]$ attention matrix for backward.
+- **Flash / Memory-Efficient Kernels**: Recomputes the attention matrix during backward (not saved).
+- **Default**: `vram_guard` assumes Flash / Memory-Efficient attention (matrix recomputed).
+- **Flag**: Pass `--no-flash-attn` (`no_flash_attn=True`) to force conservative math-path accounting (matrix counted as saved).
 
-A few properties of the accounting:
+### Activations (Backward)
 
-- **Storage-level aliasing.** The live set is keyed by storage identity. Views that alias one storage (`view`, `transpose`, `expand`, `as_strided`, slices) share a single entry counted at its maximum observed bytes, and the alias group is never freed before its final known use.
-- **Branching topologies.** In a residual or attention model, a shared tensor (a skip-connection input, a query/key/value projection) is counted once while it feeds multiple consumers, not once per consumer.
-- **Per-layer attribution.** The tracker pushes a leaf-module invocation stack during the forward, so every produced storage is attributed to the module that produced it. `per_layer_memory()` gives the accumulated produced-output bytes per module; `per_layer_live_at_peak()` gives per-module live bytes at the forward peak in execution order. Both surface via `vguard profile --per-layer`; see [per-layer-and-peft.md](per-layer-and-peft.md).
-- **Conservative uncertainty policy.** Dispatch coverage, aliasing, mutation, custom autograd functions, or other uncertain/in-place ops never silently lower the estimate. When the tracker cannot prove a safe last-use bound it retains the affected storage conservatively, records a note in `conservative_notes`, sets `used_conservative_fallback`, and the report flags `activations_forward` as a conservative upper bound. It never returns a lower number than a safe analysis would.
+Saved tensors retained by autograd for gradient computation:
 
-`activations_forward` includes the tensors autograd saves for the backward pass. The profiler wraps the tracked forward in `torch.autograd.graph.saved_tensors_hooks` (`TraceLivenessTracker.saved_tensors_context`); each saved tensor is pinned into the live set (union semantics, so a tensor that is both a live op output and a saved tensor counts once). Autograd keeps saved tensors allocated through the forward (they are consumed only during backward), so the forward peak includes them. Parameter and buffer storages are excluded (always-resident static memory counted by `parameters`), and the external input batch is excluded unless `include_input_in_peak` is set (see below). Gradient-checkpointing segments install their own inner saved-tensor hooks that shadow the tracker's for the segment, so a checkpointed segment's internal saves are neither pinned nor retained, while the boundary output saved by the downstream consumer is pinned.
+- Deduplicated by storage identity (`id(t.untyped_storage())`).
+- Parameters and persistent buffers are excluded (counted under static memory).
+- Measured via autograd hooks (`backward_mode="cpu"`) or estimated analytically (`backward_mode="meta"`).
 
-The model's external input batch is excluded from the forward peak by default: the profiler records the input's storage keys (`TraceLivenessTracker.register_external_inputs`) and the saved-tensor pin skips them; the input only enters the forward peak when the user opts in. For input-heavy models where the batch is a significant resident allocation, pass `include_input_in_peak=True` (CLI: `--include-input-in-peak`) to pin the input tensors into the live set for the whole forward via `TraceLivenessTracker.add_model_inputs`. The backward peak is unaffected by this flag: the external input is always a saved tensor, so it is already resident in the backward-pass simulation.
+### Backward Peak
 
-### Activations (backward)
+Simulates layer-by-layer reverse execution order to compute maximum coexistence of saved tensors and accumulating gradients:
 
-The tensors autograd saves for the backward pass. Measured by `estimate_saved_tensors_cpu` via `torch.autograd.graph.saved_tensors_hooks` on a real forward+backward pass (`backward_mode="cpu"`), or estimated analytically from the saved-tensor shapes by `estimate_saved_tensors_meta` (`backward_mode="meta"`). The saved-tensor estimate carries an internal uncertainty about this component only; it is not reported per-component. The user-facing tolerance applies to the final realistic peak, not to this row (see [Total & Realistic Peak](#total--realistic-peak)). If estimation fails, the count falls back to 0 and a note is attached to the report.
+$$\text{For each layer } i \text{ (in reverse order)}: \quad \text{Memory}_i = \text{Remaining Saved Tensors}_i + \text{Accumulated Gradients}_i$$
 
-`activations_backward` is the deduplicated saved-tensor footprint: aliased views of the same storage are counted once, by storage identity (`id(t.untyped_storage())`). Parameter and buffer storages are excluded: autograd saves weights and running statistics for the backward pass, but they are always-resident static memory counted by the `parameters` / `optimizer_states` components, so folding them into the activation footprint would double-count. It is still not the backward-pass peak: during the backward pass, activations are freed layer by layer while gradients accumulate, so they do not all coexist at full size. The backward peak is simulated separately (see below).
+$$\text{Backward Peak} = \max_i (\text{Memory}_i)$$
 
-### Attention kernel accounting
+- Uniform layers peak at roughly $\frac{\text{saved tensors} + \text{gradients}}{2}$.
+- Non-uniform architectures (e.g., alternating large/small layers) are simulated step-by-step to find the exact peak.
 
-Attention is the one place where what a training run *saves* for the backward pass depends on which kernel executes, not on the math. On a real GPU, `scaled_dot_product_attention` (SDPA) is a single fused op; on the meta device it runs the *math decomposition* — a sequence of ordinary primitives (matmul, `transpose`, `_safe_softmax`, `view`/`clone`), none of which carries the SDPA name. The `_safe_softmax` op is the SDPA signature in the dispatch trace: it only appears inside SDPA math decompositions (`torch.softmax` never dispatches it).
+---
 
-The kernel choice changes what is saved:
-
-- **Math path** (`SDPBackend.MATH`, and any execution of the math decomposition): the softmax output — the `[B, H, N, N]` attention-probability matrix — is genuinely *saved* for the backward pass, because the softmax gradient needs it.
-- **Flash / memory-efficient kernels** (modern GPUs): the kernel *recomputes* the attention matrix in backward instead of saving it. The saving is one `[B, H, N, N]` float32 matrix per attention head per layer.
-
-vram_guard detects SDPA ops in the dispatch trace — ops whose name starts with `_scaled_dot_product` (the fused flash/mem-efficient kernel variants, including `_scaled_dot_product_flash_attention_for_cpu`) or that are exactly `_safe_softmax` (the meta/math signature) — and models the attention matrix as **recomputed by default**, matching what the flash/mem-efficient kernel does on a real GPU. The marked storages are excluded from the tracker's saved-tensor pin (they do not inflate `activations_forward`) and from the meta saved-tensor estimate (they do not inflate `activations_backward` / `backward_peak`).
-
-Pass `--no-flash-attn` (`ProfileConfig.no_flash_attn=True`) to force the conservative math-path counting — the matrix is counted as saved — for unknown or old targets where flash/mem-efficient eligibility cannot be assumed. The flag is only meaningful with `backward_mode="meta"`: `estimate_saved_tensors_cpu` measures real saves and has no recompute assumption, so combining the flag with `"cpu"` is an error.
-
-Manual attention (matmul + `softmax`) never matches the SDPA detection: `torch.softmax` does not dispatch `_safe_softmax`, so the matrix is always counted as saved — which is correct, because a manual implementation genuinely saves it.
-
-The report surfaces the assumption: `TraceLivenessTracker.used_sdpa_recompute` is True and `sdpa_notes` names the affected ops when any SDPA op ran in recompute mode; the report then carries a consolidated note ("scaled_dot_product_attention: the [B,H,N,N] attention-probability matrix is modeled as recomputed in backward (flash/mem-efficient kernel assumption), not counted as saved. Pass --no-flash-attn to force the conservative math-path counting."). With the flag set, the note instead reads "Conservative SDPA accounting active (--no-flash-attn): ... counted as saved for backward (math-path semantics)."
-
-### Backward peak (non-uniform layers)
-
-The backward pass runs in reverse execution order. Each step frees one layer's saved tensors and produces that layer's gradient; gradients produced by earlier steps persist until the optimizer step. The peak coexistence of remaining resident tensors plus accumulated gradients depends on the *ordering* of layer sizes.
-
-For uniformly sized layers, the backward peak is roughly `(saved tensors + gradients) / 2`. For non-uniform layers it can be much higher: if a small layer is followed by a large one, the small layer's saved tensors are freed early while the large layer's gradient is still being produced, so the large gradient coexists with most of the remaining saved tensors.
-
-`compute_backward_peak` (in `src/vram_guard/core/backward_peak.py`) simulates this exactly. It takes the per-layer saved-tensor residency at the backward start (`estimate_saved_tensors_meta`/`estimate_saved_tensors_cpu`'s `per_layer`: a list of `(module_name, saved_bytes)` pairs in forward execution order whose sum is the deduplicated saved-tensor footprint), plus the per-layer gradient bytes (`per_layer_gradient_memory` in `src/vram_guard/core/engine.py`), then walks the layers in reverse order, per step:
-
-1. Free the current layer's saved tensors.
-2. Add the current layer's gradient to the running cumulative.
-3. Record the coexistence of remaining saved tensors plus cumulative gradients.
-
-Layers whose only saved tensors were parameters/buffers are absent from the residency; the profiler appends them with zero resident bytes so the walk still accumulates their gradients.
-
-All saved tensors coexist at the backward start, so the peak is at least the saved-tensor footprint; the walk adds each layer's gradient as it is produced. The peak of all steps is the backward peak, carried on `MemoryBreakdown.backward_peak`. When the saved-tensor estimate is unavailable (it carries no per-layer residency), the simulation falls back to the tracker's live-at-forward-peak set (`per_layer_live_at_peak()`).
-
-`backward_peak` feeds `peak_estimate` only. It is exposed in the JSON export as `breakdown.backward_peak` (and `human_readable.backward_peak`, human-readable bytes) and as a "Backward Peak" row in the Markdown report whenever it is available; both are omitted when `backward_peak` is `None`.
-
-### Optimizer intermediates
-
-Temporary buffers allocated during the optimizer update step on top of the
-resident gradients. The per-element factors are calibrated from GPU measurement
-(byte-exact across two runs):
-
-- `adam` / `adamw`: **4 B/elem** — measured 1.0x gradients (one denominator
-  `sqrt` temp for the non-fused and foreach paths; the fused kernel allocates
-  none and is not modeled separately).
-- `adafactor`: **4 B/elem** — measured 0.9403x, rounded up to 1.0x so the
-  estimate never falls below the measured transient.
-- `adamw_8bit`: **0 B/elem** — measured 0.0x: the bitsandbytes kernel performs
-  the dequantized fp32 update fully in-place, allocating no temp buffer above
-  the resident gradients (like `sgd`).
-- `sgd`: **0 B/elem** — measured in-place momentum update (transient 0).
-
-### Total & Realistic Peak
+## Total vs. Realistic Peak
 
 ```python
 total = (
@@ -177,59 +147,67 @@ peak_estimate = (
 )
 ```
 
-`MemoryBreakdown.total` is the worst-case capacity-planning upper bound. `MemoryBreakdown.peak_estimate` models the realistic peak VRAM based on PyTorch/HuggingFace execution phases: the always-resident static components plus the maximum over three phases that do not peak simultaneously:
+- **`total`**: Upper bound sum of all components assuming worst-case simultaneous allocation.
+- **`peak_estimate`**: Realistic peak based on non-overlapping execution phases:
+  - **Forward Phase**: `activations_forward` (includes pinned saved tensors).
+  - **Backward Phase**: `backward_peak` (or `activations_forward + gradients` fallback).
+  - **Optimizer Phase**: `gradients + optimizer_intermediates`.
 
-- the forward phase: `activations_forward`, which already contains every tensor autograd retains for the backward pass (saved tensors are pinned into the live set),
-- the backward phase: the liveness-simulated `backward_peak` when available; otherwise `activations_forward + gradients` (the forward allocation already contains every saved tensor, and the backward phase can at most hold those plus the accumulated gradients),
-- the optimizer phase: gradients plus optimizer update-step temporaries (`gradients + optimizer_intermediates`).
+### Platform Overhead
 
-#### Platform overhead padding
+Models non-freed per-device workspace (e.g., CUDA context, driver allocations):
+- **Default**: 256 MiB (`--platform-overhead 256MiB`; set to `0` to disable).
+- Added to `peak_estimate` only (scaled per rank).
+- Validated tolerance: Over-predicts by at most $\sim 20\%$ (meta mode) or $\sim 25\%$ (CPU mode).
 
-Real GPUs hold an always-resident per-device workspace that is not a model component: on NVIDIA the CUDA context plays this role, and on other backends the kernel workspaces do the same. The workspace is a live allocation that `empty_cache()` cannot free, so an estimate that omits it under-predicts the real peak on exactly the models whose components are otherwise exact.
+---
 
-`ProfileConfig.platform_overhead_bytes` (default 256 MiB; CLI `--platform-overhead`, accepting binary sizes like `--platform-overhead 128MiB`; `0` disables it) models this per-device workspace. The padding is added to `peak_estimate` only — it is exposed as `MemoryBreakdown.platform_overhead` and as a "Platform Overhead" row in the markdown report (and `platform_overhead` in JSON) whenever it is nonzero, but `total` stays the pure model-component sum, so with the padding active `peak_estimate` can exceed `total`. It scales per-rank (`cluster_peak_estimate = peak_estimate * world_size`): every rank owns its own workspace.
+## Distributed Sharding
 
-The default 256 MiB is a conservative round-up of the measured workspace and covers the worst observed gap on a typical training GPU with margin; the GPU-validated matrix never under-predicts with it. Tune it per platform — `--platform-overhead 0` on a backend with no workspace, a larger value where drivers reserve more. Actual GPU VRAM may still be slightly higher than `peak_estimate` due to memory fragmentation or unmodeled workspace buffers; `--platform-overhead` is the headroom knob.
+When using `--distributed-strategy` with `world_size > 1`, reported metrics are per-rank:
 
-The final `peak_estimate` carries a validated tolerance: with the default padding it over-predicts only and never under-predicts — up to ~20% in meta backward mode and up to ~25% in cpu mode. The tolerance is reported as `±{peak_tolerance_pct}%` on the Realistic Peak row (and as `peak_tolerance_pct` in the JSON export); it applies to the whole peak, not to any single component.
+| Strategy | Sharded Components | Activation Sharding |
+|---|---|---|
+| **ZeRO-1** | `optimizer_states`, `optimizer_intermediates` | Full (unsharded) |
+| **ZeRO-2** | `optimizer_states`, `optimizer_intermediates`, `gradients` | Full (unsharded) |
+| **ZeRO-3 / FSDP** | `parameters`, `gradients`, `optimizer_states`, `optimizer_intermediates` | Full (unsharded) |
+| **Tensor Parallelism (TP)** | All static components ($\div \text{world\_size}$) | Divided by `world_size` |
+| **Pipeline Parallelism (PP)** | Per-stage layer subsets | Divided across stages |
 
-### Distributed sharding
+- **Backward Peak**: Re-simulated on sharded tensors rather than scaled down linearly.
+- **Cluster Aggregates**: `cluster_total = total * world_size` and `cluster_peak_estimate = peak_estimate * world_size`.
 
-With a distributed strategy (`--distributed-strategy`) and `world_size > 1`, every `MemoryBreakdown` value is a per-rank (per-device) estimate. Sharding is split across two layers because the two groups of terms are produced at different points in the pipeline:
-
-- **Static components** (`parameters`, `gradients`, `optimizer_states`, `optimizer_intermediates`, `master_weights`) are derived from the model's shape before the forward pass runs. `apply_sharding` divides them by the world size for exactly the strategies that shard that component: ZeRO-1 shards only optimizer state; ZeRO-2/3 and FSDP shard gradients and optimizer state (FSDP additionally shards parameters); TP and PP shard all of them (each PP stage owns a slice of the layers).
-- **Measured activation terms** (`activations_forward`, `activations_backward`, `backward_peak`) are runtime measurements produced by the activation tracker and the saved-tensor estimate after the static model is built. The profiler applies `activation_shard_factors` to them so the final report is per-device:
-
-  - `activations_forward` and `activations_backward` are divided by the world size only for tensor parallelism (hidden-dimension split) and pipeline parallelism (per-stage layers); all other strategies keep them full per rank.
-  - `backward_peak` is recomputed by running the backward simulation on the sharded inputs rather than dividing the unsharded peak: the live activations are divided exactly when activations are sharded (TP/PP, so the peak scales exactly with the world size), and the per-layer gradients are divided whenever the strategy shards the `gradients` component (TP/PP, ZeRO-2/3, FSDP). For ZeRO-2/3 and FSDP the peak is a genuinely different trajectory: full activations coexisting with sharded gradients, which a scalar division of the unsharded peak cannot express.
-
-The cluster-level aggregates (`cluster_total`, `cluster_peak_estimate`) multiply the per-rank values by the world size.
+---
 
 ## FLOPs
 
-FLOPs are a bonus metric, not memory. They are counted during the forward pass via `FlopCounterMode` and stored in `MemoryBreakdown.flops`. If FLOP counting fails, a note is attached to the report and counting is skipped (the forward pass still runs).
+Forward-pass FLOPs are measured via `FlopCounterMode` and recorded in `MemoryBreakdown.flops`.
 
-## Worked example
+---
 
-A model with 964 B of float32 parameters that are all trainable, profiled with AdamW and meta backward mode (default settings, including the 256 MiB platform-overhead padding):
+## Worked Example
+
+A model with 241 float32 parameters (964 B), all trainable, profiled with AdamW, meta backward mode, and default 256 MiB platform overhead:
 
 | Component | Bytes | Derivation |
-|-----------|-------|------------|
+|---|---|---|
 | Parameters | 964 | 241 elements × 4 B |
-| Gradients | 964 | same, all trainable |
-| Optimizer States | 1,928 | 8 B × 241 elements |
-| Optimizer Intermediates | 964 | 4 B × 241 elements (measured 1.0x grads) |
-| Activations (Forward) | 320 | measured by hooks |
-| Activations (Backward) | 240 | meta estimate |
-| Backward Peak | 964 | simulated |
-| Platform Overhead | 268,435,456 | default 256 MiB padding, peak only |
-| **Total** | 5,380 | worst-case sum (padding excluded) |
-| **Realistic Peak** | 268,440,276 | phase-based max + 256 MiB padding, ±20% |
+| Gradients | 964 | 241 elements × 4 B (all trainable) |
+| Optimizer States | 1,928 | 8 B × 241 elements (AdamW) |
+| Optimizer Intermediates | 964 | 4 B × 241 elements (1.0× gradients) |
+| Activations (Forward) | 320 | Measured via hooks |
+| Activations (Backward) | 240 | Meta saved-tensor estimate |
+| Backward Peak | 964 | Backward simulation |
+| Platform Overhead | 268,435,456 | Default 256 MiB padding (peak only) |
+| **Total** | **5,380** | Sum of components (excludes overhead) |
+| **Realistic Peak** | **268,440,276** | Phase max + 256 MiB overhead ($\pm 20\%$) |
 
-The padding is what the CLI prints by default; pass `--platform-overhead 0` to drop it (peak back to 4,820 B).
+*Pass `--platform-overhead 0` to view the raw compute peak (4,820 B).*
+
+---
 
 ## Limitations
 
-- No inference-only mode
-- No per-tensor quantization accounting
-- The backward peak is an analytical model of the backward pass, not a measurement of a real backward run.
+- Training memory estimation only (no inference-only mode).
+- No per-tensor quantization variation within a single layer.
+- Backward peak is an analytical simulation rather than hardware measurement.

@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 import torch
+from torch import nn
 from torch.utils._pytree import tree_map_only
 
 try:
@@ -54,37 +55,8 @@ _PEAK_TOLERANCE_PCT_BY_MODE = {
 
 
 def profile(config: ProfileConfig) -> Report:
-    """Profile a model's VRAM usage for a given batch configuration.
-
-    Builds the model on the ``meta`` device, reconstructs placeholder
-    inputs from a batch schema or a pickled sample, runs a forward pass
-    with activation tracking, computes parameter / gradient / optimizer /
-    activation memory, and returns a formatted :class:`Report`.
-
-    The backward peak is simulated from the per-layer gradient bytes and the
-    tracker's live set at the forward peak (see
-    :meth:`TraceLivenessTracker.per_layer_live_at_peak`).  When uncertain
-    dispatch is encountered (custom autograd functions, in-place/custom ops),
-    the affected storages are retained conservatively and a note is appended
-    to the report, consistent with the upper-bound contract.
-
-    Args:
-        config: Profiling configuration specifying the model factory,
-            input mode, and optimizer/output format.
-
-    Returns:
-        A :class:`Report` with the full memory breakdown and formatted
-        output string.
-
-    Raises:
-        ValueError: If the optimizer is unsupported, the output format
-            is invalid, the input configuration is inconsistent, the
-            backward mode is unknown, or ``master_weights=True`` is
-            combined with no effective mixed-precision dtype.
-        ImportError: If the model factory module cannot be imported.
-        AttributeError: If the factory function does not exist.
-    """
-    # 1. Validate output format, backward mode, and input mode consistency.
+    """Profile a model's VRAM usage for a given batch configuration."""
+    # 1. Validate configuration and determine precision modes.
     validate_output_format(config.output_format)
     validate_backward_mode(config.backward_mode)
     validate_no_flash_attn(config.no_flash_attn, config.backward_mode)
@@ -97,57 +69,16 @@ def profile(config: ProfileConfig) -> Report:
     input_dtype = mp_dtype if stored_mode else None
     inputs = _resolve_inputs(config, dtype=input_dtype)
 
-    # 2. Build the model and run the forward pass inside the meta-device
-    #    context so every parameter and intermediate activation lands on
-    #    ``torch.device("meta")``.
+    # 2. Build model and run forward pass on meta device.
     with init_meta_weights():
         model = build_model(config.model_factory, config.config_path)
         ensure_model_on_meta(model)
 
         tracker = TraceLivenessTracker(no_flash_attn=config.no_flash_attn)
         tracker.attach(model)
-        flops = None
-        flops_note: str | None = None
-        # Record the external input batch's storage keys so the saved-tensor
-        # pin below skips it: autograd saves the input for the backward pass,
-        # but it must only count toward the forward peak when the user opted
-        # in via include_input_in_peak (the top-level module is never a leaf,
-        # so the input would otherwise be invisible to the tracker despite
-        # being resident for the whole forward).
-        tracker.register_external_inputs(inputs)
-        if config.include_input_in_peak:
-            tracker.add_model_inputs(inputs)
-        # Gradient-checkpointing detection is always on: the patched
-        # torch.utils.checkpoint marks checkpointed segments on the tracker,
-        # which accounts their transient internals correctly.  With
-        # detect_checkpointing=False the patch is skipped entirely, so the
-        # model is accounted as if it did not use checkpointing.
-        checkpoint_ctx = GradientCheckpointingContext(tracker) if config.detect_checkpointing else nullcontext()
-        try:
-            if FlopCounterMode is None:
-                flops_note = "FLOP counting unavailable: torch.utils.flop_counter requires torch >= 2.1"
-                with checkpoint_ctx:
-                    with tracker.saved_tensors_context():
-                        _run_forward(model, inputs, dtype=mp_dtype)
-            else:
-                try:
-                    with FlopCounterMode(display=False) as flop_counter:
-                        with checkpoint_ctx:
-                            with tracker.saved_tensors_context():
-                                _run_forward(model, inputs, dtype=mp_dtype)
-                    flops = flop_counter.get_total_flops()
-                except Exception as exc:
-                    flops_note = f"FLOPs counting unavailable: {exc}"
-        finally:
-            tracker.detach()
-        activation_mem = tracker.get_activation_memory()
-        per_layer_mem = tracker.per_layer_memory() if config.per_layer else None
+        activation_mem, per_layer_mem, flops, flops_note = _run_forward_pass(model, inputs, tracker, config, mp_dtype)
 
-        # 3. Estimate backward saved-tensor memory on the meta device. Must
-        #    stay inside the meta context so intermediate tensors are shape-only.
-        #    With detection disabled, the estimate neutralizes the model's
-        #    torch.utils.checkpoint calls so it reflects the non-checkpointed
-        #    accounting, matching the forward pass above.
+        # 3. Estimate backward saved-tensor memory (meta or cpu mode).
         backward_bytes = 0
         backward_note: str | None = None
         estimate: SavedTensorEstimate | None = None
@@ -168,8 +99,6 @@ def profile(config: ProfileConfig) -> Report:
                     "the Activations (Backward) row is omitted."
                 )
 
-    # 4. For ``backward_mode="cpu"``, build a real CPU model and inputs and
-    #    run an actual forward+backward pass to measure saved tensors.
     if config.backward_mode == "cpu":
         cpu_model = build_model(config.model_factory, config.config_path)
         if stored_mode and mp_dtype is not None:
@@ -178,10 +107,7 @@ def profile(config: ProfileConfig) -> Report:
         estimate = estimate_saved_tensors_cpu(cpu_model, cpu_inputs, autocast_dtype=mp_dtype)
         backward_bytes = estimate.bytes_used
 
-    # 5. Compute parameter / gradient / optimizer memory and splice
-    #    in the activation and backward counts. The backward peak is
-    #    simulated from the per-layer gradient bytes and the forward
-    #    execution order recorded by the tracker.
+    # 4. Compute memory breakdown and simulate backward peak.
     breakdown = memory_breakdown(
         model,
         optimizer=config.optimizer,
@@ -191,44 +117,15 @@ def profile(config: ProfileConfig) -> Report:
         world_size=config.world_size,
     )
     per_layer_grads = per_layer_gradient_memory(model, dtype=None)
-    # Activation terms are runtime measurements, so they are sharded here —
-    # not in apply_sharding, which only models the static parameter/gradient/
-    # optimizer components. The backward simulation runs on the per-rank live
-    # activations and per-layer gradients, so the returned peak is already
-    # per-device: TP/PP divide both inputs (the peak scales exactly), while
-    # ZeRO-2/3 and FSDP divide only the gradients and keep activations full
-    # (the peak is recomputed over the mixed trajectory, which a scalar
-    # division of the unsharded peak cannot express).
     act_factors = activation_shard_factors(config.distributed_strategy, config.world_size)
     sharded_per_layer_grads = {name: bytes_ // act_factors.gradient_divisor for name, bytes_ in per_layer_grads.items()}
-    # Backward peak: simulate over the per-layer SAVED-TENSOR residency
-    # (deduplicated, in forward execution order) — the tensors the backward
-    # pass actually holds and frees layer-by-layer. This is the accurate
-    # resident set for the backward phase. Fall back to the tracker's
-    # live-at-forward-peak set only when the saved-tensor estimate is
-    # unavailable (estimation failed, or the estimate carries no per-layer
-    # residency).
-    saved_residency = estimate.per_layer if estimate is not None else None
-    if saved_residency:
-        residency = [(name, bytes_ // act_factors.activation_divisor) for name, bytes_ in saved_residency.items()]
-        # Layers whose only saved tensors were parameters/buffers (excluded
-        # from the saved-tensor estimate) are absent from the residency but
-        # still produce gradients during the backward pass; append them with
-        # zero resident bytes so the simulation walks them in reverse order
-        # (processed first) and accumulates their gradients.
-        present = {name for name, _ in residency}
-        for name in sharded_per_layer_grads:
-            if name not in present:
-                residency.append((name, 0))
-    else:
-        live_at_peak = tracker.per_layer_live_at_peak()
-        residency = [(name, bytes_ // act_factors.activation_divisor) for name, bytes_ in live_at_peak]
-    backward_peak = compute_backward_peak(residency, sharded_per_layer_grads)
-    # The live-at-peak snapshot is read above; finalize the tracker's per-run
-    # live state so the profiler's tracker stays single-run.
+
+    backward_peak = _simulate_backward_peak(estimate, tracker, sharded_per_layer_grads, act_factors.activation_divisor)
     tracker.finalize_forward()
+
     if per_layer_mem is not None:
         per_layer_mem = {name: bytes_ // act_factors.activation_divisor for name, bytes_ in per_layer_mem.items()}
+
     breakdown = dataclasses.replace(
         breakdown,
         activations_forward=activation_mem // act_factors.activation_divisor,
@@ -240,7 +137,73 @@ def profile(config: ProfileConfig) -> Report:
         platform_overhead=config.platform_overhead_bytes,
     )
 
-    # 6. Format and return the report.
+    notes = _assemble_notes(config, tracker, flops_note, backward_note)
+    report = Report(breakdown=breakdown, notes=notes)
+    formatted = format_report(report, format=config.output_format)
+    return dataclasses.replace(report, formatted_output=formatted)
+
+
+def _run_forward_pass(
+    model: nn.Module,
+    inputs: Any,
+    tracker: TraceLivenessTracker,
+    config: ProfileConfig,
+    mp_dtype: torch.dtype | None,
+) -> tuple[int, dict[str, int] | None, int | None, str | None]:
+    flops = None
+    flops_note: str | None = None
+    tracker.register_external_inputs(inputs)
+    if config.include_input_in_peak:
+        tracker.add_model_inputs(inputs)
+
+    checkpoint_ctx = GradientCheckpointingContext(tracker) if config.detect_checkpointing else nullcontext()
+
+    try:
+        if FlopCounterMode is None:
+            flops_note = "FLOP counting unavailable: torch.utils.flop_counter requires torch >= 2.1"
+            with checkpoint_ctx, tracker.saved_tensors_context():
+                _run_forward(model, inputs, dtype=mp_dtype)
+        else:
+            with FlopCounterMode(display=False) as flop_counter:
+                with checkpoint_ctx, tracker.saved_tensors_context():
+                    _run_forward(model, inputs, dtype=mp_dtype)
+            try:
+                flops = flop_counter.get_total_flops()
+            except Exception as exc:
+                flops_note = f"FLOPs counting unavailable: {exc}"
+    finally:
+        tracker.detach()
+
+    activation_mem = tracker.get_activation_memory()
+    per_layer_mem = tracker.per_layer_memory() if config.per_layer else None
+    return activation_mem, per_layer_mem, flops, flops_note
+
+
+def _simulate_backward_peak(
+    estimate: SavedTensorEstimate | None,
+    tracker: TraceLivenessTracker,
+    sharded_per_layer_grads: dict[str, int],
+    activation_divisor: int,
+) -> int:
+    saved_residency = estimate.per_layer if estimate is not None else None
+    if saved_residency:
+        residency = [(name, bytes_ // activation_divisor) for name, bytes_ in saved_residency.items()]
+        present = {name for name, _ in residency}
+        for name in sharded_per_layer_grads:
+            if name not in present:
+                residency.append((name, 0))
+    else:
+        live_at_peak = tracker.per_layer_live_at_peak()
+        residency = [(name, bytes_ // activation_divisor) for name, bytes_ in live_at_peak]
+    return compute_backward_peak(residency, sharded_per_layer_grads)
+
+
+def _assemble_notes(
+    config: ProfileConfig,
+    tracker: TraceLivenessTracker,
+    flops_note: str | None,
+    backward_note: str | None,
+) -> list[str]:
     checkpoint_note: str | None = None
     checkpointed = tracker.checkpointed_modules
     if config.detect_checkpointing and checkpointed:
@@ -256,6 +219,7 @@ def profile(config: ProfileConfig) -> Report:
             "Gradient-checkpointing detection is disabled (--no-checkpoint-detection): "
             "torch.utils.checkpoint segments are accounted as if the model did not checkpoint."
         )
+
     sdpa_note: str | None = None
     if config.no_flash_attn:
         sdpa_note = (
@@ -270,6 +234,7 @@ def profile(config: ProfileConfig) -> Report:
             "assumption), not counted as saved. Pass --no-flash-attn to force the "
             "conservative math-path counting."
         )
+
     notes = [note for note in (flops_note, backward_note, checkpoint_note, sdpa_note) if note]
     if tracker.used_conservative_fallback:
         notes.append(
@@ -277,9 +242,7 @@ def profile(config: ProfileConfig) -> Report:
             "functions, in-place/custom ops) conservatively; "
             "activations_forward is a conservative upper bound."
         )
-    report = Report(breakdown=breakdown, notes=notes)
-    formatted = format_report(report, format=config.output_format)
-    return dataclasses.replace(report, formatted_output=formatted)
+    return notes
 
 
 # ------------------------------------------------------------------

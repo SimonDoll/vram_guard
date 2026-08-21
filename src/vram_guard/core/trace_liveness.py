@@ -1,8 +1,7 @@
 """Dispatch-level storage liveness tracker.
 
-This module replaces the old FX/leaf-hook :class:`ActivationTracker` with a
-lean :class:`torch.utils._python_dispatch.TorchDispatchMode`-based engine.  It
-records every ATen operation dispatched during a forward pass, then replays the
+A :class:`torch.utils._python_dispatch.TorchDispatchMode`-based engine that
+records every ATen operation dispatched during a forward pass and replays the
 trace post-hoc to compute the *exact* last-use liveness of each tensor storage.
 
 Design
@@ -66,7 +65,7 @@ import torch.nn as nn
 from torch.utils._python_dispatch import TorchDispatchMode, _pop_mode, _push_mode
 from torch.utils.hooks import RemovableHandle
 
-from vram_guard.core._util import iter_output_tensors, storage_key
+from vram_guard.core._util import iter_output_tensors, storage_key, tensor_bytes
 from vram_guard.core.sdpa import sdpa_op_recompute
 
 #: Producer label for external model inputs pinned via :meth:`add_model_inputs`.
@@ -200,28 +199,6 @@ _SAFE_OPS: frozenset[str] = frozenset(
 )
 
 
-def _extract_tensors(obj: object) -> list[torch.Tensor]:
-    """Return every :class:`torch.Tensor` leaf in *obj* (as a list)."""
-    return list(iter_output_tensors(obj))
-
-
-def _tensor_bytes(t: torch.Tensor) -> int:
-    """Return the byte size of a tensor (``numel() * element_size()``)."""
-    return t.numel() * t.element_size()
-
-
-def _storage_key(t: torch.Tensor) -> int:
-    """Return the storage identity of *t*, stable across devices and aliases.
-
-    ``untyped_storage()`` returns a wrapper cached per storage and shared by
-    every aliased view, so ``id`` of that wrapper is a stable storage identity:
-    two views of one storage produce the same key.  The caller must hold a
-    strong reference to the storage (via the tracker's ``_live_refs``) for the
-    key to remain unique while it is live.
-    """
-    return id(t.untyped_storage())
-
-
 #: Note appended when an SDPA op runs in recompute mode (the attention matrix
 #: is modeled as recomputed by the flash/mem-efficient kernel in backward).
 _SDPA_RECOMPUTE_NOTE = (
@@ -231,23 +208,18 @@ _SDPA_RECOMPUTE_NOTE = (
 )
 
 
-@dataclass
+@dataclass(slots=True)
 class _OpRecord:
     """One dispatched ATen op captured during the tracked forward."""
 
     inputs: list[int] = field(default_factory=list)  # input storage keys
     outputs: list[int] = field(default_factory=list)  # output storage keys
     output_refs: list[torch.Tensor] = field(default_factory=list)  # strong refs
-    output_bytes: list[int] = field(default_factory=list)
-    output_modules: list[str] = field(default_factory=list)
     inplace: bool = False
     uncertain: bool = False
     module: str = _UNKNOWN_LABEL
     scope: int = 0  # checkpoint-scope depth when this op ran (0 = outside)
-    scope_begin: bool = False
     scope_end: bool = False
-    sdpa: bool = False  # op belongs to the SDPA family (_scaled_dot_product* / _safe_softmax)
-    sdpa_recompute: bool = False  # the op ran in recompute mode (matrix not saved)
 
 
 class TraceLivenessTracker(TorchDispatchMode):
@@ -293,18 +265,14 @@ class TraceLivenessTracker(TorchDispatchMode):
         self.detach()
         self.reset()
         self._model = model
-        self._param_storages = {_storage_key(p) for p in model.parameters()} | {
-            _storage_key(b) for b in model.buffers()
-        }
+        self._param_storages = {storage_key(p) for p in model.parameters()} | {storage_key(b) for b in model.buffers()}
         module_names = {id(m): name for name, m in model.named_modules()}
         self._all_module_names = module_names
 
         # Leaf-module stack hooks for per-layer attribution.
-        self._leaf_names: dict[int, str] = {
-            id(m): name for name, m in model.named_modules() if len(list(m.children())) == 0
-        }
+        self._leaf_names: dict[int, str] = {id(m): name for name, m in model.named_modules() if not any(m.children())}
         for module in model.modules():
-            if len(list(module.children())) == 0:
+            if not any(module.children()):
                 self._handles.append(module.register_forward_pre_hook(self._module_pre_hook))
                 self._handles.append(module.register_forward_hook(self._module_post_hook))
 
@@ -371,17 +339,17 @@ class TraceLivenessTracker(TorchDispatchMode):
 
     def register_external_inputs(self, obj: object) -> None:
         """Record storage keys of external inputs to exclude from saved-tensor pinning."""
-        for tensor in _extract_tensors(obj):
-            self._external_storages.add(_storage_key(tensor))
+        for tensor in iter_output_tensors(obj):
+            self._external_storages.add(storage_key(tensor))
 
     def add_model_inputs(self, obj: object) -> None:
         """Pin external model inputs into the live set so they count toward the peak."""
-        for tensor in _extract_tensors(obj):
-            key = _storage_key(tensor)
-            self._live[key] = max(self._live.get(key, 0), _tensor_bytes(tensor))
+        for tensor in iter_output_tensors(obj):
+            key = storage_key(tensor)
+            self._live[key] = max(self._live.get(key, 0), tensor_bytes(tensor))
             self._live_refs[key] = tensor
             self._live_module.setdefault(key, _MODEL_INPUT_LABEL)
-            self._input_sizes[key] = (_tensor_bytes(tensor), tensor)
+            self._input_sizes[key] = (tensor_bytes(tensor), tensor)
         self._refresh_peak()
 
     def mark_checkpointed(self, module: nn.Module) -> None:
@@ -424,7 +392,7 @@ class TraceLivenessTracker(TorchDispatchMode):
         """Pin autograd saved tensors into the live set (union semantics)."""
 
         def pack(tensor: torch.Tensor) -> torch.Tensor:
-            key = _storage_key(tensor)
+            key = storage_key(tensor)
             # SDPA attention matrices modeled as recomputed are not saved for
             # backward: the flash/mem-efficient kernel recomputes them, so they
             # must not be pinned through the forward/backward boundary.
@@ -433,7 +401,7 @@ class TraceLivenessTracker(TorchDispatchMode):
             # Exclude parameters/buffers and registered external inputs: they
             # are static memory or pinned separately, not incremental saves.
             if key not in self._param_storages and key not in self._external_storages:
-                self._saved_sizes[key] = (_tensor_bytes(tensor), tensor)
+                self._saved_sizes[key] = (tensor_bytes(tensor), tensor)
             return tensor
 
         def unpack(tensor: torch.Tensor) -> torch.Tensor:
@@ -451,16 +419,10 @@ class TraceLivenessTracker(TorchDispatchMode):
     ) -> Any:
         kwargs = kwargs or {}
         base_name = func.__name__.split(".", 1)[0]
-        # SDPA recompute handling: when an SDPA op runs in recompute mode, mark
-        # the attention-probability matrix storages (the _safe_softmax input —
-        # the qk^T product — and output, which alias on the meta device) so the
-        # saved-tensor pack hook skips them. Input storages must be marked
-        # BEFORE the op runs: the qk save fires inside its dispatch. The
-        # fused-kernel ops (_scaled_dot_product_flash_attention* /
-        # _scaled_dot_product_flash_attention_for_cpu / mem-efficient variants)
-        # recompute the matrix; the *_math path and a real-device math
-        # decomposition save it. On meta we assume the no-GPU modern-GPU
-        # default (flash/mem-efficient eligibility) and model it as recomputed.
+        # SDPA recompute handling: Mark attention-probability matrix storages
+        # (_safe_softmax input and output) to skip saved-tensor packing,
+        # simulating flash/mem-efficient kernels which recompute this matrix.
+        # Inputs must be marked before dispatch since the save fires internally.
         recompute = self._collecting and sdpa_op_recompute(base_name, args, self._no_flash_attn)
         if recompute and base_name == "_safe_softmax":
             for arg in args:
@@ -468,7 +430,7 @@ class TraceLivenessTracker(TorchDispatchMode):
                     self._sdpa_recompute_storages.add(storage_key(arg))
         result = func(*args, **kwargs)
         if recompute and base_name == "_safe_softmax":
-            for out in _extract_tensors(result):
+            for out in iter_output_tensors(result):
                 self._sdpa_recompute_storages.add(storage_key(out))
         if recompute:
             self._used_sdpa_recompute = True
@@ -526,10 +488,10 @@ class TraceLivenessTracker(TorchDispatchMode):
         in_tensors: list[int] = []
         for arg in args:
             if isinstance(arg, torch.Tensor):
-                in_tensors.append(_storage_key(arg))
+                in_tensors.append(storage_key(arg))
         rec.inputs = [k for k in in_tensors if k not in self._param_storages]
-        for out in _extract_tensors(result):
-            key = _storage_key(out)
+        for out in iter_output_tensors(result):
+            key = storage_key(out)
             if key not in self._param_storages:
                 rec.output_refs.append(out)
                 rec.outputs.append(key)
@@ -537,38 +499,20 @@ class TraceLivenessTracker(TorchDispatchMode):
         rec.uncertain = base_name not in _SAFE_OPS
         rec.module = self._module_stack[-1] if self._module_stack else _ROOT_LABEL
         rec.scope = len(self._scope_stack)
-        rec.sdpa = base_name.startswith("_scaled_dot_product") or base_name == "_safe_softmax"
-        rec.sdpa_recompute = rec.sdpa and sdpa_op_recompute(base_name, args, self._no_flash_attn)
         self._trace.append(rec)
 
     def begin_checkpoint_block(self) -> None:
-        """Open a checkpoint scope: the boundary input is retained, internals transient.
-
-        Called by the patched ``torch.utils.checkpoint`` before a checkpointed
-        segment runs.  The segment's boundary input (the first consumer inside
-        the scope) stays live through the segment for the backward recompute;
-        the segment's internal activations are materialized (they count toward
-        the forward peak) and released when :meth:`end_checkpoint_block` runs,
-        because the backward pass recomputes them.
-        """
+        """Open a checkpoint scope: the boundary input is retained, internals transient."""
         self._scope_stack.append(len(self._trace))
 
     def end_checkpoint_block(self, result: object) -> None:
-        """Close a checkpoint scope, releasing transient internals.
-
-        Pops the innermost scope and appends an end marker carrying the
-        segment's boundary output (retained as a saved tensor).  Internal
-        activations produced inside the scope are released from the live set at
-        replay time (they are recomputed during the backward pass), so the
-        forward peak counts them transiently without double-counting the
-        recompute.
-        """
+        """Close a checkpoint scope, releasing transient internals."""
         if not self._scope_stack:
             return
         self._scope_stack.pop()
         rec = _OpRecord(scope_end=True)
-        for tensor in _extract_tensors(result):
-            key = _storage_key(tensor)
+        for tensor in iter_output_tensors(result):
+            key = storage_key(tensor)
             if key not in self._param_storages:
                 rec.output_refs.append(tensor)
                 rec.outputs.append(key)
@@ -603,19 +547,13 @@ class TraceLivenessTracker(TorchDispatchMode):
             self._live_refs[key] = tensor
             self._live_module.setdefault(key, _MODEL_INPUT_LABEL)
 
-        # Checkpoint-scope bookkeeping.  Inside a checkpoint segment every
-        # produced activation is materialized and pinned (counts toward the
-        # forward peak) until the segment completes, then released together
-        # because the backward pass recomputes them; the segment's boundary
-        # input and boundary output stay live.
+        # Checkpoint-scope bookkeeping.
         scope_internals: list[set[int]] = []
         scope_boundaries: list[set[int]] = []
         pinned: set[int] = set()
 
         for rec in self._trace:
             if rec.scope_end:
-                # Close the innermost scope: release its transient internals,
-                # then retain the segment's boundary output.
                 if scope_internals:
                     internals = scope_internals.pop()
                     for key in scope_boundaries.pop():
@@ -626,21 +564,18 @@ class TraceLivenessTracker(TorchDispatchMode):
                             self._live.pop(key, None)
                             self._live_refs.pop(key, None)
                             self._live_module.pop(key, None)
-                self._add_outputs(rec)  # boundary output retained
+                self._add_outputs(rec)
                 self._refresh_peak()
                 continue
 
-            # Enter any newly opened scopes for this op's depth.
             while rec.scope > len(scope_internals):
                 scope_internals.append(set())
                 scope_boundaries.append(set())
 
             if rec.scope > 0:
-                # First op at this depth: its inputs are the boundary inputs.
                 if rec.scope == len(scope_internals) and not scope_boundaries[-1]:
                     scope_boundaries[-1].update(rec.inputs)
                     pinned.update(rec.inputs)
-                # Produced outputs are scope internals, pinned until scope end.
                 for key in rec.outputs:
                     if key not in rec.inputs:
                         scope_internals[-1].add(key)
@@ -648,7 +583,6 @@ class TraceLivenessTracker(TorchDispatchMode):
 
             self._add_outputs(rec)
             self._refresh_peak()
-            # Free consumed storages whose last consumer just completed.
             for key in rec.inputs:
                 remaining = consumer_count.get(key, 0) - 1
                 consumer_count[key] = remaining
@@ -665,10 +599,8 @@ class TraceLivenessTracker(TorchDispatchMode):
     def _add_outputs(self, rec: _OpRecord) -> None:
         module = rec.module
         for tensor, key in zip(rec.output_refs, rec.outputs, strict=False):
-            bytes_ = _tensor_bytes(tensor)
+            bytes_ = tensor_bytes(tensor)
             if key in rec.inputs:
-                # View/alias/in-place: output shares an input storage. Never
-                # create a second entry; max-guard the existing one.
                 if key in self._live:
                     self._live[key] = max(self._live[key], bytes_)
                     self._live_refs[key] = tensor
@@ -684,9 +616,9 @@ class TraceLivenessTracker(TorchDispatchMode):
             self._notes.append(f"in-place mutation: {module}")
 
     def _pin_outputs(self, output: Any) -> None:
-        for tensor in _extract_tensors(output):
-            key = _storage_key(tensor)
-            self._live[key] = max(self._live.get(key, 0), _tensor_bytes(tensor))
+        for tensor in iter_output_tensors(output):
+            key = storage_key(tensor)
+            self._live[key] = max(self._live.get(key, 0), tensor_bytes(tensor))
             self._live_refs[key] = tensor
             self._live_module.setdefault(key, _ROOT_LABEL)
 
@@ -702,16 +634,7 @@ class TraceLivenessTracker(TorchDispatchMode):
             self._peak_live_by_module = grouped
 
     def _finalize_peak(self) -> None:
-        """Compute the retained-through-backward peak for saved-tensor runs.
-
-        When the saved-tensor context is active, autograd pins the saved
-        tensors AND the peak intermediate activations through the
-        forward/backward boundary, alongside the model output.  The realistic
-        forward peak is the union of the program-live-at-peak storages, the
-        saved tensors, and the model output — each counted once at its max
-        bytes.  This only raises the peak when the saved context contributed
-        retained tensors; otherwise it leaves the program-liveness peak.
-        """
+        """Compute the retained-through-backward peak for saved-tensor runs."""
         if not self._saved_sizes:
             return
         retained: dict[int, int] = {}
@@ -719,14 +642,9 @@ class TraceLivenessTracker(TorchDispatchMode):
             retained[key] = max(retained.get(key, 0), size)
         for key, (size, _tensor) in self._saved_sizes.items():
             retained[key] = max(retained.get(key, 0), size)
-        # The model output joins the retained set only when the saved set
-        # includes a storage beyond the program-live-at-peak activations (e.g.
-        # an external model input saved for backward). When every saved tensor
-        # is already a program activation, the realistic peak stays at the
-        # program-liveness level and the small output does not inflate it.
         has_external_save = any(key not in self._produced_storages for key in self._saved_sizes)
         if has_external_save:
-            for key, bytes_ in self._live.items():  # pinned model outputs
+            for key, bytes_ in self._live.items():
                 retained[key] = max(retained.get(key, 0), bytes_)
         total = sum(retained.values())
         if total > self._peak_bytes:
@@ -738,19 +656,4 @@ class TraceLivenessTracker(TorchDispatchMode):
             self._peak_live_by_module = grouped
 
     def _wipe_on_exception(self) -> None:
-        self._peak_bytes = 0
-        self._trace.clear()
-        self._live.clear()
-        self._live_refs.clear()
-        self._live_module.clear()
-        self._per_layer.clear()
-        self._peak_live_by_module.clear()
-        self._peak_live_snapshot.clear()
-        self._produced_storages.clear()
-        self._saved_sizes.clear()
-        self._input_sizes.clear()
-        self._notes.clear()
-        self._sdpa_recompute_storages.clear()
-        self._used_sdpa_recompute = False
-        self._sdpa_notes.clear()
-        self._module_stack.clear()
+        self.reset()

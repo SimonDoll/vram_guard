@@ -79,7 +79,9 @@ def build_model(factory_path: str, config_path: str | Path | None = None) -> nn.
 
 def _call_factory(factory_func: Any, config_path: str | Path | None = None) -> Any:
     sig = inspect.signature(factory_func)
-    accepts_config = "config_path" in sig.parameters
+    accepts_config = "config_path" in sig.parameters or any(
+        p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+    )
 
     if config_path is not None and not accepts_config:
         raise ValueError("config_path was provided but the factory does not accept a 'config_path' argument")

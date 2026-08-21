@@ -72,114 +72,57 @@ def parameter_memory(model: nn.Module, dtype: torch.dtype | None = None) -> int:
     return total
 
 
+def _parameter_gradient_bytes(
+    param: nn.Parameter,
+    name: str,
+    owner: nn.Module,
+    dtype: torch.dtype | None = None,
+) -> int:
+    """Return the gradient memory in bytes for a single parameter."""
+    if dtype is not None:
+        return param.numel() * _dtype_bytes(dtype)
+    fmt = detect_format(name, param.dtype)
+    if fmt is None:
+        return param.numel() * param.element_size()
+    num_elements = param.numel()
+    if fmt is QuantizationFormat.INT4 and is_packed_4bit(owner):
+        num_elements *= 2
+    return num_elements * 4
+
+
 def gradient_memory(model: nn.Module, dtype: torch.dtype | None = None) -> int:
     """Compute memory required for gradients in bytes.
 
     Only parameters with ``requires_grad=True`` are counted.
-
-    Quantized-but-trainable parameters (int8, int4, fp8) are counted at 4
-    bytes per *original* element: autograd produces float32 gradients
-    regardless of the parameter's storage dtype, so counting at the storage
-    size would undercount them. Frozen quantized parameters are excluded by
-    the ``requires_grad`` filter (the common QLoRA case).
-
-    Args:
-        model: A PyTorch module (typically on the ``meta`` device).
-        dtype: Optional dtype to assume for gradient memory. When ``None``,
-            the actual dtype of each parameter is used (float32 for
-            quantized-but-trainable parameters).
-
-    Returns:
-        Total gradient memory in bytes.
     """
-    if dtype is not None:
-        return sum(p.numel() * _dtype_bytes(dtype) for p in model.parameters() if p.requires_grad)
-    total = 0
-    for name, p in model.named_parameters():
-        if not p.requires_grad:
-            continue
-        fmt = detect_format(name, p.dtype)
-        if fmt is None:
-            total += p.numel() * p.element_size()
-            continue
-        num_elements = p.numel()
-        if fmt is QuantizationFormat.INT4 and is_packed_4bit(_owning_module(model, name)):
-            # bnb Params4bit tensors are already 2x-packed: numel is half the
-            # original element count, and the gradient is fp32 per original element.
-            num_elements *= 2
-        total += num_elements * 4
-    return total
+    return sum(per_layer_gradient_memory(model, dtype=dtype).values())
 
 
 def per_layer_gradient_memory(model: nn.Module, dtype: torch.dtype | None = None) -> dict[str, int]:
-    """Compute per-layer gradient memory in bytes.
-
-    Maps each trainable parameter to the module that directly owns it (via
-    :func:`_owning_module`) and sums its gradient bytes per module. This is
-    the per-layer companion to :func:`gradient_memory`, which returns a
-    single total.
-
-    Args:
-        model: A PyTorch module (typically on the ``meta`` device).
-        dtype: Optional dtype to assume for gradient memory. When ``None``,
-            the actual dtype of each parameter is used (float32 for
-            quantized-but-trainable parameters).
-
-    Returns:
-        A dictionary mapping owning module names to gradient bytes. Only
-        parameters with ``requires_grad=True`` are counted. Empty when the
-        model has no trainable parameters.
-    """
-    module_names = {id(module): name for name, module in model.named_modules()}
+    """Compute per-layer gradient memory in bytes."""
     per_layer: dict[str, int] = {}
     for name, p in model.named_parameters():
         if not p.requires_grad:
             continue
-        owner_name = module_names[id(_owning_module(model, name))]
-        if dtype is not None:
-            bytes = p.numel() * _dtype_bytes(dtype)
-        else:
-            fmt = detect_format(name, p.dtype)
-            if fmt is None:
-                bytes = p.numel() * p.element_size()
-            else:
-                num_elements = p.numel()
-                if fmt is QuantizationFormat.INT4 and is_packed_4bit(_owning_module(model, name)):
-                    # bnb Params4bit tensors are already 2x-packed: numel is half
-                    # the original element count, and the gradient is fp32 per
-                    # original element.
-                    num_elements *= 2
-                bytes = num_elements * 4
-        per_layer[owner_name] = per_layer.get(owner_name, 0) + bytes
+        owner_name = name.rsplit(".", 1)[0] if "." in name else ""
+        owner_mod = model.get_submodule(owner_name) if owner_name else model
+        bytes_ = _parameter_gradient_bytes(p, name=name, owner=owner_mod, dtype=dtype)
+        per_layer[owner_name] = per_layer.get(owner_name, 0) + bytes_
     return per_layer
 
 
 def master_weights_memory(model: nn.Module) -> int:
-    """Compute float32 master-weight memory for mixed-precision training.
-
-    Most AMP training loops keep an fp32 copy of every trainable parameter.
-    This costs 4 bytes per trainable parameter element.
-
-    Args:
-        model: A PyTorch module (typically on the ``meta`` device).
-
-    Returns:
-        Total master-weight memory in bytes.
-    """
+    """Compute float32 master-weight memory for mixed-precision training."""
     return sum(p.numel() * 4 for p in model.parameters() if p.requires_grad)
 
 
 def _max_layer_parameter_bytes(model: nn.Module, dtype: torch.dtype | None = None) -> int:
-    """Return the largest leaf module's parameter memory in bytes.
-
-    This is used by FSDP sharding to estimate the transient unsharded
-    parameter chunk that is materialized during forward/backward.
-    """
+    """Return the largest leaf module's parameter memory in bytes."""
     return max(
         (
             sum(p.numel() * (p.element_size() if dtype is None else _dtype_bytes(dtype)) for p in module.parameters())
             for module in model.modules()
-            if len(list(module.children())) == 0 and len(list(module.parameters())) > 0
+            if next(module.children(), None) is None and next(module.parameters(recurse=False), None) is not None
         ),
         default=0,
     )

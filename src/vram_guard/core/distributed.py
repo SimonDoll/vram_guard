@@ -8,6 +8,7 @@ noted.
 from __future__ import annotations
 
 import dataclasses
+from dataclasses import dataclass
 from enum import Enum
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -80,87 +81,105 @@ def parse_distributed_strategy(raw: str | None) -> DistributedStrategy:
         raise UnsupportedDistributedStrategyError(raw, SUPPORTED_DISTRIBUTED_STRATEGIES) from exc
 
 
+@dataclass(frozen=True, slots=True)
+class _ShardingPolicy:
+    """Per-strategy sharding policy definition."""
+
+    shard_parameters: bool = False
+    shard_gradients: bool = False
+    shard_optimizer: bool = False  # shards states, intermediates, and master_weights
+    shard_activations: bool = False
+    comm_buffer_bytes: int = 0
+    transient_param_overhead: bool = False
+
+
+_COMMUNICATION_BUFFER_BYTES: int = 16 * 1024 * 1024  # 16 MiB
+
+
+_SHARDING_POLICIES: dict[DistributedStrategy, _ShardingPolicy] = {
+    DistributedStrategy.NONE: _ShardingPolicy(),
+    DistributedStrategy.DEEPSPEED_ZERO_1: _ShardingPolicy(
+        shard_optimizer=True,
+        comm_buffer_bytes=_COMMUNICATION_BUFFER_BYTES,
+    ),
+    DistributedStrategy.DEEPSPEED_ZERO_2: _ShardingPolicy(
+        shard_gradients=True,
+        shard_optimizer=True,
+        comm_buffer_bytes=_COMMUNICATION_BUFFER_BYTES,
+    ),
+    DistributedStrategy.DEEPSPEED_ZERO_3: _ShardingPolicy(
+        shard_parameters=True,
+        shard_gradients=True,
+        shard_optimizer=True,
+        comm_buffer_bytes=_COMMUNICATION_BUFFER_BYTES,
+    ),
+    DistributedStrategy.FSDP_FULL_SHARD: _ShardingPolicy(
+        shard_parameters=True,
+        shard_gradients=True,
+        shard_optimizer=True,
+        transient_param_overhead=True,
+    ),
+    DistributedStrategy.FSDP_SHARD_GRAD_OP: _ShardingPolicy(
+        shard_gradients=True,
+        shard_optimizer=True,
+    ),
+    DistributedStrategy.TENSOR_PARALLELISM: _ShardingPolicy(
+        shard_parameters=True,
+        shard_gradients=True,
+        shard_optimizer=True,
+        shard_activations=True,
+    ),
+    DistributedStrategy.PIPELINE_PARALLELISM: _ShardingPolicy(
+        shard_parameters=True,
+        shard_gradients=True,
+        shard_optimizer=True,
+        shard_activations=True,
+    ),
+}
+
+
 def apply_sharding(
     breakdown: MemoryBreakdown,
     strategy: DistributedStrategy | str,
     world_size: int,
     max_layer_parameter_bytes: int = 0,
 ) -> MemoryBreakdown:
-    """Return a per-device :class:`MemoryBreakdown` after applying sharding.
-
-    Args:
-        breakdown: Unsharded memory breakdown.
-        strategy: Distributed strategy to apply.
-        world_size: Number of data-parallel ranks.
-        max_layer_parameter_bytes: Size of the largest sharding unit's
-            parameters in bytes. Required for FSDP strategies to estimate
-            transient unsharded parameter chunks during forward/backward.
-
-    Returns:
-        A new :class:`MemoryBreakdown` with per-device byte counts and
-        ``world_size`` set.
-
-    The measured activation terms (``activations_forward``,
-    ``activations_backward``, and the backward-pass peak) are NOT sharded
-    here: they are runtime measurements produced by the activation tracker
-    and the saved-tensor estimate after this static model is built. Apply
-    :func:`activation_shard_factors` to those measurements so the final
-    report is per-device.
-
-    Raises:
-        UnsupportedDistributedStrategyError: If *strategy* is not supported.
-        ValueError: If *world_size* is less than 1.
-    """
+    """Return a per-device :class:`MemoryBreakdown` after applying sharding."""
     parsed = strategy if isinstance(strategy, DistributedStrategy) else parse_distributed_strategy(strategy)
     if world_size < 1:
         raise ValueError(f"world_size must be >= 1, got {world_size}")
     if parsed == DistributedStrategy.NONE or world_size == 1:
         return breakdown
 
-    sharded = _SHARDED_COMPONENTS[parsed]
-    per_device: dict[str, int] = {
-        "parameters": _shard_component(breakdown.parameters, "parameters", sharded, world_size),
-        "gradients": _shard_component(breakdown.gradients, "gradients", sharded, world_size),
-        "optimizer_states": _shard_component(breakdown.optimizer_states, "optimizer_states", sharded, world_size),
-        "optimizer_intermediates": _shard_component(
-            breakdown.optimizer_intermediates, "optimizer_intermediates", sharded, world_size
-        ),
-        "master_weights": _shard_component(breakdown.master_weights, "master_weights", sharded, world_size),
-    }
+    policy = _SHARDING_POLICIES[parsed]
+    div = world_size
 
-    if parsed == DistributedStrategy.FSDP_FULL_SHARD:
-        # FSDP materializes full unsharded parameters for the current sharding
-        # unit during forward/backward. Use the largest layer as a conservative
-        # estimate of the transient overhead.
-        per_device["parameters"] = per_device["parameters"] + max_layer_parameter_bytes
-    elif parsed in _DEEPSPEED_STRATEGIES:
-        # DeepSpeed allocates small communication buffers for optimizer-state
-        # and gradient aggregation.
-        per_device["optimizer_states"] = per_device["optimizer_states"] + _COMMUNICATION_BUFFER_BYTES
+    params = (breakdown.parameters // div) if policy.shard_parameters else breakdown.parameters
+    if policy.transient_param_overhead:
+        params += max_layer_parameter_bytes
+
+    grads = (breakdown.gradients // div) if policy.shard_gradients else breakdown.gradients
+    opt_states = (breakdown.optimizer_states // div) if policy.shard_optimizer else breakdown.optimizer_states
+    opt_states += policy.comm_buffer_bytes
+    opt_inter = (
+        (breakdown.optimizer_intermediates // div) if policy.shard_optimizer else breakdown.optimizer_intermediates
+    )
+    master_weights = (breakdown.master_weights // div) if policy.shard_optimizer else breakdown.master_weights
 
     return dataclasses.replace(
         breakdown,
         world_size=world_size,
+        parameters=params,
+        gradients=grads,
+        optimizer_states=opt_states,
+        optimizer_intermediates=opt_inter,
+        master_weights=master_weights,
         flops=breakdown.flops,
-        **per_device,
     )
 
 
 class ActivationShardFactors(NamedTuple):
-    """Per-strategy sharding divisors for the measured activation terms.
-
-    Attributes:
-        activation_divisor: Divisor for the forward-activation peak and the
-            backward saved-tensor estimate. Greater than 1 for strategies
-            that split activation memory across ranks: tensor parallelism
-            (hidden-dimension split) and pipeline parallelism (per-stage
-            layers).
-        gradient_divisor: Divisor for the per-layer gradient bytes fed into
-            the backward-pass simulation. Greater than 1 for every strategy
-            that shards the ``gradients`` component (tensor/pipeline
-            parallelism, ZeRO-2/3, both FSDP variants) and 1 otherwise
-            (ZeRO-1, no strategy).
-    """
+    """Per-strategy sharding divisors for the measured activation terms."""
 
     activation_divisor: int
     gradient_divisor: int
@@ -170,85 +189,12 @@ def activation_shard_factors(
     strategy: DistributedStrategy | str | None,
     world_size: int,
 ) -> ActivationShardFactors:
-    """Return the per-rank sharding divisors for the measured activation terms.
-
-    Activation memory is measured at runtime by the profiler — the activation
-    tracker's forward peak, the backward saved-tensor estimate, and the
-    backward-pass peak simulation — unlike the static component model in
-    :func:`apply_sharding`. This helper returns the divisors the profiler
-    applies to those measurements so the final report is per-device.
-
-    Divisor selection mirrors the sharding sets in
-    :data:`_SHARDED_COMPONENTS`:
-
-    - Activation memory is split across ranks only for tensor parallelism and
-      pipeline parallelism.
-    - Gradient memory is split for every strategy that shards the
-      ``gradients`` component, but not for ZeRO-1 or no strategy.
-
-    Args:
-        strategy: The distributed strategy (or its string name). ``None``
-            means no strategy.
-        world_size: Number of ranks.
-
-    Returns:
-        An :class:`ActivationShardFactors` with both divisors set to 1 when
-        *strategy* is ``None`` or *world_size* is 1.
-    """
+    """Return the per-rank sharding divisors for the measured activation terms."""
     if strategy is None or world_size <= 1:
         return ActivationShardFactors(activation_divisor=1, gradient_divisor=1)
     parsed = strategy if isinstance(strategy, DistributedStrategy) else parse_distributed_strategy(strategy)
-    activation_divisor = (
-        world_size
-        if parsed in (DistributedStrategy.TENSOR_PARALLELISM, DistributedStrategy.PIPELINE_PARALLELISM)
-        else 1
+    policy = _SHARDING_POLICIES[parsed]
+    return ActivationShardFactors(
+        activation_divisor=world_size if policy.shard_activations else 1,
+        gradient_divisor=world_size if policy.shard_gradients else 1,
     )
-    gradient_divisor = world_size if "gradients" in _SHARDED_COMPONENTS[parsed] else 1
-    return ActivationShardFactors(activation_divisor=activation_divisor, gradient_divisor=gradient_divisor)
-
-
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
-
-
-# Which MemoryBreakdown fields are divided by world_size for each strategy.
-_SHARDED_COMPONENTS: dict[DistributedStrategy, set[str]] = {
-    DistributedStrategy.NONE: set(),
-    DistributedStrategy.DEEPSPEED_ZERO_1: {"optimizer_states", "optimizer_intermediates"},
-    DistributedStrategy.DEEPSPEED_ZERO_2: {"gradients", "optimizer_states", "optimizer_intermediates"},
-    DistributedStrategy.DEEPSPEED_ZERO_3: {"parameters", "gradients", "optimizer_states", "optimizer_intermediates"},
-    DistributedStrategy.FSDP_FULL_SHARD: {"parameters", "gradients", "optimizer_states", "optimizer_intermediates"},
-    DistributedStrategy.FSDP_SHARD_GRAD_OP: {"gradients", "optimizer_states", "optimizer_intermediates"},
-    DistributedStrategy.TENSOR_PARALLELISM: {"parameters", "gradients", "optimizer_states", "optimizer_intermediates"},
-    DistributedStrategy.PIPELINE_PARALLELISM: {
-        "parameters",
-        "gradients",
-        "optimizer_states",
-        "optimizer_intermediates",
-    },
-}
-
-
-_DEEPSPEED_STRATEGIES: frozenset[DistributedStrategy] = frozenset(
-    {
-        DistributedStrategy.DEEPSPEED_ZERO_1,
-        DistributedStrategy.DEEPSPEED_ZERO_2,
-        DistributedStrategy.DEEPSPEED_ZERO_3,
-    }
-)
-
-# Fixed 16 MiB communication buffer added per rank only for DeepSpeed
-# strategies (see apply_sharding). FSDP's transient unsharded-parameter chunk
-# is modeled separately via max_layer_parameter_bytes in apply_sharding.
-_COMMUNICATION_BUFFER_BYTES: int = 16 * 1024 * 1024  # 16 MiB
-
-
-def _shard_component(value: int, name: str, sharded: set[str], world_size: int) -> int:
-    if name in sharded:
-        return value // world_size
-    # Master weights are fp32 copies maintained by the optimizer, so they are
-    # sharded whenever optimizer states are sharded.
-    if name == "master_weights" and "optimizer_states" in sharded:
-        return value // world_size
-    return value
