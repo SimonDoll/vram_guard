@@ -148,7 +148,7 @@ def build_consumer_graph(model: nn.Module) -> dict[str, int | tuple[int, ...]] |
     *per-output-position* counts: position ``i`` of the tuple is consumed by
     exactly ``counts[i]`` downstream nodes.  This lets the tracker free each
     output of a multi-output module independently instead of retaining all of
-    them until the last consumer of any output (the old overcount).
+    them until the last consumer of any output.
 
     Consumer counts include *all* downstream consumers that keep the output
     alive: ``call_module`` nodes, plus non-module ``call_function`` /

@@ -206,7 +206,7 @@ def profile(config: ProfileConfig) -> Report:
         residency = [(name, bytes_ // act_factors.activation_divisor) for name, bytes_ in live_at_peak]
     backward_peak = compute_backward_peak(residency, sharded_per_layer_grads)
     # The live-at-peak snapshot is read above; finalize the tracker's per-run
-    # live state so the profiler's tracker stays single-run (T7 cleanup).
+    # live state so the profiler's tracker stays single-run.
     tracker.finalize_forward()
     if per_layer_mem is not None:
         per_layer_mem = {name: bytes_ // act_factors.activation_divisor for name, bytes_ in per_layer_mem.items()}
