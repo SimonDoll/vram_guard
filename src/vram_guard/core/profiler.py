@@ -41,8 +41,10 @@ from vram_guard.core.trace_liveness import TraceLivenessTracker
 from vram_guard.report import format_report
 
 # Validated over-prediction bounds of the final realistic peak with the
-# default platform-overhead padding: the estimate over-predicts only and
-# never under-predicts.
+# default platform-overhead padding. The padding is added specifically to
+# avoid under-predictions caused by always-resident system VRAM overhead
+# (CUDA context / kernel workspaces); with it, the estimate over-predicts
+# only and never under-predicts in the tested matrix.
 _PEAK_TOLERANCE_PCT_META = 20
 _PEAK_TOLERANCE_PCT_CPU = 25
 _PEAK_TOLERANCE_PCT_BY_MODE = {
