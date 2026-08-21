@@ -78,6 +78,53 @@ def test_meta_mode_deduplicates_aliased_views() -> None:
     assert estimate.bytes_used <= 2 * 10 * 4, "aliased views should share one storage"
 
 
+def test_cpu_mode_matches_meta_mode_on_deep_sequential() -> None:
+    """CPU and meta saved-tensor sums must agree on the same model.
+
+    Both paths deduplicate saved tensors by storage identity
+    (``id(t.untyped_storage())``); autograd's saved-tensor set is
+    device-independent (decided by the formula graph's ``needs_input_grad``),
+    so a deep model with 60 unique saved storages must produce identical
+    byte totals on CPU and on the meta device. The old CPU path deduplicated
+    by ``id(tensor)`` — the transient Python wrapper — whose ids are recycled
+    mid-forward, silently dropping real storages (48160 B vs the true 52800 B).
+    """
+    torch.manual_seed(0)
+    model = nn.Sequential(*[nn.Linear(20, 20) for _ in range(30)])
+    inputs = torch.randn(2, 20, dtype=torch.float32, requires_grad=True)
+
+    cpu_estimate = estimate_saved_tensors_cpu(model, inputs)
+    meta_estimate = estimate_saved_tensors_meta(model.to("meta"), inputs.to("meta"))
+
+    # Each Linear saves its input (2,20)=160 and its weight (20,20)=1600:
+    # 30 inputs + 30 weights = 52800 B of unique storages.
+    assert meta_estimate.bytes_used == 30 * 160 + 30 * 1600
+    assert cpu_estimate.bytes_used == meta_estimate.bytes_used
+
+
+def test_cpu_mode_populates_per_layer_residency() -> None:
+    """The CPU estimate must attribute saved storages to their producing leaf.
+
+    ``per_layer`` drives the profiler's backward-peak simulation
+    (``compute_backward_peak`` walks the residency in forward order); an empty
+    map made cpu mode fall back to the forward live set and silently drop the
+    saved-tensor term from ``peak_estimate``. Each newly-deduplicated storage
+    is attributed to the leaf module whose forward is executing when the
+    saving op runs (the same consumer-side semantics as the meta estimator):
+    Linear(10,20) saves input (2,10)=80 + weight (10,20)=800, ReLU saves its
+    input (2,20)=160, and the final Linear saves only its weight (20,1)=80 —
+    its input (2,20) was already saved by the ReLU, so global storage dedup
+    attributes it once.
+    """
+    model = nn.Sequential(nn.Linear(10, 20), nn.ReLU(), nn.Linear(20, 1))
+    inputs = torch.randn(2, 10, dtype=torch.float32, requires_grad=True)
+
+    estimate = estimate_saved_tensors_cpu(model, inputs)
+
+    assert estimate.per_layer == {"0": 880, "1": 160, "2": 80}
+    assert sum(estimate.per_layer.values()) == estimate.bytes_used
+
+
 def test_meta_mode_with_non_tensor_inputs_raises() -> None:
     with init_meta_weights():
         model = build_model("tests._fixtures:build_simple_model")
