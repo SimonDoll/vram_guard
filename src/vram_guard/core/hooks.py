@@ -100,8 +100,7 @@ def _storage_key(t: torch.Tensor) -> int:
     identity: two views of one storage produce the same key, and two
     distinct storages produce distinct keys while both are alive.  This
     makes the live set's dedup device-independent (the meta device has no
-    usable ``data_ptr()``, so the old key fell back to ``id(t)`` and counted
-    aliased views on meta as separate allocations).
+    usable ``data_ptr()``).
 
     ``id`` is only stable while the storage object is alive; the tracker
     holds a strong reference to a tensor (and therefore its storage) for
@@ -118,8 +117,8 @@ _MODEL_INPUT_LABEL = "<model_input>"
 
 
 # allow: SIZE_OK — single cohesive ActivationTracker class + helpers; the
-# dag-tensor-lifetime plan's serial hooks.py lane (T7/T8/T9) keeps adding to
-# this file, and splitting is a separate refactor task outside that scope.
+# dag-tensor-lifetime changes keep adding to this file, and splitting is a
+# separate refactor task outside that scope.
 class ActivationTracker:
     """Tracks peak activation memory during a forward pass.
 
