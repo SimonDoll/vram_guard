@@ -37,6 +37,30 @@ class TestMemoryBreakdown:
         expected = 100 + 10 + 200 + 300
         assert bd.peak_estimate == expected
 
+    def test_peak_estimate_forward_bound_model_driven_by_forward_phase(self) -> None:
+        """A forward-bound model (activation-heavy backbone) peaks in forward.
+
+        The DETR case: the real forward allocation (live program set plus
+        autograd-pinned saved tensors) exceeds both the liveness-simulated
+        backward peak and the optimizer step, so the phase model must select
+        ``activations_forward`` — previously the forward phase never entered
+        ``peak_estimate`` at all, silently under-predicting activation-heavy
+        models by the whole forward term.
+        """
+        bd = MemoryBreakdown(
+            parameters=100,
+            gradients=50,
+            optimizer_states=200,
+            optimizer_intermediates=50,
+            activations_forward=400,
+            activations_backward=300,
+            master_weights=10,
+            backward_peak=300,
+        )
+        # forward 400 > backward 300 > step 100 -> the forward phase drives.
+        expected = 100 + 10 + 200 + 400
+        assert bd.peak_estimate == expected
+
     def test_peak_estimate_uses_optimizer_peak_when_larger(self) -> None:
         bd = MemoryBreakdown(
             parameters=100,
@@ -111,7 +135,10 @@ class TestMemoryBreakdown:
             per_layer_memory={"0": 160, "1": 160},
         )
         assert bd.total == 100 + 100 + 200 + 50
-        assert bd.peak_estimate == 400
+        # No backward_peak: the fallback backward term is
+        # activations_forward + gradients (50 + 100) = 150, which drives the
+        # peak over the optimizer step (100 + 0).
+        assert bd.peak_estimate == 100 + 200 + 150
         assert bd.per_layer_memory == {"0": 160, "1": 160}
 
     def test_backward_peak_defaults_to_none(self) -> None:
