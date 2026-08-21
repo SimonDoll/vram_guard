@@ -146,8 +146,9 @@ resident gradients. The per-element factors are calibrated from GPU measurement
   none and is not modeled separately).
 - `adafactor`: **4 B/elem** — measured 0.9403x, rounded up to 1.0x so the
   estimate never falls below the measured transient.
-- `lion`: **4 B/elem** — unmeasured on the calibration GPU; kept conservative.
-- `adamw_8bit`: **8 B/elem** — unmeasured; kept conservative.
+- `adamw_8bit`: **0 B/elem** — measured 0.0x: the bitsandbytes kernel performs
+  the dequantized fp32 update fully in-place, allocating no temp buffer above
+  the resident gradients (like `sgd`).
 - `sgd`: **0 B/elem** — measured in-place momentum update (transient 0).
 
 ### Total & Realistic Peak

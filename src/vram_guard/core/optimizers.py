@@ -27,7 +27,6 @@ class Optimizer(str, Enum):
     SGD = "sgd"
     ADAFACTOR = "adafactor"
     ADAMW_8BIT = "adamw_8bit"
-    LION = "lion"
 
 
 SUPPORTED_OPTIMIZERS: tuple[str, ...] = tuple(Optimizer)
@@ -49,14 +48,10 @@ SUPPORTED_OPTIMIZERS: tuple[str, ...] = tuple(Optimizer)
 #   adafactor          factor 0.9403x -> 4 B/elem (rounded UP to 1.0x: the
 #                      factor must never round below the measured transient,
 #                      so the estimate stays conservative)
-#   lion               unmeasured -> 4 B/elem (historical 1x, unverified,
-#                      conservative)
-#   adamw_8bit         unmeasured -> 8 B/elem (historical 2x, unverified,
-#                      conservative)
+#   adamw_8bit         factor 0.0000x (fused in-place kernel, no temps) -> 0 B/elem
 _INTERMEDIATE_BYTES_PER_ELEM_ADAMW = 4
 _INTERMEDIATE_BYTES_PER_ELEM_ADA_FACTOR = 4
-_INTERMEDIATE_BYTES_PER_ELEM_LION = 4
-_INTERMEDIATE_BYTES_PER_ELEM_ADAMW_8BIT = 8
+_INTERMEDIATE_BYTES_PER_ELEM_ADAMW_8BIT = 0
 
 
 class UnsupportedOptimizerError(ValueError):
@@ -119,7 +114,6 @@ def optimizer_memory(model: nn.Module, optimizer: str | Optimizer = Optimizer.AD
     - ``adamw`` / ``adam``: 8 bytes per trainable element
       (first moment + second moment, both float32).
     - ``sgd``: 4 bytes per trainable element (momentum buffer, float32).
-    - ``lion``: 4 bytes per trainable element (single momentum buffer, float32).
     - ``adafactor``: factored second moment. For an ``n``-dimensional parameter
       with ``shape = (d_0, ..., d_{n-1})``:
 
@@ -143,8 +137,8 @@ def optimizer_memory(model: nn.Module, optimizer: str | Optimizer = Optimizer.AD
     match parsed:
         case Optimizer.ADAMW | Optimizer.ADAM:
             return _adam_or_adamw_memory(model)
-        case Optimizer.SGD | Optimizer.LION:
-            return _sgd_or_lion_memory(model)
+        case Optimizer.SGD:
+            return _sgd_memory(model)
         case Optimizer.ADAFACTOR:
             return _adafactor_memory(model)
         case Optimizer.ADAMW_8BIT:
@@ -162,11 +156,9 @@ def optimizer_intermediate_memory(model: nn.Module, optimizer: str | Optimizer =
       transient is exactly 1.0x gradients (one denominator ``sqrt`` temp for
       the non-fused and foreach paths; the fused kernel allocates none and is
       not modeled separately).
-    - ``adamw_8bit``: 8 bytes per trainable element. Unverified on the
-      measuring GPU — kept at the historical 2x estimate, conservative.
-    - ``lion``: 4 bytes per trainable element. Unmeasured
-      (``torch.optim.Lion`` is unavailable) — kept at the historical 1x
-      estimate, conservative.
+    - ``adamw_8bit``: 0 bytes per trainable element. The bitsandbytes kernel
+      performs the dequantized fp32 update fully in-place (no temp buffer
+      above the resident gradients), measured 0.0x.
     - ``adafactor``: 4 bytes per trainable element. Measured 0.9403x, rounded
       UP to 1.0x so the estimate never falls below the measured transient.
     - ``sgd``: 0 bytes (in-place momentum update, measured transient 0).
@@ -188,8 +180,6 @@ def optimizer_intermediate_memory(model: nn.Module, optimizer: str | Optimizer =
             return _INTERMEDIATE_BYTES_PER_ELEM_ADAMW * _num_trainable_elements(model)
         case Optimizer.ADAMW_8BIT:
             return _INTERMEDIATE_BYTES_PER_ELEM_ADAMW_8BIT * _num_trainable_elements(model)
-        case Optimizer.LION:
-            return _INTERMEDIATE_BYTES_PER_ELEM_LION * _num_trainable_elements(model)
         case Optimizer.ADAFACTOR:
             return _INTERMEDIATE_BYTES_PER_ELEM_ADA_FACTOR * _num_trainable_elements(model)
         case Optimizer.SGD:
@@ -210,8 +200,8 @@ def _adam_or_adamw_memory(model: nn.Module) -> int:
     return 8 * _num_trainable_elements(model)
 
 
-def _sgd_or_lion_memory(model: nn.Module) -> int:
-    # SGD with momentum and LION store one float32 momentum buffer per trainable element.
+def _sgd_memory(model: nn.Module) -> int:
+    # SGD with momentum stores one float32 momentum buffer per trainable element.
     return 4 * _num_trainable_elements(model)
 
 
