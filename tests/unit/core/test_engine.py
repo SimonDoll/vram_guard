@@ -59,10 +59,16 @@ def test_optimizer_memory_adam_linear() -> None:
     assert optimizer_memory(model, optimizer="adam") == 1760
 
 
-def test_optimizer_memory_lion_linear() -> None:
+def test_optimizer_memory_lion_removed_raises() -> None:
+    # Lion was removed: it has no torch.optim implementation in the supported
+    # builds and no measured transient factor, so it is no longer a supported
+    # optimizer. Requesting it must raise like any other unsupported name.
     with init_meta_weights():
         model = nn.Linear(10, 20)
-    assert optimizer_memory(model, optimizer="lion") == 880
+    with pytest.raises(ValueError, match="Unsupported optimizer"):
+        optimizer_memory(model, optimizer="lion")
+    with pytest.raises(ValueError, match="Unsupported optimizer"):
+        optimizer_intermediate_memory(model, optimizer="lion")
 
 
 def test_optimizer_memory_adafactor_linear() -> None:
@@ -95,12 +101,20 @@ def test_optimizer_intermediate_memory_values() -> None:
     with init_meta_weights():
         model = nn.Linear(10, 20)
 
-    # Linear(10, 20) has 220 trainable elements. 4 bytes per elem = 880 B.
+    # Linear(10, 20) has 220 trainable elements.
+    # adamw/adam: measured step transient is exactly 1.0x gradients (one
+    # denominator sqrt temp, per the GPU-measured factor) = 4 B/elem = 880 B.
     assert optimizer_intermediate_memory(model, optimizer="adamw") == 880
     assert optimizer_intermediate_memory(model, optimizer="adam") == 880
-    assert optimizer_intermediate_memory(model, optimizer="adamw_8bit") == 880
+    # adamw_8bit: measured 0.0x on the GPU — the bitsandbytes kernel performs
+    # the dequantized fp32 update fully in-place (no temp buffer above the
+    # resident gradients), like sgd/fused. Kept conservative no longer needed.
+    assert optimizer_intermediate_memory(model, optimizer="adamw_8bit") == 0
+    # SGD: measured in-place momentum update, 0 transient.
     assert optimizer_intermediate_memory(model, optimizer="sgd") == 0
-    assert optimizer_intermediate_memory(model, optimizer="adafactor") == 0
+    # Adafactor: measured 0.9403x, rounded UP to 1.0x (the factor must never
+    # round below the measured transient) = 4 B/elem.
+    assert optimizer_intermediate_memory(model, optimizer="adafactor") == 880
 
 
 # ---------------------------------------------------------------------------
@@ -117,6 +131,29 @@ def test_memory_breakdown_exact_values() -> None:
     assert bd.optimizer_states == 1760
     assert bd.activations_forward == 0
     assert bd.total == 880 + 880 + 1760 + 880 + 0
+
+
+def test_optimizer_intermediates_vit_b8_scale_matches_measured() -> None:
+    # ViTForImageClassification(ViTConfig(num_labels=1000)) has 86,464,512
+    # trainable elements (demo GPU: params ~330 MiB, grads ~346 MB). The
+    # measured adamw step transient (per the GPU-measured factor) is
+    # exactly 1.0000x gradients, so the
+    # intermediates drop from the old 2x heuristic (~660 MB) to ~330 MB and
+    # the step term (gradients + optimizer_intermediates) lands within 20% of
+    # the measured ViT b8 step delta (703,257,088 B).
+    with init_meta_weights():
+        model = nn.Linear(6143, 14073)  # 86,464,512 trainable elements
+    grads = gradient_memory(model)
+    assert grads == 86_464_512 * 4
+
+    intermediates = optimizer_intermediate_memory(model, optimizer="adamw")
+    assert intermediates == grads  # 1.0x measured factor
+    assert intermediates == 345_858_048  # ~330 MB, down from ~660 MB at 2x
+
+    step_term = grads + intermediates
+    measured_step_delta = 703_257_088
+    assert step_term <= measured_step_delta * 1.2
+    assert step_term >= measured_step_delta * 0.8
 
 
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])

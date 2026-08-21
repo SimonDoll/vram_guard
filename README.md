@@ -16,7 +16,9 @@ VRAM Guard builds your `nn.Module` on `torch.device("meta")`, runs a simulated f
 - **Gradient checkpointing** — detected automatically: if the model calls `torch.utils.checkpoint`, its segments are accounted with checkpoint-scope semantics — a checkpointed segment's transient internal activations count toward the forward peak and are released when the segment completes, while the retained boundary activation stays live. The backward saved-tensor estimate re-runs the model's forward under the real `torch.utils.checkpoint`, so the segment's internal saves are excluded there too — the savings show up in `Activations (Backward)`. Run with `--no-checkpoint-detection` to account the model as if it did not checkpoint, and compare the two runs to see the VRAM gained by gradient checkpointing.
 - **Distributed strategies** — DeepSpeed ZeRO-1/2/3 and FSDP via `--distributed-strategy` and `--world-size`.
 - **Quantization-aware accounting** — auto-detects int8, 4-bit, and fp8 parameters (bitsandbytes, AWQ, GPTQ) and counts them at their quantized size.
-- **GPU-validated estimates** — `uv run pytest --gpu` runs a real forward/backward/optimizer step on CUDA or ROCm and diffs the measured peak against the offline estimate.
+- **Kernel-aware attention accounting** — `scaled_dot_product_attention` ops are auto-detected in the dispatch trace and their `[B,H,N,N]` attention matrix is modeled as recomputed by the flash/mem-efficient kernel (matching real GPUs) instead of saved. `--no-flash-attn` forces the conservative math-path counting for unknown or old targets.
+- **Platform-overhead padding** — `--platform-overhead` models the always-resident per-device workspace (CUDA context / kernel workspaces; default 256 MiB) on top of the realistic peak.
+- **GPU-validated estimates** — `uv run pytest --gpu` runs a real forward/backward/optimizer step on CUDA or ROCm and diffs the measured peak against the offline estimate. The estimate is validated against real GPU training runs: with the default padding it over-predicts the measured peak by roughly +1% to +20% and never under-predicts in the tested matrix; disabling the padding can under-predict on models whose platform workspace is otherwise unmodeled.
 - **CI budget gate** — `vguard profile --max-peak 6GB` exits 1 when the estimated realistic peak VRAM exceeds the threshold, so CI fails on over-budget models.
 
 ## Where to go next
@@ -72,14 +74,20 @@ Output:
 | Optimizer States | 1,928 B (1.88 KB) |
 | Optimizer Intermediates | 964 B (964.00 B) |
 | Activations (Forward) | 320 B (320.00 B) |
-| Activations (Backward) | 1,280 B (1.25 KB) ±15% |
+| Activations (Backward) | 240 B (240.00 B) |
+| Backward Peak | 964 B (964.00 B) |
+| Platform Overhead | 268,435,456 B (256.00 MB) |
 | FLOPs | 880 (880.00 FLOPs) |
-| **Total** | 6,420 B (6.27 KB) |
-| **Realistic Peak** | 4,820 B (4.71 KB) |
+| **Total** | 5,380 B (5.25 KB) |
+| **Realistic Peak** | 268,440,276 B (256.00 MB) ±20% |
 
 ### Notes
-- Realistic Peak is phase-based (max(forward activations, optimizer step intermediates)). Actual GPU VRAM may be higher due to CUDA context, memory fragmentation, or cuDNN/NCCL workspace buffers.
+- Realistic Peak is phase-based (max(forward activations, backward phase, optimizer step intermediates)) plus the configured platform-overhead padding (Platform Overhead row). Actual GPU VRAM may still be higher due to memory fragmentation or unmodeled workspace buffers; raise --platform-overhead / platform_overhead_bytes to add headroom.
 ```
+
+The Platform Overhead row models the always-resident per-device workspace
+(CUDA context / kernel workspaces, default 256 MiB); `--platform-overhead 0`
+disables it.
 
 JSON output:
 
@@ -90,7 +98,7 @@ vguard profile \
   --format json
 ```
 
-Add `--max-peak 6GB` to gate on the estimated realistic peak: the command exits 1 when the model exceeds the budget.
+Add `--max-peak 6GB` to gate on the estimated realistic peak: the command exits 1 when the model exceeds the budget. Add `--no-flash-attn` to force conservative SDPA accounting (count the attention matrix as saved) for unknown or old targets.
 
 ## Python API
 
@@ -120,7 +128,7 @@ print(f"Total: {report.breakdown.total} bytes")
 ```
 
 
-The profiler uses `torch.device("meta")` so that all tensor allocations are shape-only — a model with billions of parameters uses near-zero real RAM. The profiler walks the module graph, tracks activation sizes via forward hooks, and computes the analytical memory requirements for the backward pass.
+The profiler uses `torch.device("meta")` so that all tensor allocations are shape-only — a model with billions of parameters uses near-zero real RAM. A dispatch-mode activation tracker records every ATen operation and computes exact last-use storage liveness, and the profiler computes the analytical memory requirements for the backward pass.
 
 
 See [docs/vram-computation.md](docs/vram-computation.md) for how the memory math works.

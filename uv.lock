@@ -3,20 +3,20 @@ revision = 3
 requires-python = ">=3.10"
 resolution-markers = [
     "python_full_version >= '3.14' and extra != 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia'",
-    "python_full_version >= '3.12' and python_full_version < '3.14' and extra != 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia'",
-    "python_full_version == '3.11.*' and extra != 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia'",
-    "python_full_version < '3.11' and extra != 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia'",
     "python_full_version >= '3.14' and sys_platform != 'darwin' and extra == 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra != 'extra-10-vram-guard-gpu-nvidia'",
-    "python_full_version >= '3.12' and python_full_version < '3.14' and sys_platform != 'darwin' and extra == 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra != 'extra-10-vram-guard-gpu-nvidia'",
     "python_full_version >= '3.14' and sys_platform == 'darwin' and extra == 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra != 'extra-10-vram-guard-gpu-nvidia'",
+    "python_full_version >= '3.14' and extra != 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-nvidia'",
+    "python_full_version >= '3.12' and python_full_version < '3.14' and extra != 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia'",
+    "python_full_version >= '3.12' and python_full_version < '3.14' and sys_platform != 'darwin' and extra == 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra != 'extra-10-vram-guard-gpu-nvidia'",
     "python_full_version >= '3.12' and python_full_version < '3.14' and sys_platform == 'darwin' and extra == 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra != 'extra-10-vram-guard-gpu-nvidia'",
+    "python_full_version >= '3.12' and python_full_version < '3.14' and extra != 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-nvidia'",
+    "python_full_version == '3.11.*' and extra != 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia'",
     "python_full_version == '3.11.*' and sys_platform != 'darwin' and extra == 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra != 'extra-10-vram-guard-gpu-nvidia'",
     "python_full_version == '3.11.*' and sys_platform == 'darwin' and extra == 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra != 'extra-10-vram-guard-gpu-nvidia'",
+    "python_full_version == '3.11.*' and extra != 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-nvidia'",
+    "python_full_version < '3.11' and extra != 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia'",
     "python_full_version < '3.11' and sys_platform != 'darwin' and extra == 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra != 'extra-10-vram-guard-gpu-nvidia'",
     "python_full_version < '3.11' and sys_platform == 'darwin' and extra == 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra != 'extra-10-vram-guard-gpu-nvidia'",
-    "python_full_version >= '3.14' and extra != 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-nvidia'",
-    "python_full_version >= '3.12' and python_full_version < '3.14' and extra != 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-nvidia'",
-    "python_full_version == '3.11.*' and extra != 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-nvidia'",
     "python_full_version < '3.11' and extra != 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-nvidia'",
 ]
 conflicts = [[
@@ -775,16 +775,16 @@ version = "9.16.1"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
     "python_full_version >= '3.14' and extra != 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia'",
-    "python_full_version >= '3.12' and python_full_version < '3.14' and extra != 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia'",
-    "python_full_version == '3.11.*' and extra != 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia'",
     "python_full_version >= '3.14' and sys_platform != 'darwin' and extra == 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra != 'extra-10-vram-guard-gpu-nvidia'",
-    "python_full_version >= '3.12' and python_full_version < '3.14' and sys_platform != 'darwin' and extra == 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra != 'extra-10-vram-guard-gpu-nvidia'",
     "python_full_version >= '3.14' and sys_platform == 'darwin' and extra == 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra != 'extra-10-vram-guard-gpu-nvidia'",
+    "python_full_version >= '3.14' and extra != 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-nvidia'",
+    "python_full_version >= '3.12' and python_full_version < '3.14' and extra != 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia'",
+    "python_full_version >= '3.12' and python_full_version < '3.14' and sys_platform != 'darwin' and extra == 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra != 'extra-10-vram-guard-gpu-nvidia'",
     "python_full_version >= '3.12' and python_full_version < '3.14' and sys_platform == 'darwin' and extra == 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra != 'extra-10-vram-guard-gpu-nvidia'",
+    "python_full_version >= '3.12' and python_full_version < '3.14' and extra != 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-nvidia'",
+    "python_full_version == '3.11.*' and extra != 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia'",
     "python_full_version == '3.11.*' and sys_platform != 'darwin' and extra == 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra != 'extra-10-vram-guard-gpu-nvidia'",
     "python_full_version == '3.11.*' and sys_platform == 'darwin' and extra == 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra != 'extra-10-vram-guard-gpu-nvidia'",
-    "python_full_version >= '3.14' and extra != 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-nvidia'",
-    "python_full_version >= '3.12' and python_full_version < '3.14' and extra != 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-nvidia'",
     "python_full_version == '3.11.*' and extra != 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-nvidia'",
 ]
 dependencies = [
@@ -1295,16 +1295,16 @@ version = "3.6.1"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
     "python_full_version >= '3.14' and extra != 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia'",
-    "python_full_version >= '3.12' and python_full_version < '3.14' and extra != 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia'",
-    "python_full_version == '3.11.*' and extra != 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia'",
     "python_full_version >= '3.14' and sys_platform != 'darwin' and extra == 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra != 'extra-10-vram-guard-gpu-nvidia'",
-    "python_full_version >= '3.12' and python_full_version < '3.14' and sys_platform != 'darwin' and extra == 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra != 'extra-10-vram-guard-gpu-nvidia'",
     "python_full_version >= '3.14' and sys_platform == 'darwin' and extra == 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra != 'extra-10-vram-guard-gpu-nvidia'",
+    "python_full_version >= '3.14' and extra != 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-nvidia'",
+    "python_full_version >= '3.12' and python_full_version < '3.14' and extra != 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia'",
+    "python_full_version >= '3.12' and python_full_version < '3.14' and sys_platform != 'darwin' and extra == 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra != 'extra-10-vram-guard-gpu-nvidia'",
     "python_full_version >= '3.12' and python_full_version < '3.14' and sys_platform == 'darwin' and extra == 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra != 'extra-10-vram-guard-gpu-nvidia'",
+    "python_full_version >= '3.12' and python_full_version < '3.14' and extra != 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-nvidia'",
+    "python_full_version == '3.11.*' and extra != 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia'",
     "python_full_version == '3.11.*' and sys_platform != 'darwin' and extra == 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra != 'extra-10-vram-guard-gpu-nvidia'",
     "python_full_version == '3.11.*' and sys_platform == 'darwin' and extra == 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra != 'extra-10-vram-guard-gpu-nvidia'",
-    "python_full_version >= '3.14' and extra != 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-nvidia'",
-    "python_full_version >= '3.12' and python_full_version < '3.14' and extra != 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-nvidia'",
     "python_full_version == '3.11.*' and extra != 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-nvidia'",
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/6a/51/63fe664f3908c97be9d2e4f1158eb633317598cfa6e1fc14af5383f17512/networkx-3.6.1.tar.gz", hash = "sha256:26b7c357accc0c8cde558ad486283728b65b6a95d85ee1cd66bafab4c8168509", size = 2517025, upload-time = "2025-12-08T17:02:39.908Z" }
@@ -1492,12 +1492,12 @@ version = "2.5.2"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
     "python_full_version >= '3.14' and extra != 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia'",
-    "python_full_version >= '3.12' and python_full_version < '3.14' and extra != 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia'",
     "python_full_version >= '3.14' and sys_platform != 'darwin' and extra == 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra != 'extra-10-vram-guard-gpu-nvidia'",
-    "python_full_version >= '3.12' and python_full_version < '3.14' and sys_platform != 'darwin' and extra == 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra != 'extra-10-vram-guard-gpu-nvidia'",
     "python_full_version >= '3.14' and sys_platform == 'darwin' and extra == 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra != 'extra-10-vram-guard-gpu-nvidia'",
-    "python_full_version >= '3.12' and python_full_version < '3.14' and sys_platform == 'darwin' and extra == 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra != 'extra-10-vram-guard-gpu-nvidia'",
     "python_full_version >= '3.14' and extra != 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-nvidia'",
+    "python_full_version >= '3.12' and python_full_version < '3.14' and extra != 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia'",
+    "python_full_version >= '3.12' and python_full_version < '3.14' and sys_platform != 'darwin' and extra == 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra != 'extra-10-vram-guard-gpu-nvidia'",
+    "python_full_version >= '3.12' and python_full_version < '3.14' and sys_platform == 'darwin' and extra == 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra != 'extra-10-vram-guard-gpu-nvidia'",
     "python_full_version >= '3.12' and python_full_version < '3.14' and extra != 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-nvidia'",
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/9a/80/db0b4559e57ec36362bedbb05530a87fafbcb6067708c946967a41d449e7/numpy-2.5.2.tar.gz", hash = "sha256:d482d171c406ae88c5b19cad3b6a1c4c5209f886ab74bc44c2c865c23f52d860", size = 20773161, upload-time = "2026-08-09T13:48:27.962Z" }
@@ -2379,16 +2379,16 @@ version = "2026.6.3"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
     "python_full_version >= '3.14' and extra != 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia'",
-    "python_full_version >= '3.12' and python_full_version < '3.14' and extra != 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia'",
-    "python_full_version == '3.11.*' and extra != 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia'",
     "python_full_version >= '3.14' and sys_platform != 'darwin' and extra == 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra != 'extra-10-vram-guard-gpu-nvidia'",
-    "python_full_version >= '3.12' and python_full_version < '3.14' and sys_platform != 'darwin' and extra == 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra != 'extra-10-vram-guard-gpu-nvidia'",
     "python_full_version >= '3.14' and sys_platform == 'darwin' and extra == 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra != 'extra-10-vram-guard-gpu-nvidia'",
+    "python_full_version >= '3.14' and extra != 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-nvidia'",
+    "python_full_version >= '3.12' and python_full_version < '3.14' and extra != 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia'",
+    "python_full_version >= '3.12' and python_full_version < '3.14' and sys_platform != 'darwin' and extra == 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra != 'extra-10-vram-guard-gpu-nvidia'",
     "python_full_version >= '3.12' and python_full_version < '3.14' and sys_platform == 'darwin' and extra == 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra != 'extra-10-vram-guard-gpu-nvidia'",
+    "python_full_version >= '3.12' and python_full_version < '3.14' and extra != 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-nvidia'",
+    "python_full_version == '3.11.*' and extra != 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra == 'extra-10-vram-guard-gpu-nvidia'",
     "python_full_version == '3.11.*' and sys_platform != 'darwin' and extra == 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra != 'extra-10-vram-guard-gpu-nvidia'",
     "python_full_version == '3.11.*' and sys_platform == 'darwin' and extra == 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-amd' and extra != 'extra-10-vram-guard-gpu-nvidia'",
-    "python_full_version >= '3.14' and extra != 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-nvidia'",
-    "python_full_version >= '3.12' and python_full_version < '3.14' and extra != 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-nvidia'",
     "python_full_version == '3.11.*' and extra != 'extra-10-vram-guard-cpu' and extra != 'extra-10-vram-guard-gpu-nvidia'",
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/aa/2a/9618a122aeb2a169a28b03889a2995fe297588964333d4a7d67bdf46e147/rpds_py-2026.6.3.tar.gz", hash = "sha256:1cebd1337c242e4ec2293e541f712b2da849b29f48f0c293684b71c0632625d4", size = 64051, upload-time = "2026-06-30T07:17:53.009Z" }
@@ -2958,7 +2958,7 @@ wheels = [
 
 [[package]]
 name = "vram-guard"
-version = "0.2.0"
+version = "0.3.0"
 source = { editable = "." }
 dependencies = [
     { name = "click" },

@@ -64,11 +64,6 @@ def device_vram_used() -> int:
     return _nvidia_vram_used()
 
 
-def model_parameter_bytes(model: nn.Module) -> int:
-    """Return the total bytes of all parameter storage in *model*."""
-    return sum(p.numel() * p.element_size() for p in model.parameters())
-
-
 def _nvidia_vram_used() -> int:
     """Query the NVIDIA driver for device-0 VRAM usage via ``pynvml``."""
     import pynvml  # pyright: ignore[reportMissingImports]  # optional: only installed with the gpu_nvidia extra

@@ -1,6 +1,12 @@
 """Core data types for vram_guard.
 
 This module defines the dataclasses used throughout the package.
+
+``MemoryBreakdown.peak_estimate`` carries an optional platform-overhead
+padding (``platform_overhead_bytes`` in :class:`ProfileConfig`) that models
+the always-resident per-device workspace real training runs allocate on top
+of the model components (CUDA context / kernel workspaces). It is additive
+with a 256 MiB default and configurable per platform.
 """
 
 from __future__ import annotations
@@ -52,6 +58,11 @@ class ProfileConfig:
     backward_mode: str = "meta"
     per_layer: bool = False
     include_input_in_peak: bool = False
+    no_flash_attn: bool = False
+    # Padding added to peak_estimate for the always-resident per-device
+    # platform workspace (CUDA context / kernel workspaces). Configurable per
+    # platform; 0 disables it.
+    platform_overhead_bytes: int = 256 * 1024**2
 
 
 @dataclass(frozen=True)
@@ -69,12 +80,19 @@ class MemoryBreakdown:
     optimizer_intermediates: int = 0
     activations_forward: int = 0
     activations_backward: int = 0
-    activations_backward_pct: int | None = None
+    # Tolerance of the final realistic peak estimate (:attr:`peak_estimate`),
+    # as a percentage. Set by the profiler from validated over-prediction
+    # bounds per backward mode; None when no tolerance applies.
+    peak_tolerance_pct: int | None = None
     master_weights: int = 0
     flops: int | None = None
     world_size: int = 1
     per_layer_memory: dict[str, int] | None = None
     backward_peak: int | None = None
+    # Always-resident per-device platform workspace padding (see
+    # ProfileConfig.platform_overhead_bytes). Included in peak_estimate only;
+    # total stays the pure model-component sum.
+    platform_overhead: int = 0
 
     @property
     def total(self) -> int:
@@ -92,23 +110,44 @@ class MemoryBreakdown:
     def peak_estimate(self) -> int:
         """Realistic peak VRAM during a training step.
 
-        Uses the HuggingFace/PyTorch phase model: peak is the larger of the
-        forward phase (parameters, optimizer state, master weights, and all
-        activations/saved tensors), the backward simulation peak (when
-        :attr:`backward_peak` is available), and the optimizer step phase
-        (parameters, optimizer state, master weights, gradients, and optimizer
-        intermediates). These phases do not peak simultaneously, so this is
-        never larger than :attr:`total`.
+        Uses the HuggingFace/PyTorch phase model: the always-resident static
+        components (parameters, optimizer state, and master weights) plus the
+        maximum over the three phases that never peak simultaneously — the
+        forward phase (:attr:`activations_forward`, the peak forward
+        allocation including autograd-pinned saved tensors), the backward
+        phase, and the optimizer step phase (gradients plus step-transient
+        intermediates).
+
+        The backward-phase term is the liveness-simulated :attr:`backward_peak`
+        when it is available (the profiler's backward simulation), because it
+        reflects the actual resident set — saved tensors are consumed and freed
+        layer-by-layer during the backward pass, so they do not all coexist.
+        Only when the backward simulation is unavailable (``backward_peak`` is
+        ``None``) does the estimate fall back to
+        ``activations_forward + gradients`` — the forward allocation already
+        contains every saved tensor, and the backward phase can at most hold
+        those plus the accumulated gradients.
+
+        These phases do not peak simultaneously, so this is never larger than
+        :attr:`total` unless a platform-overhead padding
+        (:attr:`platform_overhead`) is configured — the padding models the
+        always-resident per-device workspace (CUDA context, kernel workspaces)
+        that is not a model component, so it is added on top of the phase
+        model and can push the peak above the pure component sum.
         """
+        backward_term = (
+            self.backward_peak if self.backward_peak is not None else self.activations_forward + self.gradients
+        )
         return (
             self.parameters
             + self.master_weights
             + self.optimizer_states
             + max(
-                self.activations_forward + self.activations_backward,
-                self.backward_peak or 0,
+                self.activations_forward,
+                backward_term,
                 self.gradients + self.optimizer_intermediates,
             )
+            + self.platform_overhead
         )
 
     @property

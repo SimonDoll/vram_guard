@@ -37,6 +37,28 @@ class TestMemoryBreakdown:
         expected = 100 + 10 + 200 + 300
         assert bd.peak_estimate == expected
 
+    def test_peak_estimate_forward_bound_model_driven_by_forward_phase(self) -> None:
+        """A forward-bound model (activation-heavy backbone) peaks in forward.
+
+        The DETR case: the real forward allocation (live program set plus
+        autograd-pinned saved tensors) exceeds both the liveness-simulated
+        backward peak and the optimizer step, so the phase model selects
+        ``activations_forward``.
+        """
+        bd = MemoryBreakdown(
+            parameters=100,
+            gradients=50,
+            optimizer_states=200,
+            optimizer_intermediates=50,
+            activations_forward=400,
+            activations_backward=300,
+            master_weights=10,
+            backward_peak=300,
+        )
+        # forward 400 > backward 300 > step 100 -> the forward phase drives.
+        expected = 100 + 10 + 200 + 400
+        assert bd.peak_estimate == expected
+
     def test_peak_estimate_uses_optimizer_peak_when_larger(self) -> None:
         bd = MemoryBreakdown(
             parameters=100,
@@ -111,14 +133,17 @@ class TestMemoryBreakdown:
             per_layer_memory={"0": 160, "1": 160},
         )
         assert bd.total == 100 + 100 + 200 + 50
-        assert bd.peak_estimate == 400
+        # No backward_peak: the fallback backward term is
+        # activations_forward + gradients (50 + 100) = 150, which drives the
+        # peak over the optimizer step (100 + 0).
+        assert bd.peak_estimate == 100 + 200 + 150
         assert bd.per_layer_memory == {"0": 160, "1": 160}
 
     def test_backward_peak_defaults_to_none(self) -> None:
         bd = MemoryBreakdown()
         assert bd.backward_peak is None
 
-    def test_peak_estimate_uses_backward_peak_when_larger(self) -> None:
+    def test_peak_estimate_uses_backward_peak_when_available(self) -> None:
         bd = MemoryBreakdown(
             parameters=100,
             gradients=50,
@@ -129,10 +154,32 @@ class TestMemoryBreakdown:
             master_weights=10,
             backward_peak=600,
         )
-        # forward phase = 50 + 50 = 100; optimizer phase = 50 + 50 = 100;
-        # backward simulation = 600 → drives the peak.
+        # backward_peak is available → it replaces the naive
+        # activations_forward + activations_backward sum (100) as the
+        # backward-phase term; optimizer phase = 50 + 50 = 100.
         expected = 100 + 10 + 200 + 600
         assert bd.peak_estimate == expected
+
+    def test_peak_estimate_prefers_backward_peak_over_larger_naive_sum(self) -> None:
+        # The DETR case: the naive activations_forward + activations_backward
+        # sum (2661 MB in the DETR demo) is a cumulative saved-tensor total, not
+        # a peak — the liveness-simulated backward_peak (557 MB) is the accurate
+        # backward-phase resident set and must win even though it is smaller.
+        bd = MemoryBreakdown(
+            parameters=158,
+            gradients=158,
+            optimizer_states=316,
+            optimizer_intermediates=158,
+            activations_forward=551,
+            activations_backward=2110,
+            master_weights=0,
+            backward_peak=557,
+        )
+        # optimizer phase = 158 + 158 = 316 < 557 → backward_peak drives peak.
+        expected = 158 + 0 + 316 + 557
+        assert bd.peak_estimate == expected
+        # and it must stay below the old conservative bound.
+        assert bd.peak_estimate < 158 + 0 + 316 + (551 + 2110)
 
     def test_peak_estimate_falls_back_to_old_formula_when_backward_peak_none(self) -> None:
         bd = MemoryBreakdown(
@@ -145,8 +192,9 @@ class TestMemoryBreakdown:
             master_weights=10,
             backward_peak=None,
         )
-        # backward_peak is None → ignored; optimizer phase (200 + 100 = 300)
-        # drives the peak, matching the pre-T6 formula.
+        # backward_peak is None → the fallback backward term
+        # (activations_forward + gradients = 50 + 200 = 250) loses to the
+        # optimizer phase (200 + 100 = 300), which drives the peak.
         expected = 100 + 10 + 200 + 300
         assert bd.peak_estimate == expected
 
@@ -164,3 +212,51 @@ class TestMemoryBreakdown:
         # backward_peak == 0 contributes nothing; optimizer phase drives peak.
         expected = 100 + 10 + 200 + 300
         assert bd.peak_estimate == expected
+
+    def test_peak_estimate_includes_platform_overhead(self) -> None:
+        # The padding term is additive on top of the phase model: it models
+        # the always-resident platform workspace (CUDA context / kernel
+        # workspaces) that the component sum cannot express.
+        bd = MemoryBreakdown(
+            parameters=100,
+            gradients=200,
+            optimizer_states=200,
+            optimizer_intermediates=100,
+            activations_forward=50,
+            activations_backward=50,
+            master_weights=10,
+            platform_overhead=256 * 1024**2,
+        )
+        assert bd.peak_estimate == 100 + 10 + 200 + 300 + 256 * 1024**2
+
+    def test_total_excludes_platform_overhead(self) -> None:
+        # total stays the pure model-component worst-case sum; the padding is
+        # a peak-only allowance, so docs must cite peak_estimate for it.
+        bd = MemoryBreakdown(
+            parameters=100,
+            gradients=200,
+            optimizer_states=200,
+            optimizer_intermediates=100,
+            activations_forward=50,
+            activations_backward=50,
+            master_weights=10,
+            platform_overhead=512,
+        )
+        assert bd.total == 100 + 200 + 200 + 100 + 50 + 50 + 10
+        # peak = static (310) + max(forward 50, backward 250, step 300) + padding.
+        assert bd.peak_estimate == 100 + 10 + 200 + 300 + 512
+
+    def test_peak_estimate_with_padding_can_exceed_total(self) -> None:
+        # With the padding active the peak is no longer bounded by total —
+        # the padding models per-device platform overhead (CUDA context,
+        # kernel workspaces) that is not a model component. This is the
+        # documented semantic change; total remains the pure component sum.
+        bd = MemoryBreakdown(
+            parameters=100,
+            gradients=100,
+            optimizer_states=200,
+            platform_overhead=10_000,
+        )
+        assert bd.total == 400
+        assert bd.peak_estimate == 400 + 10_000
+        assert bd.peak_estimate > bd.total

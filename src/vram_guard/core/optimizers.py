@@ -2,7 +2,9 @@
 
 Each supported optimizer has a documented byte-per-parameter model. The models
 are analytical estimates, not measured allocations, and assume float32 states
-unless the optimizer is explicitly quantized.
+unless the optimizer is explicitly quantized. The optimizer *intermediate*
+(step-transient) factors are calibrated from GPU measurement — see
+:func:`optimizer_intermediate_memory`.
 """
 
 from __future__ import annotations
@@ -25,11 +27,31 @@ class Optimizer(str, Enum):
     SGD = "sgd"
     ADAFACTOR = "adafactor"
     ADAMW_8BIT = "adamw_8bit"
-    LION = "lion"
 
 
 SUPPORTED_OPTIMIZERS: tuple[str, ...] = tuple(Optimizer)
 """Canonical string names accepted for the ``--optimizer`` option."""
+
+
+# ---------------------------------------------------------------------------
+# GPU-calibrated step-transient factors
+# ---------------------------------------------------------------------------
+# Calibrated on a real GPU: the factor is the peak allocation during
+# ``optimizer.step()`` above the resident gradients (the estimate's step
+# term is ``gradients + optimizer_intermediates``):
+#
+#   adamw (non-fused)  factor 1.0000x -> 4 B/elem (exact)
+#   adamw (foreach)    factor 1.0000x -> 4 B/elem
+#   adamw (fused)      factor 0.0000x (single fused kernel, no temps; the
+#                      fused variant is not modeled separately)
+#   sgd (momentum)     factor 0.0000x (in-place momentum update)  -> 0 B/elem
+#   adafactor          factor 0.9403x -> 4 B/elem (rounded UP to 1.0x: the
+#                      factor must never round below the measured transient,
+#                      so the estimate stays conservative)
+#   adamw_8bit         factor 0.0000x (fused in-place kernel, no temps) -> 0 B/elem
+_INTERMEDIATE_BYTES_PER_ELEM_ADAMW = 4
+_INTERMEDIATE_BYTES_PER_ELEM_ADA_FACTOR = 4
+_INTERMEDIATE_BYTES_PER_ELEM_ADAMW_8BIT = 0
 
 
 class UnsupportedOptimizerError(ValueError):
@@ -92,7 +114,6 @@ def optimizer_memory(model: nn.Module, optimizer: str | Optimizer = Optimizer.AD
     - ``adamw`` / ``adam``: 8 bytes per trainable element
       (first moment + second moment, both float32).
     - ``sgd``: 4 bytes per trainable element (momentum buffer, float32).
-    - ``lion``: 4 bytes per trainable element (single momentum buffer, float32).
     - ``adafactor``: factored second moment. For an ``n``-dimensional parameter
       with ``shape = (d_0, ..., d_{n-1})``:
 
@@ -116,8 +137,8 @@ def optimizer_memory(model: nn.Module, optimizer: str | Optimizer = Optimizer.AD
     match parsed:
         case Optimizer.ADAMW | Optimizer.ADAM:
             return _adam_or_adamw_memory(model)
-        case Optimizer.SGD | Optimizer.LION:
-            return _sgd_or_lion_memory(model)
+        case Optimizer.SGD:
+            return _sgd_memory(model)
         case Optimizer.ADAFACTOR:
             return _adafactor_memory(model)
         case Optimizer.ADAMW_8BIT:
@@ -127,12 +148,20 @@ def optimizer_memory(model: nn.Module, optimizer: str | Optimizer = Optimizer.AD
 def optimizer_intermediate_memory(model: nn.Module, optimizer: str | Optimizer = Optimizer.ADAMW) -> int:
     """Compute memory required for temporary optimizer intermediate buffers in bytes.
 
-    During the optimizer update step, temporary memory is allocated to compute
-    parameter updates:
-    - ``adamw`` / ``adam`` / ``adamw_8bit`` / ``lion``: temporary gradient/update buffers
-      equal to gradient memory (4 bytes per trainable parameter element).
-    - ``sgd`` / ``adafactor``: 0 bytes (updates computed in-place or negligible
-      extra memory).
+    During the optimizer update step, temporary memory is allocated on top of
+    the resident gradients (which are accounted separately via ``gradients``).
+    The per-element factors are calibrated on a real GPU:
+
+    - ``adamw`` / ``adam``: 4 bytes per trainable element. The measured step
+      transient is exactly 1.0x gradients (one denominator ``sqrt`` temp for
+      the non-fused and foreach paths; the fused kernel allocates none and is
+      not modeled separately).
+    - ``adamw_8bit``: 0 bytes per trainable element. The bitsandbytes kernel
+      performs the dequantized fp32 update fully in-place (no temp buffer
+      above the resident gradients), measured 0.0x.
+    - ``adafactor``: 4 bytes per trainable element. Measured 0.9403x, rounded
+      UP to 1.0x so the estimate never falls below the measured transient.
+    - ``sgd``: 0 bytes (in-place momentum update, measured transient 0).
 
     Args:
         model: A PyTorch module (typically on the ``meta`` device).
@@ -147,9 +176,13 @@ def optimizer_intermediate_memory(model: nn.Module, optimizer: str | Optimizer =
     parsed = optimizer if isinstance(optimizer, Optimizer) else parse_optimizer(optimizer)
 
     match parsed:
-        case Optimizer.ADAMW | Optimizer.ADAM | Optimizer.ADAMW_8BIT | Optimizer.LION:
-            return 4 * _num_trainable_elements(model)
-        case Optimizer.SGD | Optimizer.ADAFACTOR:
+        case Optimizer.ADAMW | Optimizer.ADAM:
+            return _INTERMEDIATE_BYTES_PER_ELEM_ADAMW * _num_trainable_elements(model)
+        case Optimizer.ADAMW_8BIT:
+            return _INTERMEDIATE_BYTES_PER_ELEM_ADAMW_8BIT * _num_trainable_elements(model)
+        case Optimizer.ADAFACTOR:
+            return _INTERMEDIATE_BYTES_PER_ELEM_ADA_FACTOR * _num_trainable_elements(model)
+        case Optimizer.SGD:
             return 0
 
 
@@ -167,8 +200,8 @@ def _adam_or_adamw_memory(model: nn.Module) -> int:
     return 8 * _num_trainable_elements(model)
 
 
-def _sgd_or_lion_memory(model: nn.Module) -> int:
-    # SGD with momentum and LION store one float32 momentum buffer per trainable element.
+def _sgd_memory(model: nn.Module) -> int:
+    # SGD with momentum stores one float32 momentum buffer per trainable element.
     return 4 * _num_trainable_elements(model)
 
 

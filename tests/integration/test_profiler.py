@@ -16,8 +16,8 @@ import torch
 import vram_guard.core.profiler as profiler_module
 from vram_guard._types import BatchSchema, ProfileConfig, Report
 from vram_guard.capture import capture_batch_schema, create_batch_schema, save_sample_input
-from vram_guard.core.hooks import ActivationTracker
 from vram_guard.core.profiler import profile
+from vram_guard.core.trace_liveness import TraceLivenessTracker
 
 
 def _assert_flops_or_note(report: Report) -> None:
@@ -27,33 +27,6 @@ def _assert_flops_or_note(report: Report) -> None:
     else:
         assert isinstance(flops, int)
         assert flops >= 0
-
-
-class _UntraceableFanOutModel(torch.nn.Module):
-    """Fan-out model whose forward branches on tensor data (untraceable).
-
-    The ``if h.sum() > 0`` branch on tensor data breaks
-    ``torch.fx.symbolic_trace``, so the tracker falls back to conservative
-    retention: the shared output is never freed mid-pass.
-    """
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.shared = torch.nn.Linear(10, 20)
-        self.branch_a = torch.nn.Linear(20, 5)
-        self.branch_b = torch.nn.Linear(20, 5)
-
-    def forward(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        h = self.shared(x)
-        if h.sum() > 0:
-            return self.branch_a(h), self.branch_b(h)
-        return self.branch_a(h), self.branch_b(h)
-
-
-def build_untraceable_fan_out_model(config_path: str | None = None) -> torch.nn.Module:
-    """Factory for :class:`_UntraceableFanOutModel` (untraceable fan-out)."""
-    del config_path  # unused
-    return _UntraceableFanOutModel()
 
 
 # ------------------------------------------------------------------
@@ -72,10 +45,19 @@ class TestProfileSimpleModelMarkdown:
         report: Report = profile(simple_profile_config)
         assert report.breakdown.activations_forward > 0
 
-    def test_backward_peak_is_880(self, simple_profile_config: ProfileConfig) -> None:
-        """build_simple_model's live-set backward peak is 880 (T9)."""
+    def test_backward_peak_is_964(self, simple_profile_config: ProfileConfig) -> None:
+        """build_simple_model's saved-tensor-residency backward peak is 964.
+
+        The backward peak is simulated over the deduplicated per-layer saved
+        activations (0: 80, 1: 160 = 240), which all reside at backward start;
+        the reverse walk frees each layer's saved tensors and accumulates its
+        gradient, peaking at the final state where every gradient coexists
+        (0: 880 + 2: 84 = 964). Parameter storages are excluded from the
+        residency (always-resident static memory), so layer 2 contributes no
+        saved bytes and enters the walk only via its gradient.
+        """
         report: Report = profile(simple_profile_config)
-        assert report.breakdown.backward_peak == 880
+        assert report.breakdown.backward_peak == 964
 
     def test_formatted_output_is_markdown_table(self, simple_profile_config: ProfileConfig) -> None:
         report: Report = profile(simple_profile_config)
@@ -216,7 +198,7 @@ class TestProfileBackwardMode:
         )
         report: Report = profile(config)
         assert report.breakdown.activations_backward > 0
-        assert report.breakdown.activations_backward_pct == 15
+        assert report.breakdown.peak_tolerance_pct == 20
 
     def test_meta_mode_populates_backward_fields(self, simple_model_batch_schema: BatchSchema) -> None:
         config = ProfileConfig(
@@ -228,7 +210,7 @@ class TestProfileBackwardMode:
         )
         report: Report = profile(config)
         assert report.breakdown.activations_backward > 0
-        assert report.breakdown.activations_backward_pct == 15
+        assert report.breakdown.peak_tolerance_pct == 20
 
     def test_cpu_mode_populates_backward_fields(self, simple_model_batch_schema: BatchSchema) -> None:
         config = ProfileConfig(
@@ -240,15 +222,16 @@ class TestProfileBackwardMode:
         )
         report: Report = profile(config)
         assert report.breakdown.activations_backward > 0
-        assert report.breakdown.activations_backward_pct == 5
+        assert report.breakdown.peak_tolerance_pct == 25
 
     def test_cpu_mode_with_self_checkpointing_model_works(self, simple_model_batch_schema: BatchSchema) -> None:
         """CPU backward mode must work on a self-checkpointing model.
 
-        The old ``gradient_checkpointing=True`` validation rejected this
-        combination; the real checkpoint runs inside the CPU estimate and
-        shadows its segment's saves, so it measures correctly (720 B for the
-        checkpointed fixture, after CPU storage dedup).
+        The real checkpoint runs inside the CPU estimate and shadows its
+        segment's saves, so it measures correctly. The value must match the
+        meta estimate (320 B: input 80 + boundary 80 + segment output saved by
+        head 160, parameter storages excluded) — both estimators deduplicate
+        by storage identity, so CPU and meta agree.
         """
         config = ProfileConfig(
             model_factory="tests._fixtures:build_checkpointed_model",
@@ -258,8 +241,8 @@ class TestProfileBackwardMode:
             backward_mode="cpu",
         )
         report: Report = profile(config)
-        assert report.breakdown.activations_backward == 720
-        assert report.breakdown.activations_backward_pct == 5
+        assert report.breakdown.activations_backward == 320
+        assert report.breakdown.peak_tolerance_pct == 25
 
     def test_unknown_backward_mode_raises(self, simple_model_batch_schema: BatchSchema) -> None:
         config = ProfileConfig(
@@ -296,7 +279,7 @@ class TestProfileBackwardMode:
         parsed = json.loads(report.formatted_output)  # type: ignore[arg-type]
         breakdown = parsed["breakdown"]
         assert breakdown["activations_backward"] > 0
-        assert breakdown["activations_backward_pct"] == 15
+        assert breakdown["peak_tolerance_pct"] == 20
 
     def test_meta_mode_populates_backward_peak(self, simple_model_batch_schema: BatchSchema) -> None:
         config = ProfileConfig(
@@ -337,7 +320,7 @@ class TestProfileBackwardMode:
 
 
 # ------------------------------------------------------------------
-# Non-uniform model — backward peak (T7)
+# Non-uniform model — backward peak
 # ------------------------------------------------------------------
 
 
@@ -354,27 +337,15 @@ class TestProfileNonuniformModel:
         )
         report: Report = profile(config)
         b = report.breakdown
-        # Live-set forward order (1: 512, 2: 8192) with per-layer gradients
-        # (2816, 16640, 266240, 41000) simulates a backward peak of 282880.
+        # Saved-tensor residency (0: 80, 1: 512, 2: 512, 3: 8192) with per-layer
+        # gradients (2816, 16640, 266240, 41000) simulates a backward peak of
+        # 326696 — the final backward state where every layer's gradient
+        # coexists (sum of the per-layer gradients) after the saved
+        # activations are freed layer by layer.
         assert b.backward_peak is not None
-        assert b.backward_peak == 282_880
+        assert b.backward_peak == 326_696
         uniform_approximation = (b.activations_forward + b.gradients) // 2
         assert b.backward_peak > uniform_approximation
-
-
-class TestProfileFallbackNote:
-    """Untraceable models report the dynamic-fallback note (T9)."""
-
-    def test_untraceable_fan_out_reports_fallback_note(self) -> None:
-        config = ProfileConfig(
-            model_factory="tests.integration.test_profiler:build_untraceable_fan_out_model",
-            batch_schema={"shape": [2, 10], "dtype": "torch.float32"},
-            optimizer="adamw",
-            output_format="markdown",
-            backward_mode="meta",
-        )
-        report: Report = profile(config)
-        assert any("dynamic fallback" in note for note in report.notes)
 
 
 class TestProfileBackwardCpuMixedPrecision:
@@ -392,7 +363,7 @@ class TestProfileBackwardCpuMixedPrecision:
         )
         report: Report = profile(config)
         assert report.breakdown.activations_backward > 0
-        assert report.breakdown.activations_backward_pct == 5
+        assert report.breakdown.peak_tolerance_pct == 25
 
 
 # ------------------------------------------------------------------
@@ -568,11 +539,11 @@ class TestProfileGradientCheckpointing:
         assert checkpointed_report.breakdown.activations_forward == 560
         assert baseline_report.breakdown.activations_forward == 320
         # The saved-tensor estimate re-runs the model's forward, so the real
-        # checkpoint shadows the segment's internal saves: 800 B = input 80 +
-        # stem weight 400 + boundary 80 + segment output (saved by head) 160 +
-        # head weight 80.  Without the checkpoint those internals would add
-        # 2720 B (see the unit tests in test_backward.py).
-        assert checkpointed_report.breakdown.activations_backward == 800
+        # checkpoint shadows the segment's internal saves: 320 B = input 80 +
+        # boundary 80 + segment output (saved by head) 160. Parameter
+        # storages are excluded.  Without the checkpoint those internals
+        # would add 160 B (see the unit tests in test_backward.py).
+        assert checkpointed_report.breakdown.activations_backward == 320
         # Detection was automatic: no --gradient-checkpointing flag exists anymore.
         assert any("gradient checkpointing" in note for note in checkpointed_report.notes)
         assert not any("gradient checkpointing" in note for note in baseline_report.notes)
@@ -580,11 +551,12 @@ class TestProfileGradientCheckpointing:
     def test_disabled_detection_accounts_as_if_not_checkpointed(self, simple_model_batch_schema: BatchSchema) -> None:
         """detect_checkpointing=False accounts the model as if it did not checkpoint.
 
-        The forward peak reverts to the fallback cumulative sum (568 B: every
-        leaf output retained), and the saved-tensor estimate neutralizes the
-        checkpoint calls, so the segment's internals are counted (3520 B).
-        Comparing against the default run quantifies the VRAM gained by
-        gradient checkpointing.
+        The forward peak is the transient materialization sum (560 B: the
+        boundary input plus the block's three internals), and the saved-tensor
+        estimate neutralizes the checkpoint calls, so the segment's internal
+        activations are counted (480 B with aliased saved views deduplicated
+        and parameter storages excluded). Comparing against the default run
+        quantifies the VRAM gained by gradient checkpointing.
         """
         config = ProfileConfig(
             model_factory="tests._fixtures:build_checkpointed_model",
@@ -594,8 +566,8 @@ class TestProfileGradientCheckpointing:
             detect_checkpointing=False,
         )
         report = profile(config)
-        assert report.breakdown.activations_forward == 568
-        assert report.breakdown.activations_backward == 3520
+        assert report.breakdown.activations_forward == 560
+        assert report.breakdown.activations_backward == 480
         assert any("detection is disabled" in note for note in report.notes)
 
 
@@ -684,7 +656,7 @@ class TestProfileSinglePass:
         assert first.notes == second.notes
 
     def test_single_pass_matches_expected_values(self, simple_model_batch_schema: BatchSchema) -> None:
-        """Hardcoded pre-refactor values for ``build_simple_model`` on (2, 10)."""
+        """Hardcoded expected values for ``build_simple_model`` on (2, 10)."""
         config = ProfileConfig(
             model_factory="tests._fixtures:build_simple_model",
             batch_schema=simple_model_batch_schema,
@@ -720,14 +692,14 @@ class TestProfileSinglePass:
         self, simple_model_batch_schema: BatchSchema, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """Per-layer activation values reflect ONE forward pass (no double-count)."""
-        created: list[ActivationTracker] = []
+        created: list[TraceLivenessTracker] = []
 
-        class RecordingTracker(ActivationTracker):
-            def __init__(self) -> None:
-                super().__init__()
+        class RecordingTracker(TraceLivenessTracker):
+            def __init__(self, no_flash_attn: bool = False) -> None:
+                super().__init__(no_flash_attn=no_flash_attn)
                 created.append(self)
 
-        monkeypatch.setattr(profiler_module, "ActivationTracker", RecordingTracker)
+        monkeypatch.setattr(profiler_module, "TraceLivenessTracker", RecordingTracker)
         config = ProfileConfig(
             model_factory="tests._fixtures:build_simple_model",
             batch_schema=simple_model_batch_schema,
@@ -735,7 +707,7 @@ class TestProfileSinglePass:
             output_format="markdown",
         )
         profile(config)
-        assert created, "profile() must construct an ActivationTracker"
+        assert created, "profile() must construct a TraceLivenessTracker"
         # Linear(10→20): 2*20*4 = 160; ReLU: 2*20*4 = 160; Linear(20→1): 2*1*4 = 8
         assert created[0].per_layer_memory() == {"0": 160, "1": 160, "2": 8}
 
@@ -860,10 +832,12 @@ class TestProfileIncludeInputInPeak:
         report: Report = profile(config)
         assert report.breakdown.activations_forward == 400
 
-    def test_input_included_backward_peak_rises_with_input(self, simple_model_batch_schema: BatchSchema) -> None:
-        """The pinned input stays live through the backward-peak simulation, so
-        the backward peak rises by the input size too (the batch is still
-        resident during the same step's backward pass)."""
+    def test_input_included_does_not_change_backward_peak(self, simple_model_batch_schema: BatchSchema) -> None:
+        """The external input is already a saved tensor (autograd saves it for
+        the first layer's backward), so it is resident in the backward-peak
+        simulation regardless of include_input_in_peak. The flag only affects
+        the forward activation peak (asserted by test_input_included_when_enabled);
+        the backward peak is unchanged."""
         default = ProfileConfig(
             model_factory="tests._fixtures:build_simple_model",
             batch_schema=simple_model_batch_schema,
@@ -884,4 +858,80 @@ class TestProfileIncludeInputInPeak:
         assert default_backward_peak is not None
         assert with_input_backward_peak is not None
         assert with_input_report.breakdown.activations_forward == default_report.breakdown.activations_forward + 80
-        assert with_input_backward_peak == default_backward_peak + 80
+        assert with_input_backward_peak == default_backward_peak
+
+
+# ------------------------------------------------------------------
+# no_flash_attn — SDPA attention-matrix recompute vs conservative counting
+# ------------------------------------------------------------------
+
+
+class TestProfileNoFlashAttn:
+    """``no_flash_attn`` switches SDPA saved-tensor accounting between the
+    flash/mem-efficient recompute assumption (default) and the conservative
+    math-path counting (pre-fix behavior).
+
+    The fixture's attention matrix [2,2,8,8] fp32 is exactly 1024 B, so the
+    flag's effect is a deterministic 1024-B delta in both the forward peak
+    and the saved-tensor estimate.
+    """
+
+    @staticmethod
+    def _config(
+        *,
+        no_flash_attn: bool = False,
+        backward_mode: str = "meta",
+    ) -> ProfileConfig:
+        return ProfileConfig(
+            model_factory="tests._fixtures:build_sdpa_attention_model",
+            batch_schema=create_batch_schema(shape=[2, 8, 16], dtype="float32"),
+            optimizer="adamw",
+            output_format="markdown",
+            no_flash_attn=no_flash_attn,
+            backward_mode=backward_mode,
+        )
+
+    def test_default_recompute_excludes_attention_matrix(self) -> None:
+        """Default (no_flash_attn=False): the matrix is recomputed, not saved.
+
+        Saved set = x (1024) + q/k/v bmm copies (6144) = 7168 B; the
+        [B,H,N,N] matrix (1024 B) is excluded. The report names the SDPA
+        recompute assumption and the --no-flash-attn escape hatch.
+        """
+        report: Report = profile(self._config())
+        assert report.breakdown.activations_backward == 7168
+        assert report.breakdown.activations_forward == 16384
+        assert any("scaled_dot_product_attention" in note for note in report.notes)
+        assert any("--no-flash-attn" in note for note in report.notes)
+
+    def test_no_flash_attn_restores_pre_fix_counting(self) -> None:
+        """no_flash_attn=True: the matrix is counted as saved (pre-fix behavior).
+
+        Saved set = x (1024) + q/k/v bmm copies (6144) + matrix (1024) =
+        8192 B; the forward peak grows by the same 1024 B. The report names
+        the conservative math-path assumption.
+        """
+        report: Report = profile(self._config(no_flash_attn=True))
+        assert report.breakdown.activations_backward == 8192
+        assert report.breakdown.activations_forward == 17408
+        assert any("Conservative SDPA accounting active" in note for note in report.notes)
+        assert any("--no-flash-attn" in note for note in report.notes)
+
+    def test_flag_delta_is_exactly_the_attention_matrix(self) -> None:
+        """Both flag states differ by exactly the 1024-B attention matrix."""
+        default = profile(self._config())
+        conservative = profile(self._config(no_flash_attn=True))
+        assert conservative.breakdown.activations_backward == default.breakdown.activations_backward + 1024
+        assert conservative.breakdown.activations_forward == default.breakdown.activations_forward + 1024
+
+    def test_no_flash_attn_with_cpu_backward_mode_raises(self) -> None:
+        """The flag is meaningless with backward_mode='cpu' (real kernels decide
+        what is saved) — the combination must raise, never silently no-op."""
+        with pytest.raises(ValueError, match="no_flash_attn=True requires backward_mode='meta'"):
+            profile(self._config(no_flash_attn=True, backward_mode="cpu"))
+
+    def test_cpu_backward_mode_without_flag_succeeds(self) -> None:
+        """backward_mode='cpu' without the flag is unaffected."""
+        report: Report = profile(self._config(backward_mode="cpu"))
+        assert report.breakdown.activations_backward > 0
+        assert report.formatted_output is not None

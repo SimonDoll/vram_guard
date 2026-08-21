@@ -5,6 +5,36 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-08-21
+
+**Clean-break rewrite of activation liveness.** Replaces the FX consumer graph
+and `ActivationTracker` with a lean `TraceLivenessTracker` — a
+`torch.utils._python_dispatch.TorchDispatchMode` that records every dispatched
+ATen op and computes exact last-use storage liveness, including intra-module
+frees. This removes the FX dynamic-fallback upper bound and materially tightens
+the forward-activation estimate on real models.
+
+### Added
+
+- **Dispatch-level activation tracking** — every ATen op is a liveness event,
+  so residual adds, views, `cat`/`split`, matmuls, and activations free storage
+  at true last use, not module/consumer boundaries.
+- **Conservative uncertainty policy** — uncertain dispatch, aliasing,
+  mutation, or custom ops never silently lower the estimate; affected storages
+  are retained conservatively and the report notes it (no `used_fallback`
+  dynamic-fallback note).
+
+### Removed
+
+- `src/vram_guard/core/dag.py`, FX consumer-graph tracing, and all
+  `ActivationTracker` compatibility shims. The tree is cleanly deleted; there
+  is no compatibility alias.
+
+### Changed
+
+- `docs/vram-computation.md` documents the dispatch-level liveness model.
+- Version bumped to 0.3.0 (clean break).
+
 ## [0.2.0] - 2026-08-20
 
 First release after the MVP. Adds a wide range of profiling features and
@@ -74,6 +104,7 @@ validation, and agent-friendly usage.
   `.gitignore` ([#35]).
 
 [0.2.0]: https://github.com/SimonDoll/vram_guard/releases/tag/v0.2.0
+[0.3.0]: https://github.com/SimonDoll/vram_guard/releases/tag/v0.3.0
 [#50]: https://github.com/SimonDoll/vram_guard/pull/50
 [#49]: https://github.com/SimonDoll/vram_guard/pull/49
 [#48]: https://github.com/SimonDoll/vram_guard/pull/48

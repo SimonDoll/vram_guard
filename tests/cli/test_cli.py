@@ -427,17 +427,18 @@ class TestProfileDistributed:
         assert checkpointed_data["breakdown"]["activations_forward"] == 560
         assert baseline_data["breakdown"]["activations_forward"] == 320
         # The saved-tensor estimate re-runs the model's forward, so the real
-        # checkpoint shadows the segment's internal saves (800 B); the plain
-        # architecture would save 2720 B more.
-        assert checkpointed_data["breakdown"]["activations_backward"] == 800
+        # checkpoint shadows the segment's internal saves (320 B); the plain
+        # architecture would save 160 B more.
+        assert checkpointed_data["breakdown"]["activations_backward"] == 320
         assert any("gradient checkpointing" in note for note in checkpointed_data["notes"])
         assert not any("gradient checkpointing" in note for note in baseline_data["notes"])
 
     def test_no_checkpoint_detection_disables_accounting(self, script_runner: ScriptRunner) -> None:
         """--no-checkpoint-detection accounts the model as if it did not checkpoint.
 
-        Forward peak reverts to the fallback cumulative sum (568 B) and the
-        saved-tensor estimate neutralizes the checkpoint calls (3520 B),
+        Forward peak is the transient materialization sum (560 B) and the
+        saved-tensor estimate neutralizes the checkpoint calls (480 B with
+        aliased saved views deduplicated and parameter storages excluded),
         letting the user compare against the default detected run.
         """
         result = _run_profile(
@@ -451,8 +452,8 @@ class TestProfileDistributed:
             "--no-checkpoint-detection",
         )
         data = json.loads(result.stdout)  # type: ignore[union-attr]
-        assert data["breakdown"]["activations_forward"] == 568
-        assert data["breakdown"]["activations_backward"] == 3520
+        assert data["breakdown"]["activations_forward"] == 560
+        assert data["breakdown"]["activations_backward"] == 480
         assert any("detection is disabled" in note for note in data["notes"])
 
 
@@ -578,3 +579,88 @@ class TestProfileIncludeInputInPeak:
         default_fwd = json.loads(default.stdout)["breakdown"]["activations_forward"]  # type: ignore[union-attr]
         with_input_fwd = json.loads(with_input.stdout)["breakdown"]["activations_forward"]  # type: ignore[union-attr]
         assert with_input_fwd == default_fwd + 80
+
+
+class TestProfileNoFlashAttn:
+    """--no-flash-attn switches SDPA saved-tensor accounting to the
+    conservative math-path counting (pre-fix behavior).
+
+    The SDPA fixture's attention matrix [2,2,8,8] fp32 is exactly 1024 B, so
+    the flag's effect is a deterministic 1024-B delta in the saved-tensor
+    estimate and the forward peak.
+    """
+
+    _SDPA_FACTORY = "tests._fixtures:build_sdpa_attention_model"
+
+    def _run_sdpa(self, script_runner: ScriptRunner, *extra_args: str) -> object:
+        return script_runner.run(
+            ["vguard", "profile", "--factory", self._SDPA_FACTORY, "--shape", "2,8,16", *extra_args]
+        )
+
+    def test_default_recompute_note_present(self, script_runner: ScriptRunner) -> None:
+        """Default (no flag): the report names the SDPA recompute assumption
+        and the --no-flash-attn escape hatch."""
+        result = self._run_sdpa(script_runner, "--format", "json")
+        assert result.returncode == 0  # type: ignore[union-attr]
+        data = json.loads(result.stdout)  # type: ignore[union-attr]
+        assert any("scaled_dot_product_attention" in note for note in data["notes"])
+        assert any("--no-flash-attn" in note for note in data["notes"])
+
+    def test_no_flash_attn_restores_pre_fix_numbers(self, script_runner: ScriptRunner) -> None:
+        """--no-flash-attn: conservative note present and the saved-tensor
+        numbers match the pre-fix behavior (attention matrix counted)."""
+        default = self._run_sdpa(script_runner, "--format", "json")
+        conservative = self._run_sdpa(script_runner, "--format", "json", "--no-flash-attn")
+        assert default.returncode == 0  # type: ignore[union-attr]
+        assert conservative.returncode == 0  # type: ignore[union-attr]
+        default_data = json.loads(default.stdout)  # type: ignore[union-attr]
+        conservative_data = json.loads(conservative.stdout)  # type: ignore[union-attr]
+        assert any("Conservative SDPA accounting active" in note for note in conservative_data["notes"])
+        assert conservative_data["breakdown"]["activations_backward"] == 8192
+        assert conservative_data["breakdown"]["activations_forward"] == 17408
+        assert (
+            conservative_data["breakdown"]["activations_backward"]
+            == default_data["breakdown"]["activations_backward"] + 1024
+        )
+
+    def test_no_flash_attn_with_cpu_backward_mode_is_rejected(self, script_runner: ScriptRunner) -> None:
+        """The flag is meaningless with --backward-mode cpu (real kernels decide
+        what is saved) — the combination must error, never silently no-op."""
+        result = self._run_sdpa(script_runner, "--no-flash-attn", "--backward-mode", "cpu")
+        assert result.returncode != 0  # type: ignore[union-attr]
+        assert "no_flash_attn=True requires backward_mode='meta'" in result.stderr  # type: ignore[union-attr]
+
+
+class TestProfilePlatformOverhead:
+    """--platform-overhead sets the peak padding; the default is 256 MiB.
+
+    The padding models the always-resident platform workspace that the
+    component sum cannot express, and shows up in the JSON breakdown as
+    ``platform_overhead``.
+    """
+
+    _DEFAULT = 256 * 1024**2
+
+    def test_default_padding_applied(self, script_runner: ScriptRunner) -> None:
+        result = _run_profile(script_runner, "schema", _BATCH_JSON, "--format", "json")
+        assert result.returncode == 0  # type: ignore[union-attr]
+        data = json.loads(result.stdout)  # type: ignore[union-attr]
+        assert data["breakdown"]["platform_overhead"] == self._DEFAULT
+        assert data["human_readable"]["platform_overhead"] == "256.00 MB"
+
+    def test_option_parses_binary_size(self, script_runner: ScriptRunner) -> None:
+        result = _run_profile(script_runner, "schema", _BATCH_JSON, "--format", "json", "--platform-overhead", "128MiB")
+        assert result.returncode == 0  # type: ignore[union-attr]
+        data = json.loads(result.stdout)  # type: ignore[union-attr]
+        assert data["breakdown"]["platform_overhead"] == 128 * 1024**2
+
+    def test_option_zero_disables_padding(self, script_runner: ScriptRunner) -> None:
+        result = _run_profile(script_runner, "schema", _BATCH_JSON, "--format", "json", "--platform-overhead", "0")
+        assert result.returncode == 0  # type: ignore[union-attr]
+        data = json.loads(result.stdout)  # type: ignore[union-attr]
+        assert data["breakdown"]["platform_overhead"] == 0
+
+    def test_invalid_value_rejected(self, script_runner: ScriptRunner) -> None:
+        result = _run_profile(script_runner, "schema", _BATCH_JSON, "--platform-overhead", "notabytes")
+        assert result.returncode != 0  # type: ignore[union-attr]
+        assert "Invalid byte size" in result.stderr  # type: ignore[union-attr]
