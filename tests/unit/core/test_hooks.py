@@ -799,7 +799,7 @@ def test_graph_managed_cleared_on_detach() -> None:
 
 
 # ------------------------------------------------------------------
-#  Graph-managed fan-out — regression tests
+#  Graph-managed fan-out
 # ------------------------------------------------------------------
 
 
@@ -950,8 +950,7 @@ def test_untraceable_fan_out_peak_is_conservative_upper_bound() -> None:
 
     The shared output (160 B) must stay in the live set through both
     branches, so the peak is at least 160 + 40 + 40 = 240 B — the true
-    coexistence value.  The old dynamic fallback freed the shared output
-    after the first branch, reporting only 200 B.
+    coexistence value.
     """
     model = _UntraceableFanOutModel()
     tracker = ActivationTracker()
@@ -1044,7 +1043,7 @@ def test_residual_peak_below_cumulative_sum() -> None:
     The skip connection shares the external input between ``linear1`` and
     the add.  Refcounting keeps only simultaneously-live tensors in the
     peak, so the peak is lower than the cumulative sum of every module
-    output (the old approach would overcount the shared input).
+    output.
     """
     model = build_residual_model()
     tracker = ActivationTracker()
@@ -1106,8 +1105,8 @@ def test_vit_activation_memory_within_tolerance() -> None:
     # Expected peak: embed + q + k + v = 4 × 2×8×16×4 = 4096 B.  The
     # attention matrix (2×8×8×4 = 512 B) is a call_function output, not
     # tracked by the module-output tracker, so the expected value is the
-    # module-output peak.  The old cumulative sum (5120 B) would exceed the
-    # 20% tolerance, so this test fails if the tracker overcounts.
+    # module-output peak — the naive cumulative sum (5120 B) exceeds the
+    # 20% tolerance.
     expected = 4 * 2 * 8 * 16 * 4
     peak = tracker.get_activation_memory()
     assert abs(peak - expected) / expected <= 0.20
@@ -1148,15 +1147,14 @@ def test_attention_forward_order_populated() -> None:
     tracker.detach()
 
 
-def test_simple_model_sequential_regression() -> None:
-    """build_simple_model (Sequential) peak matches the pre-refactor value."""
+def test_simple_model_sequential_peak() -> None:
+    """build_simple_model (Sequential) peak: the live set at its maximum."""
     model = build_simple_model()
     tracker = ActivationTracker()
     tracker.attach(model)
 
     model(torch.randn(2, 10))
 
-    # Pre-refactor value (see tests/integration/test_profiler.py):
     # Linear(10→20) = 160, ReLU = 160, Linear(20→1) = 8.
     # Peak = 320 (linear1_out + relu_out coexist; linear2_out is 8).
     assert tracker.get_activation_memory() == 320
@@ -1273,9 +1271,8 @@ class _CheckpointedFanOutModel(nn.Module):
     Unlike :class:`tests._fixtures._CheckpointedModel`, forward has no
     ``isinstance`` assertion, so ``torch.fx.symbolic_trace`` succeeds and the
     tracker runs in graph mode — the mode where the boundary output's refcount
-    matters.  The block output (2,100)=800 B dominates the block internals so
-    the with-fix peak (boundary live through both branches) exceeds the
-    with-bug peak.
+    matters.  The block output (2,100)=800 B dominates the block internals, so
+    the peak is driven by the boundary staying live through both branches.
     """
 
     def __init__(self) -> None:
@@ -1416,8 +1413,7 @@ def test_multi_output_module_frees_each_output_after_own_consumers() -> None:
 
     Element ``a`` (2,20)=160 is consumed by a1 and a2; element ``b``
     (2,20)=160 by b1.  With per-position counts both are freed after their
-    last consumer, leaving only the three terminal heads (2,5)=40 each.  With
-    the old per-module count both would be retained until end of forward.
+    last consumer, leaving only the three terminal heads (2,5)=40 each.
     """
     model = build_multi_output_model().to("meta")
     tracker = ActivationTracker()
