@@ -4,8 +4,6 @@ version = "0.2.0"
 description = "PyTorch VRAM profiler — estimate training memory on CPU via meta device"
 readme = "README.md"
 license = "Apache-2.0"
-[project.license-files]
-paths = ["LICENSE"]
 requires-python = ">=3.10"
 dependencies = [
     "numpy>=1.21",
@@ -13,6 +11,13 @@ dependencies = [
     "hydra-core>=1.3",
     "click>=8.0",
 ]
+
+# PEP 639 license-files table. NOTE: must stay BELOW the scalar [project] keys
+# (requires-python, dependencies) — a dotted subtable header like
+# [project.license-files] keeps all subsequent keys in ITS table until the next
+# header, so placing it above them would silently move them out of [project].
+[project.license-files]
+paths = ["LICENSE"]
 
 # torch is deliberately NOT a base dependency: the three extras below select
 # exactly one PyTorch build (CPU / CUDA / ROCm), each sourced from its own
