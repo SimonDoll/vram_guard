@@ -35,11 +35,11 @@ forward, yet never passes through a leaf post-hook.
 The live set is keyed by *storage identity* (see :func:`_storage_key`), so
 views that alias the same underlying storage (``view``, ``transpose``,
 slices) are counted once instead of once per tensor object.  Storage dedup
-applies to real tensors only: meta tensors always report ``data_ptr() == 0``
-and fall back to per-object identity, so accounting on the meta device is
-unchanged.  A known caveat is that in-place ops on shared storage mutate the
-bytes of every aliased view simultaneously; the tracker reflects the storage
-as a single live entry.
+applies on both real and meta devices: ``untyped_storage()`` returns the
+stable per-storage wrapper that aliased views share, so ``id`` of that
+wrapper is a device-independent storage identity.  A known caveat is that
+in-place ops on shared storage mutate the bytes of every aliased view
+simultaneously; the tracker reflects the storage as a single live entry.
 
 Additionally, ``_forward_order`` records ``(module_name, activation_bytes)``
 for every leaf module in execution order, providing a reproducible trace of
@@ -48,6 +48,8 @@ the forward pass.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 
 import torch
@@ -90,15 +92,23 @@ def _tensor_bytes(t: torch.Tensor) -> int:
 
 
 def _storage_key(t: torch.Tensor) -> int:
-    """Return a stable identity for *t*'s storage, falling back to object id.
+    """Return the storage identity of *t*, stable across devices and aliases.
 
-    Real tensors that are views of the same storage share a ``data_ptr()``,
-    so keying the live set by storage identity lets aliased views be counted
-    once.  Meta tensors always have ``data_ptr() == 0``, so they fall back to
-    ``id(t)`` and remain per-object.
+    ``untyped_storage()`` returns a wrapper that is cached per storage and
+    shared by every aliased view (``view``, ``transpose``, slices) on both
+    real and meta devices, so ``id`` of that wrapper is a stable storage
+    identity: two views of one storage produce the same key, and two
+    distinct storages produce distinct keys while both are alive.  This
+    makes the live set's dedup device-independent (the meta device has no
+    usable ``data_ptr()``, so the old key fell back to ``id(t)`` and counted
+    aliased views on meta as separate allocations).
+
+    ``id`` is only stable while the storage object is alive; the tracker
+    holds a strong reference to a tensor (and therefore its storage) for
+    every entry in ``_live`` via ``_live_refs``, so a key can never be
+    recycled for a different storage while it is live.
     """
-    ptr = t.untyped_storage().data_ptr()
-    return ptr if ptr != 0 else id(t)
+    return id(t.untyped_storage())
 
 
 # Producer label for external model inputs pinned into the live set via
@@ -160,6 +170,15 @@ class ActivationTracker:
         self._peak_live_by_module: dict[str, int] = {}
         self._checkpoint_scopes: list[set[int]] = []
         self._input_tids: set[int] = set()
+        #: Storage keys of tensors pinned by the saved-tensor hook (see
+        #: :meth:`saved_tensors_context`): autograd-pinned saved tensors are
+        #: genuine allocations during the forward and must not be freed by
+        #: the consumer-cleanup path.
+        self._saved_tids: set[int] = set()
+        #: Storage keys of the model's parameters and buffers, populated at
+        #: :meth:`attach`. These are always-resident static memory counted by
+        #: the breakdown, so the saved-tensor pin excludes them.
+        self._param_tids: set[int] = set()
 
     # ------------------------------------------------------------------
     #  Public API
@@ -184,6 +203,11 @@ class ActivationTracker:
         self.reset()
 
         self._graph_consumer_counts = build_consumer_graph(model)
+        # Parameter/buffer storages are always-resident static memory counted
+        # separately by the breakdown; the saved-tensor pin must not fold them
+        # into the activation peak. ``id(untyped_storage())`` keys are stable
+        # while the model holds the parameter alive.
+        self._param_tids = {_storage_key(p) for p in model.parameters()} | {_storage_key(b) for b in model.buffers()}
 
         for name, module in model.named_modules():
             self._all_module_names[id(module)] = name
@@ -206,6 +230,8 @@ class ActivationTracker:
         self._graph_managed.clear()
         self._checkpoint_scopes.clear()
         self._input_tids.clear()
+        self._saved_tids.clear()
+        self._param_tids.clear()
 
     def get_activation_memory(self) -> int:
         """Return the peak activation memory observed in bytes.
@@ -240,16 +266,17 @@ class ActivationTracker:
         self._peak_live_by_module.clear()
         self._checkpoint_scopes.clear()
         self._input_tids.clear()
+        self._saved_tids.clear()
 
     def finalize_forward(self) -> None:
         """Clear per-run live state after a forward pass.
 
         Clears ``_live``, ``_refcounts``, ``_pending_inputs``,
-        ``_graph_managed``, ``_input_tids``, and ``_checkpoint_scopes`` so a
-        new forward run starts from a clean slate.  ``_peak_bytes`` and
-        ``per_layer_memory`` are preserved — they accumulate across runs.
-        ``_forward_order`` is intentionally NOT cleared here; per-run
-        forward-order scoping is a separate concern.
+        ``_graph_managed``, ``_input_tids``, ``_saved_tids``, and
+        ``_checkpoint_scopes`` so a new forward run starts from a clean
+        slate.  ``_peak_bytes`` and ``per_layer_memory`` are preserved — they
+        accumulate across runs.  ``_forward_order`` is intentionally NOT
+        cleared here; per-run forward-order scoping is a separate concern.
         """
         self._live.clear()
         self._live_refs.clear()
@@ -258,6 +285,7 @@ class ActivationTracker:
         self._graph_managed.clear()
         self._checkpoint_scopes.clear()
         self._input_tids.clear()
+        self._saved_tids.clear()
 
     def run_forward_order(self) -> list[tuple[str, int]]:
         """Return and consume the current forward-order trace.
@@ -397,6 +425,79 @@ class ActivationTracker:
                 producer = self._tid_to_module.get(tid, "unknown")
                 self._peak_live_by_module[producer] = self._peak_live_by_module.get(producer, 0) + bytes_
 
+    def register_external_inputs(self, obj: object) -> None:
+        """Record the storage keys of the model's external input batch.
+
+        Autograd saves the model's external inputs for the backward pass (an
+        op's backward needs them to compute weight gradients), so without this
+        registration the saved-tensor pin would fold the input batch into the
+        forward peak even when ``include_input_in_peak`` is off.  Recording
+        the keys here — without adding them to the live set — makes the
+        saved-tensor pin skip them; the input only counts toward the peak when
+        the caller additionally pins it via :meth:`add_model_inputs`.
+        """
+        for tensor in _extract_tensors(obj):
+            self._input_tids.add(_storage_key(tensor))
+
+    @contextmanager
+    def saved_tensors_context(self) -> Iterator[None]:
+        """Context manager that pins autograd saved tensors into the live set.
+
+        On a real device, autograd keeps every saved tensor allocated through
+        the forward pass (they are consumed only during the backward), so the
+        true forward allocation is the union of the program-live set and the
+        saved tensors accumulated so far.  The program-liveness-only peak
+        under-counts activation-heavy models by exactly that saved set.
+
+        While this context is active, each tensor autograd saves during a
+        tracked forward is pinned into the live set as an additional resident
+        entry (see :meth:`_pin_saved`), so :meth:`get_activation_memory`
+        reports the union peak.  Pinned entries are excluded from the
+        consumer-cleanup path and released by :meth:`finalize_forward`.
+
+        Gradient checkpointing is handled naturally: a real
+        ``torch.utils.checkpoint`` call installs its own inner saved-tensor
+        hooks that shadow this context's hooks for the segment, so the
+        segment's internal saves are neither pinned nor retained — matching
+        the recompute semantics — while the boundary output saved by the
+        downstream consumer is pinned.
+        """
+
+        def pack(tensor: torch.Tensor) -> torch.Tensor:
+            self._pin_saved(tensor)
+            return tensor
+
+        def unpack(tensor: torch.Tensor) -> torch.Tensor:
+            return tensor
+
+        with torch.autograd.graph.saved_tensors_hooks(pack, unpack):
+            yield
+
+    def _pin_saved(self, tensor: torch.Tensor) -> None:
+        """Pin one autograd-saved tensor into the live set (union semantics).
+
+        The saved tensor's storage is keyed identically to module outputs
+        (see :func:`_storage_key`), so a storage that is both a live module
+        output and a saved tensor is counted once (the max-guard keeps the
+        larger entry).  External inputs and parameter/buffer storages are
+        skipped: the former are only counted via :meth:`add_model_inputs`, and
+        the latter are always-resident static memory counted by the breakdown.
+        """
+        tid = _storage_key(tensor)
+        if tid in self._input_tids or tid in self._param_tids or tid in self._saved_tids:
+            return
+        self._saved_tids.add(tid)
+        self._live[tid] = max(self._live.get(tid, 0), _tensor_bytes(tensor))
+        self._live_refs[tid] = tensor
+        self._refcounts.setdefault(tid, 0)
+        peak = sum(self._live.values())
+        if peak > self._peak_bytes:
+            self._peak_bytes = peak
+            self._peak_live_by_module = {}
+            for tid_, bytes_ in self._live.items():
+                producer = self._tid_to_module.get(tid_, "unknown")
+                self._peak_live_by_module[producer] = self._peak_live_by_module.get(producer, 0) + bytes_
+
     def begin_checkpoint_block(self) -> None:
         """Push a new checkpoint scope onto the tracker's scope stack.
 
@@ -440,6 +541,12 @@ class ActivationTracker:
         saved_refcounts = {tid: self._refcounts[tid] for tid in result_tids if tid in self._refcounts}
         saved_graph_managed = {tid for tid in result_tids if tid in self._graph_managed}
         for tid in scope:
+            if tid in self._saved_tids or tid in self._input_tids:
+                # Saved-pinned tensors and pinned external inputs are released
+                # by finalize_forward, not by the scope: they remain resident
+                # for the backward pass (or for the whole step), so evicting
+                # them here would under-count the forward peak.
+                continue
             self._live.pop(tid, None)
             self._live_refs.pop(tid, None)
             self._refcounts.pop(tid, None)
@@ -483,7 +590,12 @@ class ActivationTracker:
         self._pending_inputs[id(module)] = [_storage_key(t) for t in tensors]
         for t in tensors:
             tid = _storage_key(t)
-            if tid in self._live and tid not in self._graph_managed and tid not in self._input_tids:
+            if (
+                tid in self._live
+                and tid not in self._graph_managed
+                and tid not in self._input_tids
+                and tid not in self._saved_tids
+            ):
                 self._refcounts[tid] = self._refcounts.get(tid, 0) + 1
 
     def _peak_hook(self, module: nn.Module, _input: object, output: object) -> None:
@@ -606,7 +718,12 @@ class ActivationTracker:
 
         if self._graph_consumer_counts is not None:
             for input_id in input_ids:
-                if input_id not in output_ids and input_id in self._live and input_id not in self._input_tids:
+                if (
+                    input_id not in output_ids
+                    and input_id in self._live
+                    and input_id not in self._input_tids
+                    and input_id not in self._saved_tids
+                ):
                     refcount = self._refcounts.get(input_id, 1)
                     if refcount <= 1:
                         del self._live[input_id]

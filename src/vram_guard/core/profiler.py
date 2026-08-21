@@ -89,10 +89,13 @@ def profile(config: ProfileConfig) -> Report:
         tracker.attach(model)
         flops = None
         flops_note: str | None = None
-        # With include_input_in_peak, pin the model's external input batch into
-        # the tracker's live set so it counts toward the forward peak: the
-        # top-level module is never a leaf, so its input would otherwise be
-        # invisible to the tracker despite being resident for the whole forward.
+        # Record the external input batch's storage keys so the saved-tensor
+        # pin below skips it: autograd saves the input for the backward pass,
+        # but it must only count toward the forward peak when the user opted
+        # in via include_input_in_peak (the top-level module is never a leaf,
+        # so the input would otherwise be invisible to the tracker despite
+        # being resident for the whole forward).
+        tracker.register_external_inputs(inputs)
         if config.include_input_in_peak:
             tracker.add_model_inputs(inputs)
         # Gradient-checkpointing detection is always on: the patched
@@ -105,12 +108,14 @@ def profile(config: ProfileConfig) -> Report:
             if FlopCounterMode is None:
                 flops_note = "FLOP counting unavailable: torch.utils.flop_counter requires torch >= 2.1"
                 with checkpoint_ctx:
-                    _run_forward(model, inputs, dtype=mp_dtype)
+                    with tracker.saved_tensors_context():
+                        _run_forward(model, inputs, dtype=mp_dtype)
             else:
                 try:
                     with FlopCounterMode(display=False) as flop_counter:
                         with checkpoint_ctx:
-                            _run_forward(model, inputs, dtype=mp_dtype)
+                            with tracker.saved_tensors_context():
+                                _run_forward(model, inputs, dtype=mp_dtype)
                     flops = flop_counter.get_total_flops()
                 except Exception as exc:
                     flops_note = f"FLOPs counting unavailable: {exc}"
