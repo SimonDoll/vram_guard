@@ -23,14 +23,14 @@ except ImportError:  # torch < 2.1
 from vram_guard._types import Report
 from vram_guard.builder import build_model
 from vram_guard.capture import load_sample_input
-from vram_guard.core.backward import estimate_saved_tensors_cpu, estimate_saved_tensors_meta
+from vram_guard.core.backward import SavedTensorEstimate, estimate_saved_tensors_cpu, estimate_saved_tensors_meta
 from vram_guard.core.backward_peak import compute_backward_peak
 from vram_guard.core.checkpointing import GradientCheckpointingContext
 from vram_guard.core.config import ProfileConfig, validate_backward_mode, validate_output_format
 from vram_guard.core.devices import ensure_model_on_meta, init_meta_weights
 from vram_guard.core.distributed import activation_shard_factors
 from vram_guard.core.engine import memory_breakdown, per_layer_gradient_memory
-from vram_guard.core.hooks import ActivationTracker
+from vram_guard.core.trace_liveness import TraceLivenessTracker
 from vram_guard.report import format_report
 
 
@@ -44,12 +44,10 @@ def profile(config: ProfileConfig) -> Report:
 
     The backward peak is simulated from the per-layer gradient bytes and the
     tracker's live set at the forward peak (see
-    :meth:`ActivationTracker.per_layer_live_at_peak`).  In fallback mode —
-    when ``torch.fx`` tracing is unavailable — the live set never shrinks
-    mid-pass, so the live-at-peak snapshot equals the full forward sum and the
-    backward peak is computed over that full sum.  This is conservative and
-    consistent with the upper-bound contract for untraceable models; a note is
-    appended to the report in that case.
+    :meth:`TraceLivenessTracker.per_layer_live_at_peak`).  When uncertain
+    dispatch is encountered (custom autograd functions, in-place/custom ops),
+    the affected storages are retained conservatively and a note is appended
+    to the report, consistent with the upper-bound contract.
 
     Args:
         config: Profiling configuration specifying the model factory,
@@ -85,14 +83,17 @@ def profile(config: ProfileConfig) -> Report:
         model = build_model(config.model_factory, config.config_path)
         ensure_model_on_meta(model)
 
-        tracker = ActivationTracker()
+        tracker = TraceLivenessTracker()
         tracker.attach(model)
         flops = None
         flops_note: str | None = None
-        # With include_input_in_peak, pin the model's external input batch into
-        # the tracker's live set so it counts toward the forward peak: the
-        # top-level module is never a leaf, so its input would otherwise be
-        # invisible to the tracker despite being resident for the whole forward.
+        # Record the external input batch's storage keys so the saved-tensor
+        # pin below skips it: autograd saves the input for the backward pass,
+        # but it must only count toward the forward peak when the user opted
+        # in via include_input_in_peak (the top-level module is never a leaf,
+        # so the input would otherwise be invisible to the tracker despite
+        # being resident for the whole forward).
+        tracker.register_external_inputs(inputs)
         if config.include_input_in_peak:
             tracker.add_model_inputs(inputs)
         # Gradient-checkpointing detection is always on: the patched
@@ -105,12 +106,14 @@ def profile(config: ProfileConfig) -> Report:
             if FlopCounterMode is None:
                 flops_note = "FLOP counting unavailable: torch.utils.flop_counter requires torch >= 2.1"
                 with checkpoint_ctx:
-                    _run_forward(model, inputs, dtype=mp_dtype)
+                    with tracker.saved_tensors_context():
+                        _run_forward(model, inputs, dtype=mp_dtype)
             else:
                 try:
                     with FlopCounterMode(display=False) as flop_counter:
                         with checkpoint_ctx:
-                            _run_forward(model, inputs, dtype=mp_dtype)
+                            with tracker.saved_tensors_context():
+                                _run_forward(model, inputs, dtype=mp_dtype)
                     flops = flop_counter.get_total_flops()
                 except Exception as exc:
                     flops_note = f"FLOPs counting unavailable: {exc}"
@@ -127,6 +130,7 @@ def profile(config: ProfileConfig) -> Report:
         backward_bytes = 0
         backward_pct: int | None = None
         backward_note: str | None = None
+        estimate: SavedTensorEstimate | None = None
         if config.backward_mode == "meta":
             try:
                 estimate = estimate_saved_tensors_meta(
@@ -166,7 +170,6 @@ def profile(config: ProfileConfig) -> Report:
         world_size=config.world_size,
     )
     per_layer_grads = per_layer_gradient_memory(model, dtype=None)
-    live_at_peak = tracker.per_layer_live_at_peak()
     # Activation terms are runtime measurements, so they are sharded here —
     # not in apply_sharding, which only models the static parameter/gradient/
     # optimizer components. The backward simulation runs on the per-rank live
@@ -176,11 +179,32 @@ def profile(config: ProfileConfig) -> Report:
     # (the peak is recomputed over the mixed trajectory, which a scalar
     # division of the unsharded peak cannot express).
     act_factors = activation_shard_factors(config.distributed_strategy, config.world_size)
-    sharded_live_at_peak = [(name, bytes_ // act_factors.activation_divisor) for name, bytes_ in live_at_peak]
     sharded_per_layer_grads = {name: bytes_ // act_factors.gradient_divisor for name, bytes_ in per_layer_grads.items()}
-    backward_peak = compute_backward_peak(sharded_live_at_peak, sharded_per_layer_grads)
+    # Backward peak: simulate over the per-layer SAVED-TENSOR residency
+    # (deduplicated, in forward execution order) — the tensors the backward
+    # pass actually holds and frees layer-by-layer. This is the accurate
+    # resident set for the backward phase. Fall back to the tracker's
+    # live-at-forward-peak set only when the saved-tensor estimate is
+    # unavailable (estimation failed, or the estimate carries no per-layer
+    # residency).
+    saved_residency = estimate.per_layer if estimate is not None else None
+    if saved_residency:
+        residency = [(name, bytes_ // act_factors.activation_divisor) for name, bytes_ in saved_residency.items()]
+        # Layers whose only saved tensors were parameters/buffers (excluded
+        # from the saved-tensor estimate) are absent from the residency but
+        # still produce gradients during the backward pass; append them with
+        # zero resident bytes so the simulation walks them in reverse order
+        # (processed first) and accumulates their gradients.
+        present = {name for name, _ in residency}
+        for name in sharded_per_layer_grads:
+            if name not in present:
+                residency.append((name, 0))
+    else:
+        live_at_peak = tracker.per_layer_live_at_peak()
+        residency = [(name, bytes_ // act_factors.activation_divisor) for name, bytes_ in live_at_peak]
+    backward_peak = compute_backward_peak(residency, sharded_per_layer_grads)
     # The live-at-peak snapshot is read above; finalize the tracker's per-run
-    # live state so the profiler's tracker stays single-run (T7 cleanup).
+    # live state so the profiler's tracker stays single-run.
     tracker.finalize_forward()
     if per_layer_mem is not None:
         per_layer_mem = {name: bytes_ // act_factors.activation_divisor for name, bytes_ in per_layer_mem.items()}
@@ -211,9 +235,10 @@ def profile(config: ProfileConfig) -> Report:
             "torch.utils.checkpoint segments are accounted as if the model did not checkpoint."
         )
     notes = [note for note in (flops_note, backward_note, checkpoint_note) if note]
-    if tracker.used_fallback:
+    if tracker.used_conservative_fallback:
         notes.append(
-            "Activation liveness used dynamic fallback (torch.fx tracing unavailable); "
+            "Activation liveness handled uncertain dispatch (custom autograd "
+            "functions, in-place/custom ops) conservatively; "
             "activations_forward is a conservative upper bound."
         )
     report = Report(breakdown=breakdown, notes=notes)

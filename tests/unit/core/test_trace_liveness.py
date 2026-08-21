@@ -1,0 +1,750 @@
+"""Contract tests for :mod:`vram_guard.core.trace_liveness.TraceLivenessTracker`.
+
+RED tests: the module does not exist yet, so this file fails at import with
+``ImportError``. These tests define the exact public API and the conservative
+storage-liveness behavior the dispatch-based engine (a later task) must
+satisfy. Do NOT implement the tracker here — only lock the contract.
+
+The tracker is a ``torch.utils._python_dispatch.TorchDispatchMode``-based
+storage-liveness engine. The contract it must satisfy:
+
+- **Storage identity**: live entries are keyed by ``id(t.untyped_storage())``
+  (meta tensors have no ``data_ptr()``). The tracker keeps strong references
+  to every live tensor so storage ids are never recycled mid-forward.
+- **Liveness semantics**: a storage is live from the op that produces it until
+  its last consumer op completes. The peak is the maximum sum of live storage
+  bytes at any op-output boundary, where the op's inputs are still counted as
+  live (they are freed only after the op completes). This is what makes a
+  sequential chain peak at two layers (320 B) rather than the cumulative sum
+  of every output (328 B).
+- **Per-layer attribution**: each live storage is attributed to the innermost
+  module whose ``forward`` was executing when the producing op ran. Ops at the
+  top level (no leaf module current) attribute to the root module.
+- **Conservative non-negotiables (never under-predict)**:
+  - autograd saved tensors are pinned through the forward/backward boundary;
+  - model outputs (nested pytrees) are pinned until :meth:`finalize_forward`;
+  - parameters, buffers, and registered external inputs are NOT counted as
+    activation bytes;
+  - view/transpose/expand aliases share one storage entry, counted once at the
+    maximum bytes of the aliased storage;
+  - in-place / custom / unsupported ops never silently lower the estimate:
+    the affected storages are retained conservatively and a note is recorded
+    in :attr:`conservative_notes`.
+- **Invariants**:
+  - ``sum(bytes for _, bytes in per_layer_live_at_peak()) ==
+    get_activation_memory()`` (the peak snapshot);
+  - ``per_layer_live_at_peak()`` preserves producer execution order (the
+    reverse walk of :func:`vram_guard.core.backward_peak.compute_backward_peak`
+    depends on it).
+
+All models run on ``torch.device("meta")`` so byte totals are deterministic
+and allocator-independent.
+"""
+
+from __future__ import annotations
+
+import pytest
+import torch
+import torch.nn as nn
+
+from tests._fixtures import build_simple_model
+from vram_guard.core.trace_liveness import TraceLivenessTracker
+
+# ---------------------------------------------------------------------------
+# Local models — residual / fan-out / alias / in-place / checkpoint scenarios
+# ---------------------------------------------------------------------------
+
+
+class _ViewModule(nn.Module):
+    """Leaf module returning a view of its input (same underlying storage)."""
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return x.view(x.size(0), -1)
+
+
+class _TransposeModule(nn.Module):
+    """Leaf module returning a transposed view of its input (same storage)."""
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return x.transpose(0, 1)
+
+
+class _ExpandModule(nn.Module):
+    """Leaf module returning an expanded view of its input (same storage)."""
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return x[:, :1].expand(x.size(0), x.size(1))
+
+
+class _SliceViewModule(nn.Module):
+    """Leaf module returning a slice view of its input (same storage)."""
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return x[:, :50]
+
+
+class _DiamondModel(nn.Module):
+    """Fan-out: one shared linear feeds two branches (diamond topology)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.shared = nn.Linear(10, 20)
+        self.branch_a = nn.Linear(20, 5)
+        self.branch_b = nn.Linear(20, 5)
+
+    def forward(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        h = self.shared(x)
+        return self.branch_a(h), self.branch_b(h)
+
+
+class _ResidualShortcutModel(nn.Module):
+    """Two stacked residual blocks; each block input feeds a shortcut ``+``.
+
+    Mirrors the DETR/ResNet bottleneck. The old hook engine retained every
+    block input to the end of the forward (2048 B); the true steady-state
+    peak is 1536 B. This is the headline regression the dispatch engine must
+    fix.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.stem = nn.Linear(10, 64)
+        self.b1_conv1 = nn.Linear(64, 64)
+        self.b1_relu = nn.ReLU()
+        self.b1_conv2 = nn.Linear(64, 64)
+        self.b2_conv1 = nn.Linear(64, 64)
+        self.b2_relu = nn.ReLU()
+        self.b2_conv2 = nn.Linear(64, 64)
+        self.head = nn.Linear(64, 10)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        h = self.stem(x)
+        r = self.b1_conv2(self.b1_relu(self.b1_conv1(h)))
+        h = r + h
+        r = self.b2_conv2(self.b2_relu(self.b2_conv1(h)))
+        h = r + h
+        return self.head(h)
+
+
+class _InPlaceModel(nn.Module):
+    """Linear followed by an in-place ReLU (mutates the linear output)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.linear = nn.Linear(10, 20)
+        self.relu = nn.ReLU(inplace=True)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.relu(self.linear(x))
+
+
+class _ResidualOutputModel(nn.Module):
+    """Returns ``(x, h)``: the input passthrough and a computed tensor."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.linear = nn.Linear(10, 20)
+
+    def forward(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        h = self.linear(x)
+        return x, h
+
+
+class _DictOutputModel(nn.Module):
+    """Returns a dict of tensors (HF-style output)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.head = nn.Linear(10, 3)
+
+    def forward(self, x: torch.Tensor) -> dict[str, torch.Tensor]:
+        return {"logits": self.head(x)}
+
+
+class _BufferModel(nn.Module):
+    """Linear whose output is added to a registered buffer."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.linear = nn.Linear(10, 20)
+        self.register_buffer("running", torch.zeros(20))
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.linear(x) + self.running
+
+
+class _SharedModuleModel(nn.Module):
+    """A single shared Linear invoked twice in one forward."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.shared = nn.Linear(20, 20)
+        self.head = nn.Linear(20, 5)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        h1 = self.shared(x)
+        h2 = self.shared(h1)
+        return self.head(h2)
+
+
+class _ZeroSizeModel(nn.Module):
+    """Linear with zero output features (produces a zero-sized tensor)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.linear = nn.Linear(10, 0)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.linear(x)
+
+
+class _BoomModel(nn.Module):
+    """Forward raises after producing a large activation."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.linear = nn.Linear(10, 1000)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        self.linear(x)
+        raise RuntimeError("boom")
+
+
+class _CustomFn(torch.autograd.Function):
+    """A custom autograd Function — an uncertain dispatch boundary."""
+
+    @staticmethod
+    def forward(ctx: object, x: torch.Tensor) -> torch.Tensor:
+        return x * 2
+
+    @staticmethod
+    def backward(ctx: object, *grad_outputs: torch.Tensor) -> torch.Tensor:
+        return grad_outputs[0]
+
+
+class _CustomOpModel(nn.Module):
+    """Linear followed by a custom autograd Function."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.linear = nn.Linear(10, 20)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return _CustomFn.apply(self.linear(x))
+
+
+# ---------------------------------------------------------------------------
+# Lifecycle — construction, attach/detach, reset, finalize
+# ---------------------------------------------------------------------------
+
+
+def test_no_arg_construction_and_attach_detach() -> None:
+    """No-arg construction; after detach a forward is no longer tracked."""
+    tracker = TraceLivenessTracker()
+    model = build_simple_model().to("meta")
+    tracker.attach(model)
+
+    model(torch.empty(2, 10, device="meta"))
+    assert tracker.get_activation_memory() == 320
+
+    tracker.detach()
+    model(torch.empty(2, 10, device="meta"))
+    assert tracker.get_activation_memory() == 320  # unchanged
+
+
+def test_reset_clears_state_keeps_hooks() -> None:
+    """reset() zeroes the peak and per-layer map but hooks remain active."""
+    tracker = TraceLivenessTracker()
+    model = build_simple_model().to("meta")
+    tracker.attach(model)
+
+    model(torch.empty(2, 10, device="meta"))
+    assert tracker.get_activation_memory() == 320
+
+    tracker.reset()
+    assert tracker.get_activation_memory() == 0
+    assert tracker.per_layer_memory() == {}
+
+    model(torch.empty(2, 10, device="meta"))
+    assert tracker.get_activation_memory() == 320
+    tracker.detach()
+
+
+def test_finalize_forward_clears_live_state_preserves_peak() -> None:
+    """finalize_forward() drops the live set but keeps the accumulated peak."""
+    tracker = TraceLivenessTracker()
+    model = build_simple_model().to("meta")
+    tracker.attach(model)
+
+    model(torch.empty(2, 10, device="meta"))
+    assert tracker.get_activation_memory() == 320
+
+    tracker.finalize_forward()
+    assert tracker.get_activation_memory() == 320  # peak preserved
+
+    # A new forward rebuilds live state from a clean slate: if stale live
+    # entries survived finalize, the (4,10) run would report more than 640.
+    model(torch.empty(4, 10, device="meta"))
+    assert tracker.get_activation_memory() == 640
+    tracker.detach()
+
+
+# ---------------------------------------------------------------------------
+# 1. Sequential chain — peak is two layers, not the cumulative sum
+# ---------------------------------------------------------------------------
+
+
+def test_sequential_chain_peak_is_two_layers_not_cumulative() -> None:
+    """Linear->ReLU->Linear on (2,10): peak is the largest live set, not the sum.
+
+    Linear0 (2,20)=160, ReLU (2,20)=160, Linear1 (2,1)=8. The peak is 320 —
+    Linear0_out and ReLU_out coexist at ReLU's output boundary — NOT the
+    cumulative sum of every output (328). A naive "sum all layer outputs"
+    engine would report 328 and over-predict.
+    """
+    model = build_simple_model().to("meta")
+    tracker = TraceLivenessTracker()
+    tracker.attach(model)
+
+    model(torch.empty(2, 10, device="meta"))
+
+    assert tracker.get_activation_memory() == 320
+    assert tracker.per_layer_live_at_peak() == [("0", 160), ("1", 160)]
+    assert sum(bytes_ for _, bytes_ in tracker.per_layer_live_at_peak()) == tracker.get_activation_memory()
+    tracker.detach()
+
+
+# ---------------------------------------------------------------------------
+# 2. Residual add — the 2048 -> 1536 headline regression
+# ---------------------------------------------------------------------------
+
+
+def test_two_block_residual_steady_state_peak_is_1536() -> None:
+    """The old hook engine reported 2048 B; the true steady-state peak is 1536 B.
+
+    Each block input feeds a conv module AND a residual ``+``. The dispatch
+    engine must free each block input at its own residual add (its last
+    consumer), not retain it to the end of the forward. The peak is reached
+    when three 512-B storages coexist (e.g. b1_out + b2_conv2_out + add_out).
+    """
+    model = _ResidualShortcutModel().to("meta")
+    tracker = TraceLivenessTracker()
+    tracker.attach(model)
+
+    model(torch.empty(2, 10, device="meta"))
+
+    assert tracker.get_activation_memory() == 1536
+    # The peak snapshot holds three 512-B storages (not the buggy 2048 with
+    # the retained stem). Names of the non-module add outputs are not pinned;
+    # the byte multiset locks the structure.
+    assert sorted(bytes_ for _, bytes_ in tracker.per_layer_live_at_peak()) == [512, 512, 512]
+    assert sum(bytes_ for _, bytes_ in tracker.per_layer_live_at_peak()) == tracker.get_activation_memory()
+    tracker.detach()
+
+
+# ---------------------------------------------------------------------------
+# 3. Diamond fan-out — shared tensor live until BOTH consumers run
+# ---------------------------------------------------------------------------
+
+
+def test_diamond_fan_out_shared_tensor_live_until_both_consumers() -> None:
+    """shared_out (160 B) stays live through branch_a AND branch_b.
+
+    Peak = shared(160) + branch_a(40) + branch_b(40) = 240, not 200 (the
+    buggy value where the shared output is freed after the first consumer).
+    """
+    model = _DiamondModel().to("meta")
+    tracker = TraceLivenessTracker()
+    tracker.attach(model)
+
+    model(torch.empty(2, 10, device="meta"))
+
+    assert tracker.get_activation_memory() == 240
+    assert tracker.per_layer_live_at_peak() == [
+        ("shared", 160),
+        ("branch_a", 40),
+        ("branch_b", 40),
+    ]
+    tracker.detach()
+
+
+# ---------------------------------------------------------------------------
+# 4. View / alias dedup — one storage entry, counted once at max bytes
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("view_cls", [_ViewModule, _TransposeModule])
+def test_view_alias_shares_one_storage_entry(view_cls: type[nn.Module]) -> None:
+    """A view/transpose of a live tensor shares its storage key (counted once).
+
+    The linear output (2,20)=160 and its view alias the same storage, so the
+    peak is 160 B — not 320 B, which would double-count the shared storage.
+    """
+    model = nn.Sequential(nn.Linear(10, 20), view_cls()).to("meta")
+    tracker = TraceLivenessTracker()
+    tracker.attach(model)
+
+    model(torch.empty(2, 10, device="meta"))
+
+    assert tracker.get_activation_memory() == 160
+    tracker.detach()
+
+
+def test_expand_aliases_storage_counted_once() -> None:
+    """An expanded view shares the aliased storage and is counted once."""
+    model = nn.Sequential(nn.Linear(10, 20), _ExpandModule()).to("meta")
+    tracker = TraceLivenessTracker()
+    tracker.attach(model)
+
+    model(torch.empty(2, 10, device="meta"))
+
+    # linear (2,20)=160; the expand aliases the same storage -> counted once.
+    assert tracker.get_activation_memory() == 160
+    tracker.detach()
+
+
+def test_view_does_not_shrink_live_storage_bytes() -> None:
+    """A view output must not shrink its storage's live byte count.
+
+    linear0 (2,1000)=8000 and the slice view (2,50)=400 alias one storage;
+    the storage stays fully allocated while the view keeps it alive, so the
+    peak is 8000 + 4000 = 12000 — not 8000 from shrinking the live entry to
+    the view's size.
+    """
+    model = nn.Sequential(nn.Linear(2, 1000), _SliceViewModule(), nn.Linear(50, 500)).to("meta")
+    tracker = TraceLivenessTracker()
+    tracker.attach(model)
+
+    model(torch.empty(2, 2, device="meta"))
+
+    assert tracker.get_activation_memory() == 8000 + 4000
+    tracker.detach()
+
+
+# ---------------------------------------------------------------------------
+# 5. In-place mutation — the storage is not freed
+# ---------------------------------------------------------------------------
+
+
+def test_inplace_op_does_not_free_storage() -> None:
+    """An in-place ReLU mutates the linear output's storage in place.
+
+    The storage is neither freed nor double-counted: peak stays 160 B. The
+    in-place path is an uncertain mutation, so the tracker must record a
+    conservative note rather than silently assume the storage was freed.
+    """
+    model = _InPlaceModel().to("meta")
+    tracker = TraceLivenessTracker()
+    tracker.attach(model)
+
+    model(torch.empty(2, 10, device="meta"))
+
+    assert tracker.get_activation_memory() == 160
+    assert tracker.used_conservative_fallback is True
+    assert tracker.conservative_notes != ()
+    tracker.detach()
+
+
+# ---------------------------------------------------------------------------
+# 6. Tuple / dict outputs — pinned live until finalize_forward
+# ---------------------------------------------------------------------------
+
+
+def test_tuple_outputs_pinned_until_finalize() -> None:
+    """A model returning ``(x, residual)`` pins BOTH outputs until finalize.
+
+    x (2,10)=80 is pinned via add_model_inputs; h (2,20)=160 is the linear
+    output. Both are model outputs, so both stay live until
+    finalize_forward(): peak = 240. finalize_forward() clears the live set
+    but preserves the peak.
+    """
+    model = _ResidualOutputModel().to("meta")
+    tracker = TraceLivenessTracker()
+    tracker.attach(model)
+
+    x = torch.empty(2, 10, device="meta")
+    tracker.add_model_inputs(x)
+    model(x)
+
+    assert tracker.get_activation_memory() == 240
+    assert sum(bytes_ for _, bytes_ in tracker.per_layer_live_at_peak()) == tracker.get_activation_memory()
+
+    tracker.finalize_forward()
+    assert tracker.get_activation_memory() == 240  # peak preserved
+    tracker.detach()
+
+
+def test_dict_outputs_pinned_until_finalize() -> None:
+    """A dict output (HF-style) is pinned until finalize_forward()."""
+    model = _DictOutputModel().to("meta")
+    tracker = TraceLivenessTracker()
+    tracker.attach(model)
+
+    model(torch.empty(2, 10, device="meta"))
+
+    # head (2,3)=24; the dict output is pinned until finalize.
+    assert tracker.get_activation_memory() == 24
+    tracker.finalize_forward()
+    assert tracker.get_activation_memory() == 24
+    tracker.detach()
+
+
+# ---------------------------------------------------------------------------
+# 7. Input / parameter exclusion — params, buffers, excluded inputs
+# ---------------------------------------------------------------------------
+
+
+def test_parameters_not_counted_as_activation_bytes() -> None:
+    """build_simple_model has 964 B of parameters; the peak is activations only.
+
+    Linear0 (10*20+20) + Linear1 (20*1+1) = 241 elements = 964 B. The peak
+    (320 B) must never include parameter bytes.
+    """
+    model = build_simple_model().to("meta")
+    tracker = TraceLivenessTracker()
+    tracker.attach(model)
+
+    model(torch.empty(2, 10, device="meta"))
+
+    assert sum(p.numel() * p.element_size() for p in model.parameters()) == 964
+    assert tracker.get_activation_memory() == 320
+    tracker.detach()
+
+
+def test_buffers_not_counted_as_activation_bytes() -> None:
+    """A buffer used in forward is always-resident static memory, not activation.
+
+    linear (2,20)=160 and the add output (2,20)=160 coexist at the add's
+    output boundary; the buffer (20 floats = 80 B) is excluded. Peak = 320,
+    not 400.
+    """
+    model = _BufferModel().to("meta")
+    tracker = TraceLivenessTracker()
+    tracker.attach(model)
+
+    model(torch.empty(2, 10, device="meta"))
+
+    # The buffer is torch.zeros(20) fp32 = 80 B; it is excluded from the peak.
+    assert tracker.get_activation_memory() == 320
+    tracker.detach()
+
+
+def test_external_inputs_excluded_from_saved_tensor_pinning() -> None:
+    """Registered external inputs are excluded from the saved-tensor pin.
+
+    Autograd saves the model's external input x (2,10)=80 for backward;
+    register_external_inputs(x) makes the saved-tensor pin skip it, so the
+    peak stays the program-live 320 B, not 400 B.
+    """
+    model = build_simple_model().to("meta")
+    tracker = TraceLivenessTracker()
+    tracker.attach(model)
+
+    x = torch.empty(2, 10, device="meta", requires_grad=True)
+    tracker.register_external_inputs(x)
+    with tracker.saved_tensors_context():
+        model(x)
+
+    assert tracker.get_activation_memory() == 320
+    tracker.detach()
+
+
+# ---------------------------------------------------------------------------
+# 8. Zero-sized tensors — handled without error
+# ---------------------------------------------------------------------------
+
+
+def test_zero_sized_tensors_handled_without_error() -> None:
+    """A Linear(10,0) output (2,0) is 0 bytes; the tracker must not crash."""
+    model = _ZeroSizeModel().to("meta")
+    tracker = TraceLivenessTracker()
+    tracker.attach(model)
+
+    model(torch.empty(2, 10, device="meta"))
+
+    assert tracker.get_activation_memory() == 0
+    assert sum(bytes_ for _, bytes_ in tracker.per_layer_live_at_peak()) == tracker.get_activation_memory()
+    tracker.detach()
+
+
+# ---------------------------------------------------------------------------
+# 9. Shared module invoked multiple times — deterministic / reentrant
+# ---------------------------------------------------------------------------
+
+
+def test_shared_module_multiple_invocations_deterministic_attribution() -> None:
+    """A shared Linear called twice attributes both outputs to "shared".
+
+    h1 (2,20)=160 and h2 (2,20)=160 coexist at the second call's output
+    boundary, both attributed to "shared": peak = 320 and
+    per_layer_live_at_peak() == [("shared", 320)]. The attribution is
+    deterministic across runs (reentrant module-context handling).
+    """
+    model = _SharedModuleModel().to("meta")
+    tracker = TraceLivenessTracker()
+    tracker.attach(model)
+
+    model(torch.empty(2, 20, device="meta"))
+
+    assert tracker.get_activation_memory() == 320
+    assert tracker.per_layer_live_at_peak() == [("shared", 320)]
+    assert tracker.per_layer_memory()["shared"] == 320
+    assert tracker.per_layer_memory()["head"] == 40
+
+    # Reentrant: a second run (after reset) yields the same attribution.
+    tracker.reset()
+    model(torch.empty(2, 20, device="meta"))
+    assert tracker.per_layer_live_at_peak() == [("shared", 320)]
+    assert tracker.get_activation_memory() == 320
+    tracker.detach()
+
+
+# ---------------------------------------------------------------------------
+# 10. Saved-tensor union — pinned through the forward/backward boundary
+# ---------------------------------------------------------------------------
+
+
+def test_saved_tensors_pinned_through_forward_backward_boundary() -> None:
+    """Autograd saved tensors are pinned into the live set (union semantics).
+
+    build_simple_model on (2,10) with the saved-tensor context active:
+    x (2,10)=80 saved by Linear0; linear0_out (2,20)=160 saved by ReLU and
+    Linear1 (same storage, deduped); relu_out (2,20)=160 saved by Linear1;
+    linear1_out (2,1)=8 is the final output. Parameter storages are excluded.
+    Peak = 80 + 160 + 160 + 8 = 408.
+    """
+    model = build_simple_model().to("meta")
+    tracker = TraceLivenessTracker()
+    tracker.attach(model)
+
+    x = torch.empty(2, 10, device="meta", requires_grad=True)
+    with tracker.saved_tensors_context():
+        model(x)
+
+    assert tracker.get_activation_memory() == 408
+    tracker.detach()
+
+
+# ---------------------------------------------------------------------------
+# 11. Forward exception — propagate, reset in finally, no stale state
+# ---------------------------------------------------------------------------
+
+
+def test_forward_exception_propagates_and_leaves_no_stale_state() -> None:
+    """A forward that raises propagates the original exception and resets.
+
+    The tracker must clear all accumulated state in a finally block: after
+    the exception the peak is 0 and per-layer is empty, and a subsequent
+    forward on a working model gives the exact expected peak (320).
+    """
+    model = _BoomModel().to("meta")
+    tracker = TraceLivenessTracker()
+    tracker.attach(model)
+
+    with pytest.raises(RuntimeError, match="boom"):
+        model(torch.empty(2, 10, device="meta"))
+
+    assert tracker.get_activation_memory() == 0
+    assert tracker.per_layer_memory() == {}
+
+    tracker.detach()
+    working = build_simple_model().to("meta")
+    tracker.attach(working)
+    working(torch.empty(2, 10, device="meta"))
+    assert tracker.get_activation_memory() == 320
+    assert sum(bytes_ for _, bytes_ in tracker.per_layer_live_at_peak()) == tracker.get_activation_memory()
+    tracker.detach()
+
+
+# ---------------------------------------------------------------------------
+# 12. Unsupported / uncertain operation — never silently lower the estimate
+# ---------------------------------------------------------------------------
+
+
+def test_uncertain_operation_retains_conservatively_and_notes() -> None:
+    """A custom autograd Function is an uncertain dispatch boundary.
+
+    The tracker must not silently lower the estimate: it retains the affected
+    storages conservatively and records a note in conservative_notes. The
+    peak is never below the true coexistence (the linear output, 160 B).
+    """
+    model = _CustomOpModel().to("meta")
+    tracker = TraceLivenessTracker()
+    tracker.attach(model)
+
+    model(torch.empty(2, 10, device="meta"))
+
+    assert tracker.used_conservative_fallback is True
+    assert tracker.conservative_notes != ()
+    assert tracker.get_activation_memory() >= 160
+    tracker.detach()
+
+
+# ---------------------------------------------------------------------------
+# 13. Peak-snapshot invariant — sum(per_layer_live_at_peak()) == peak
+# ---------------------------------------------------------------------------
+
+
+def test_peak_snapshot_invariant_holds_across_topologies() -> None:
+    """sum(per_layer_live_at_peak()) == get_activation_memory() for every topology.
+
+    compute_backward_peak relies on this invariant; a tracker that breaks it
+    (e.g. by snapshotting a stale live set) corrupts the backward simulation.
+    """
+    cases: list[tuple[nn.Module, tuple[int, ...]]] = [
+        (build_simple_model().to("meta"), (2, 10)),
+        (_DiamondModel().to("meta"), (2, 10)),
+        (_ResidualShortcutModel().to("meta"), (2, 10)),
+        (_SharedModuleModel().to("meta"), (2, 20)),
+        (_InPlaceModel().to("meta"), (2, 10)),
+    ]
+    for model, shape in cases:
+        tracker = TraceLivenessTracker()
+        tracker.attach(model)
+        model(torch.empty(*shape, device="meta"))
+        assert sum(bytes_ for _, bytes_ in tracker.per_layer_live_at_peak()) == tracker.get_activation_memory()
+        tracker.detach()
+
+
+# ---------------------------------------------------------------------------
+# 14. Execution-order invariant — producer execution order preserved
+# ---------------------------------------------------------------------------
+
+
+def test_per_layer_live_at_peak_preserves_execution_order() -> None:
+    """Live-at-peak entries follow forward execution order, not name order.
+
+    The diamond model executes shared -> branch_a -> branch_b; alphabetical
+    sorting would order them branch_a, branch_b, shared and corrupt the
+    reverse-execution walk of compute_backward_peak.
+    """
+    model = _DiamondModel().to("meta")
+    tracker = TraceLivenessTracker()
+    tracker.attach(model)
+
+    model(torch.empty(2, 10, device="meta"))
+
+    assert tracker.per_layer_live_at_peak() == [
+        ("shared", 160),
+        ("branch_a", 40),
+        ("branch_b", 40),
+    ]
+    tracker.detach()
+
+
+# ---------------------------------------------------------------------------
+# Checkpoint API surface — mark_checkpointed / checkpointed_modules
+# ---------------------------------------------------------------------------
+
+
+def test_mark_checkpointed_and_checkpointed_modules() -> None:
+    """mark_checkpointed records a module; checkpointed_modules reports it sorted."""
+    model = build_simple_model().to("meta")
+    assert isinstance(model, nn.Sequential)
+    tracker = TraceLivenessTracker()
+    tracker.attach(model)
+
+    assert tracker.checkpointed_modules == ()
+    tracker.mark_checkpointed(model[1])  # the ReLU
+    assert tracker.checkpointed_modules == ("1",)
+    tracker.detach()

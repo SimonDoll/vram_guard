@@ -3,8 +3,8 @@
 Provides two estimation strategies:
 
 * ``meta``: run a forward pass on the meta device and sum the bytes of every
-  tensor autograd saves for backward. Fast and allocation-free, but an
-  approximation (it cannot deduplicate aliased views on meta tensors).
+  tensor autograd saves for backward, deduplicating aliased views by storage
+  identity. Fast and allocation-free, but an approximation.
 * ``cpu``: build the model on CPU with real tensors, run ``forward().backward()``,
   and capture saved tensors via ``torch.autograd.graph.saved_tensors_hooks``.
   More accurate, but requires enough CPU memory for the model and a small batch.
@@ -12,12 +12,13 @@ Provides two estimation strategies:
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 import torch
 import torch.nn as nn
 import torch.utils.checkpoint
+from torch.utils.hooks import RemovableHandle
 
 _META_ERROR_PCT = 15
 _CPU_ERROR_PCT = 5
@@ -25,10 +26,16 @@ _CPU_ERROR_PCT = 5
 
 @dataclass(frozen=True)
 class SavedTensorEstimate:
-    """Estimated memory consumed by tensors saved for the backward pass."""
+    """Estimated memory consumed by tensors saved for the backward pass.
+
+    ``bytes_used`` is the unique-storage saved-tensor footprint (aliased views
+    of the same storage counted once), and ``per_layer`` maps each producing
+    leaf module to its deduplicated saved bytes in forward execution order.
+    """
 
     bytes_used: int
     error_pct: int
+    per_layer: dict[str, int] = field(default_factory=dict)
 
 
 def estimate_saved_tensors_meta(
@@ -41,9 +48,24 @@ def estimate_saved_tensors_meta(
     but their ``numel()`` and ``element_size()`` are correct, so we can sum the
     byte sizes without allocating memory.
 
-    Because meta tensors do not have usable ``data_ptr()`` values, aliased views
-    are counted independently. The returned ``error_pct`` reflects this
-    uncertainty.
+    Saved tensors are deduplicated by storage identity (``untyped_storage()``):
+    the meta device has no usable ``data_ptr()``, but aliased views of the same
+    storage share a storage object, so they are counted once — matching the
+    dedup the CPU path already enforces via ``data_ptr()``. This is essential
+    for deep models whose forward saves many views of the same intermediate
+    (attention, pooling, slicing); without it the estimate is inflated by
+    aliasing and over-reports the backward resident set.
+
+    Parameter and buffer storages (weights, running statistics) are excluded:
+    autograd saves them for the backward pass, but they are always-resident
+    static memory counted separately by the breakdown, so the footprint here
+    is the backward pass's *incremental* activation allocation.
+
+    Each saved tensor is attributed to the leaf module whose forward is
+    currently executing (a forward-hook stack), so ``per_layer`` holds the
+    deduplicated saved bytes per producing module in forward execution order.
+    The returned ``error_pct`` reflects the residual uncertainty from meta
+    tensors.
 
     Gradient-checkpointing awareness: the forward is re-run as the model
     actually executes, so a real ``torch.utils.checkpoint`` call installs its
@@ -72,38 +94,73 @@ def estimate_saved_tensors_meta(
     """
     grad_inputs = _require_grad(inputs)
     total_bytes = 0
+    per_layer: dict[str, int] = {}
+    seen_storages: set[int] = set()
+    active_stack: list[str] = []
+    handles: list[RemovableHandle] = []
+    module_name = {id(module): name for name, module in model.named_modules() if len(list(module.children())) == 0}
+    # Parameter and buffer storages are always-resident static memory counted
+    # separately by the breakdown (parameters / optimizer states), so the
+    # saved-tensor footprint must not fold them in — autograd saves weights
+    # and running stats for the backward pass, but they are resident before
+    # the forward starts and never add to the activation phases.
+    static_tids = {id(p.untyped_storage()) for p in model.parameters()} | {
+        id(b.untyped_storage()) for b in model.buffers()
+    }
+
+    def _pre_hook(module: nn.Module, _args: Any) -> None:
+        active_stack.append(module_name.get(id(module), "unknown"))
+
+    def _post_hook(module: nn.Module, _args: Any, _output: Any) -> None:
+        if active_stack:
+            active_stack.pop()
 
     def pack_hook(tensor: torch.Tensor) -> torch.Tensor:
         nonlocal total_bytes
-        total_bytes += tensor.numel() * tensor.element_size()
+        storage_id = id(tensor.untyped_storage())
+        if storage_id not in seen_storages and storage_id not in static_tids:
+            seen_storages.add(storage_id)
+            size = tensor.numel() * tensor.element_size()
+            total_bytes += size
+            layer = active_stack[-1] if active_stack else "unknown"
+            per_layer[layer] = per_layer.get(layer, 0) + size
         return tensor
 
     def unpack_hook(tensor: torch.Tensor) -> torch.Tensor:
         return tensor
 
-    if disable_checkpointing:
-        original_checkpoint = torch.utils.checkpoint.checkpoint
-        original_checkpoint_sequential = torch.utils.checkpoint.checkpoint_sequential
+    try:
+        for module in model.modules():
+            if len(list(module.children())) == 0:
+                handles.append(module.register_forward_pre_hook(_pre_hook))
+                handles.append(module.register_forward_hook(_post_hook))
 
-        def _noop_checkpoint(function: Any, *args: Any, **kwargs: Any) -> Any:
-            return function(*args)
+        if disable_checkpointing:
+            original_checkpoint = torch.utils.checkpoint.checkpoint
+            original_checkpoint_sequential = torch.utils.checkpoint.checkpoint_sequential
 
-        def _noop_checkpoint_sequential(functions: Any, segments: int, input: Any, **kwargs: Any) -> Any:
-            return functions(input)
+            def _noop_checkpoint(function: Any, *args: Any, **kwargs: Any) -> Any:
+                return function(*args)
 
-        torch.utils.checkpoint.checkpoint = _noop_checkpoint
-        torch.utils.checkpoint.checkpoint_sequential = _noop_checkpoint_sequential
-        try:
+            def _noop_checkpoint_sequential(functions: Any, segments: int, input: Any, **kwargs: Any) -> Any:
+                return functions(input)
+
+            torch.utils.checkpoint.checkpoint = _noop_checkpoint
+            torch.utils.checkpoint.checkpoint_sequential = _noop_checkpoint_sequential
+            try:
+                with torch.autograd.graph.saved_tensors_hooks(pack_hook, unpack_hook):
+                    _run_forward(model, grad_inputs)
+            finally:
+                torch.utils.checkpoint.checkpoint = original_checkpoint
+                torch.utils.checkpoint.checkpoint_sequential = original_checkpoint_sequential
+        else:
             with torch.autograd.graph.saved_tensors_hooks(pack_hook, unpack_hook):
                 _run_forward(model, grad_inputs)
-        finally:
-            torch.utils.checkpoint.checkpoint = original_checkpoint
-            torch.utils.checkpoint.checkpoint_sequential = original_checkpoint_sequential
-    else:
-        with torch.autograd.graph.saved_tensors_hooks(pack_hook, unpack_hook):
-            _run_forward(model, grad_inputs)
+    finally:
+        for handle in handles:
+            handle.remove()
 
-    return SavedTensorEstimate(bytes_used=total_bytes, error_pct=_META_ERROR_PCT)
+    return SavedTensorEstimate(bytes_used=total_bytes, error_pct=_META_ERROR_PCT, per_layer=per_layer)
 
 
 def estimate_saved_tensors_cpu(
@@ -112,8 +169,13 @@ def estimate_saved_tensors_cpu(
     """Measure saved-tensor memory by running a real forward+backward on CPU.
 
     The model and inputs must contain real tensors (not meta tensors). The
-    function deduplicates saved tensors by object identity and storage pointer
-    so that aliased views sharing the same storage are counted once.
+    function deduplicates saved tensors by storage identity
+    (``id(t.untyped_storage())``) so that aliased views sharing the same
+    storage are counted once — the same semantics as
+    :func:`estimate_saved_tensors_meta`.  Each newly-deduplicated storage is
+    attributed to the leaf module whose forward is executing when the saving
+    op runs (a forward-hook stack), so ``per_layer`` holds the deduplicated
+    saved bytes per consuming module in forward execution order.
 
     Args:
         model: A model with real CPU tensors.
@@ -131,32 +193,67 @@ def estimate_saved_tensors_cpu(
     model = model.to("cpu").train()
     grad_inputs = _to_cpu(_require_grad(inputs))
     saved_tensors: list[torch.Tensor] = []
-    seen_ids: set[int] = set()
+    seen_storages: set[int] = set()
+    per_layer: dict[str, int] = {}
+    active_stack: list[str] = []
+    handles: list[RemovableHandle] = []
+    module_name = {id(module): name for name, module in model.named_modules() if len(list(module.children())) == 0}
+    # See estimate_saved_tensors_meta: parameter/buffer storages are
+    # always-resident static memory counted by the breakdown.
+    static_tids = {id(p.untyped_storage()) for p in model.parameters()} | {
+        id(b.untyped_storage()) for b in model.buffers()
+    }
+
+    def _pre_hook(module: nn.Module, _args: Any) -> None:
+        active_stack.append(module_name.get(id(module), "unknown"))
+
+    def _post_hook(module: nn.Module, _args: Any, _output: Any) -> None:
+        if active_stack:
+            active_stack.pop()
 
     def pack_hook(tensor: torch.Tensor) -> torch.Tensor:
-        tensor_id = id(tensor)
-        if tensor_id not in seen_ids:
-            seen_ids.add(tensor_id)
+        # Deduplicate by storage identity, not by ``id(tensor)``: the tensor
+        # handed to the hook is a transient Python wrapper that can be garbage
+        # collected mid-forward, after which Python reuses its id for a
+        # DIFFERENT tensor — silently dropping a real saved storage from the
+        # sum. ``untyped_storage()`` returns a wrapper that is cached per
+        # storage and shared by aliased views (so ``id`` is stable while the
+        # storage is alive), and the detached copy kept below pins the
+        # storage for the whole collection window.
+        storage_id = id(tensor.untyped_storage())
+        if storage_id not in seen_storages and storage_id not in static_tids:
+            seen_storages.add(storage_id)
             saved_tensors.append(tensor.detach())
+            layer = active_stack[-1] if active_stack else "unknown"
+            per_layer[layer] = per_layer.get(layer, 0) + tensor.numel() * tensor.element_size()
         return tensor.detach()
 
     def unpack_hook(tensor: torch.Tensor) -> torch.Tensor:
         return tensor
 
-    with torch.autograd.graph.saved_tensors_hooks(pack_hook, unpack_hook):
-        if autocast_dtype is not None:
-            with torch.autocast(device_type="cpu", dtype=autocast_dtype):
-                output = _run_forward(model, grad_inputs)
-        else:
-            output = _run_forward(model, grad_inputs)
-        tensors = list(_iter_output_tensors(output))
-        if not tensors:
-            return SavedTensorEstimate(bytes_used=0, error_pct=_CPU_ERROR_PCT)
-        loss = torch.stack([t.sum().float() for t in tensors]).sum()
-        loss.backward()
+    try:
+        for module in model.modules():
+            if len(list(module.children())) == 0:
+                handles.append(module.register_forward_pre_hook(_pre_hook))
+                handles.append(module.register_forward_hook(_post_hook))
 
-    total_bytes = _sum_unique_storage_bytes(saved_tensors)
-    return SavedTensorEstimate(bytes_used=total_bytes, error_pct=_CPU_ERROR_PCT)
+        with torch.autograd.graph.saved_tensors_hooks(pack_hook, unpack_hook):
+            if autocast_dtype is not None:
+                with torch.autocast(device_type="cpu", dtype=autocast_dtype):
+                    output = _run_forward(model, grad_inputs)
+            else:
+                output = _run_forward(model, grad_inputs)
+            tensors = list(_iter_output_tensors(output))
+            if not tensors:
+                return SavedTensorEstimate(bytes_used=0, error_pct=_CPU_ERROR_PCT)
+            loss = torch.stack([t.sum().float() for t in tensors]).sum()
+            loss.backward()
+    finally:
+        for handle in handles:
+            handle.remove()
+
+    total_bytes = sum(t.numel() * t.element_size() for t in saved_tensors)
+    return SavedTensorEstimate(bytes_used=total_bytes, error_pct=_CPU_ERROR_PCT, per_layer=per_layer)
 
 
 def _iter_output_tensors(output: Any) -> Any:
@@ -214,20 +311,3 @@ def _run_forward(model: nn.Module, inputs: Any) -> Any:
     if isinstance(inputs, dict):
         return model(**inputs)
     raise TypeError(f"Unsupported input type for backward estimation: {type(inputs).__name__}")
-
-
-def _sum_unique_storage_bytes(tensors: list[torch.Tensor]) -> int:
-    """Sum the bytes of unique untyped storages across *tensors*.
-
-    Two tensors that are views of the same storage are counted once. This uses
-    ``data_ptr()`` as a proxy for storage identity, which is valid for the
-    lifetime of the captured tensors.
-    """
-    seen_ptrs: set[int] = set()
-    total = 0
-    for tensor in tensors:
-        ptr = tensor.data_ptr()
-        if ptr not in seen_ptrs:
-            seen_ptrs.add(ptr)
-            total += tensor.untyped_storage().nbytes()
-    return total

@@ -32,8 +32,8 @@ class GradientCheckpointingContext:
         Args:
             tracker: An object with ``mark_checkpointed``,
                 ``begin_checkpoint_block``, and ``end_checkpoint_block``
-                methods (typically an
-                :class:`~vram_guard.core.hooks.ActivationTracker`).
+                methods (typically a
+                :class:`~vram_guard.core.trace_liveness.TraceLivenessTracker`).
         """
         self.tracker = tracker
         self._original_checkpoint = torch.utils.checkpoint.checkpoint

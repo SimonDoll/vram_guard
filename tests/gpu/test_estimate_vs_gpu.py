@@ -2,6 +2,8 @@
 
 These tests run only on machines with a CUDA or ROCm GPU; on CPU-only
 machines every test is skipped (exit 0).
+
+The headroom and simple-model cases exercise the fixture models.
 """
 
 from __future__ import annotations

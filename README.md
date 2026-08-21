@@ -70,15 +70,16 @@ Output:
 | Parameters | 964 B (964.00 B) |
 | Gradients | 964 B (964.00 B) |
 | Optimizer States | 1,928 B (1.88 KB) |
-| Optimizer Intermediates | 964 B (964.00 B) |
+| Optimizer Intermediates | 1,928 B (1.88 KB) |
 | Activations (Forward) | 320 B (320.00 B) |
-| Activations (Backward) | 1,280 B (1.25 KB) ±15% |
+| Activations (Backward) | 240 B (240.00 B) ±15% |
+| Backward Peak | 964 B (964.00 B) |
 | FLOPs | 880 (880.00 FLOPs) |
-| **Total** | 6,420 B (6.27 KB) |
-| **Realistic Peak** | 4,820 B (4.71 KB) |
+| **Total** | 6,344 B (6.20 KB) |
+| **Realistic Peak** | 5,784 B (5.65 KB) |
 
 ### Notes
-- Realistic Peak is phase-based (max(forward activations, optimizer step intermediates)). Actual GPU VRAM may be higher due to CUDA context, memory fragmentation, or cuDNN/NCCL workspace buffers.
+- Realistic Peak is phase-based (max(forward activations, backward phase, optimizer step intermediates)). Actual GPU VRAM may be higher due to CUDA context, memory fragmentation, or cuDNN/NCCL workspace buffers.
 ```
 
 JSON output:
@@ -120,7 +121,7 @@ print(f"Total: {report.breakdown.total} bytes")
 ```
 
 
-The profiler uses `torch.device("meta")` so that all tensor allocations are shape-only — a model with billions of parameters uses near-zero real RAM. The profiler walks the module graph, tracks activation sizes via forward hooks, and computes the analytical memory requirements for the backward pass.
+The profiler uses `torch.device("meta")` so that all tensor allocations are shape-only — a model with billions of parameters uses near-zero real RAM. A dispatch-mode activation tracker records every ATen operation and computes exact last-use storage liveness, and the profiler computes the analytical memory requirements for the backward pass.
 
 
 See [docs/vram-computation.md](docs/vram-computation.md) for how the memory math works.

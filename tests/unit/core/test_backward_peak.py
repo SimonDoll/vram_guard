@@ -130,6 +130,29 @@ def test_nonuniform_fixture_backward_peak_drives_peak_estimate() -> None:
     assert bd.peak_estimate == 100 + 10 + 200 + 282_880
 
 
+def test_saved_tensor_residency_backward_peak() -> None:
+    # Option C: the backward peak is simulated over the deduplicated saved-tensor
+    # residency (build_simple_model: 0: 880, 1: 160, 2: 80 = 1120), which all
+    # coexist at the backward start. The reverse walk frees each layer's saved
+    # tensors and adds its gradient: layer 2 frees 80 and adds its 84 B gradient
+    # (1040 + 84 = 1124) -> peak. Gradients for ReLU (layer 1) are zero.
+    residency = [("0", 880), ("1", 160), ("2", 80)]
+    grads = {"0": 880, "1": 0, "2": 84}
+    assert sum(b for _, b in residency) == 1120
+    result = compute_backward_peak(residency, grads)
+    assert result == 1124
+    assert result >= sum(b for _, b in residency)
+
+
+def test_saved_tensor_residency_peak_is_resident_total_when_gradients_small() -> None:
+    # When accumulated gradients never exceed the resident saved tensors freed,
+    # the backward peak is simply the saved-tensor total resident at backward
+    # start — the dominant term for deep transformers (DETR-style).
+    residency = [("L0", 100), ("L1", 100), ("L2", 100)]
+    grads = {"L0": 10, "L1": 10, "L2": 10}
+    assert compute_backward_peak(residency, grads) == 300
+
+
 # ---------------------------------------------------------------------------
 # Edge cases
 # ---------------------------------------------------------------------------
