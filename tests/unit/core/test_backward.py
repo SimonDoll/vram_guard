@@ -96,9 +96,10 @@ def test_cpu_mode_matches_meta_mode_on_deep_sequential() -> None:
     cpu_estimate = estimate_saved_tensors_cpu(model, inputs)
     meta_estimate = estimate_saved_tensors_meta(model.to("meta"), inputs.to("meta"))
 
-    # Each Linear saves its input (2,20)=160 and its weight (20,20)=1600:
-    # 30 inputs + 30 weights = 52800 B of unique storages.
-    assert meta_estimate.bytes_used == 30 * 160 + 30 * 1600
+    # Each Linear saves its input (2,20)=160; the weights (20,20)=1600 each
+    # are parameters — always-resident static memory counted by the breakdown,
+    # so both estimators exclude them: 30 inputs = 4800 B of unique storages.
+    assert meta_estimate.bytes_used == 30 * 160
     assert cpu_estimate.bytes_used == meta_estimate.bytes_used
 
 
@@ -110,18 +111,19 @@ def test_cpu_mode_populates_per_layer_residency() -> None:
     map made cpu mode fall back to the forward live set and silently drop the
     saved-tensor term from ``peak_estimate``. Each newly-deduplicated storage
     is attributed to the leaf module whose forward is executing when the
-    saving op runs (the same consumer-side semantics as the meta estimator):
-    Linear(10,20) saves input (2,10)=80 + weight (10,20)=800, ReLU saves its
-    input (2,20)=160, and the final Linear saves only its weight (20,1)=80 —
-    its input (2,20) was already saved by the ReLU, so global storage dedup
-    attributes it once.
+    saving op runs (the same consumer-side semantics as the meta estimator).
+    Parameter storages (Linear weights) are excluded — they are always
+    resident and counted by the breakdown — so Linear(10,20) contributes only
+    its saved input (2,10)=80, ReLU saves its output (2,20)=160, and the final
+    Linear contributes nothing new (its input was already saved by the ReLU
+    and its weight is a parameter).
     """
     model = nn.Sequential(nn.Linear(10, 20), nn.ReLU(), nn.Linear(20, 1))
     inputs = torch.randn(2, 10, dtype=torch.float32, requires_grad=True)
 
     estimate = estimate_saved_tensors_cpu(model, inputs)
 
-    assert estimate.per_layer == {"0": 880, "1": 160, "2": 80}
+    assert estimate.per_layer == {"0": 80, "1": 160}
     assert sum(estimate.per_layer.values()) == estimate.bytes_used
 
 
@@ -238,10 +240,10 @@ def test_meta_mode_checkpointed_model_excludes_segment_internals() -> None:
     shadows its segment's internal saves (nested saved-tensor hooks replace
     the outer ones for the segment).  Only the boundary input, the segment
     output (saved by the downstream consumer), and the non-checkpointed
-    layers' saves are counted: input (2,10)=80 + stem weight (10,10)=400 +
-    boundary (2,10)=80 + segment output saved by head (2,20)=160 + head
-    weight (20,1)=80 = 800 B.  Deterministic because meta tensors have no
-    storage dedup.
+    layers' saves are counted — parameter storages (stem and head weights)
+    are excluded as always-resident static memory: input (2,10)=80 + boundary
+    (2,10)=80 + segment output saved by head (2,20)=160 = 320 B.
+    Deterministic because meta tensors have no storage dedup.
     """
     with init_meta_weights():
         model = build_model("tests._fixtures:build_checkpointed_model")
@@ -249,18 +251,18 @@ def test_meta_mode_checkpointed_model_excludes_segment_internals() -> None:
 
     estimate = estimate_saved_tensors_meta(model, inputs)
 
-    assert estimate.bytes_used == 800
+    assert estimate.bytes_used == 320
 
 
 def test_meta_mode_plain_twin_counts_segment_internals() -> None:
     """Without checkpointing, the same architecture saves every internal.
 
     The plain twin calls the block directly, so the estimate additionally
-    counts the segment's internal weights and activations: block.0 weight
-    (10,20)=800, relu input (2,20)=160, block.2 weight (20,20)=1600 — 3360 B
-    total vs 800 B with the checkpoint active. The flowing activation through
-    the Sequential aliases one storage, so dedup counts the (2,20) activation
-    once rather than once per consumer.
+    counts the segment's internal activations: block.0 saves its input
+    (2,10)=80, ReLU saves its output (2,20)=160 — 480 B total vs 320 B with
+    the checkpoint active. Parameter storages are excluded from both. The
+    flowing activation through the Sequential aliases one storage, so dedup
+    counts the (2,20) activation once rather than once per consumer.
     """
     with init_meta_weights():
         model = _PlainCheckpointedTwin()
@@ -268,16 +270,17 @@ def test_meta_mode_plain_twin_counts_segment_internals() -> None:
 
     estimate = estimate_saved_tensors_meta(model, inputs)
 
-    assert estimate.bytes_used == 3360
+    assert estimate.bytes_used == 480
 
 
 def test_meta_mode_disable_checkpointing_neutralizes_segment() -> None:
     """disable_checkpointing must account the checkpointed model as if un-checkpointed.
 
     Neutralizing torch.utils.checkpoint during the estimate's forward must
-    produce the same total as the plain twin (3360 B): every internal saved
-    tensor of the segment is counted (with aliased views deduplicated).  This
-    is what the --no-checkpoint-detection comparison relies on.
+    produce the same total as the plain twin (480 B): every internal saved
+    activation of the segment is counted (with aliased views deduplicated and
+    parameter storages excluded).  This is what the --no-checkpoint-detection
+    comparison relies on.
     """
     with init_meta_weights():
         model = build_model("tests._fixtures:build_checkpointed_model")
@@ -285,4 +288,4 @@ def test_meta_mode_disable_checkpointing_neutralizes_segment() -> None:
 
     estimate = estimate_saved_tensors_meta(model, inputs, disable_checkpointing=True)
 
-    assert estimate.bytes_used == 3360
+    assert estimate.bytes_used == 480

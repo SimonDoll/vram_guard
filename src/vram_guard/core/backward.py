@@ -56,6 +56,11 @@ def estimate_saved_tensors_meta(
     (attention, pooling, slicing); without it the estimate is inflated by
     aliasing and over-reports the backward resident set.
 
+    Parameter and buffer storages (weights, running statistics) are excluded:
+    autograd saves them for the backward pass, but they are always-resident
+    static memory counted separately by the breakdown, so the footprint here
+    is the backward pass's *incremental* activation allocation.
+
     Each saved tensor is attributed to the leaf module whose forward is
     currently executing (a forward-hook stack), so ``per_layer`` holds the
     deduplicated saved bytes per producing module in forward execution order.
@@ -94,6 +99,14 @@ def estimate_saved_tensors_meta(
     active_stack: list[str] = []
     handles: list[RemovableHandle] = []
     module_name = {id(module): name for name, module in model.named_modules() if len(list(module.children())) == 0}
+    # Parameter and buffer storages are always-resident static memory counted
+    # separately by the breakdown (parameters / optimizer states), so the
+    # saved-tensor footprint must not fold them in — autograd saves weights
+    # and running stats for the backward pass, but they are resident before
+    # the forward starts and never add to the activation phases.
+    static_tids = {id(p.untyped_storage()) for p in model.parameters()} | {
+        id(b.untyped_storage()) for b in model.buffers()
+    }
 
     def _pre_hook(module: nn.Module, _args: Any) -> None:
         active_stack.append(module_name.get(id(module), "unknown"))
@@ -105,7 +118,7 @@ def estimate_saved_tensors_meta(
     def pack_hook(tensor: torch.Tensor) -> torch.Tensor:
         nonlocal total_bytes
         storage_id = id(tensor.untyped_storage())
-        if storage_id not in seen_storages:
+        if storage_id not in seen_storages and storage_id not in static_tids:
             seen_storages.add(storage_id)
             size = tensor.numel() * tensor.element_size()
             total_bytes += size
@@ -185,6 +198,11 @@ def estimate_saved_tensors_cpu(
     active_stack: list[str] = []
     handles: list[RemovableHandle] = []
     module_name = {id(module): name for name, module in model.named_modules() if len(list(module.children())) == 0}
+    # See estimate_saved_tensors_meta: parameter/buffer storages are
+    # always-resident static memory counted by the breakdown.
+    static_tids = {id(p.untyped_storage()) for p in model.parameters()} | {
+        id(b.untyped_storage()) for b in model.buffers()
+    }
 
     def _pre_hook(module: nn.Module, _args: Any) -> None:
         active_stack.append(module_name.get(id(module), "unknown"))
@@ -203,7 +221,7 @@ def estimate_saved_tensors_cpu(
         # storage is alive), and the detached copy kept below pins the
         # storage for the whole collection window.
         storage_id = id(tensor.untyped_storage())
-        if storage_id not in seen_storages:
+        if storage_id not in seen_storages and storage_id not in static_tids:
             seen_storages.add(storage_id)
             saved_tensors.append(tensor.detach())
             layer = active_stack[-1] if active_stack else "unknown"
