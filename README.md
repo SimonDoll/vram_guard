@@ -78,7 +78,7 @@ Output:
 | **Realistic Peak** | 4,820 B (4.71 KB) |
 
 ### Notes
-- Realistic Peak is phase-based (max(forward activations, optimizer step intermediates)). Actual GPU VRAM may be higher due to CUDA context, memory fragmentation, or cuDNN/NCCL workspace buffers.
+- Realistic Peak is phase-based (max(forward activations, backward phase, optimizer step intermediates)). Actual GPU VRAM may be higher due to CUDA context, memory fragmentation, or cuDNN/NCCL workspace buffers.
 ```
 
 JSON output:
