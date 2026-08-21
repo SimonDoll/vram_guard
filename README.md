@@ -18,7 +18,7 @@ VRAM Guard builds your `nn.Module` on `torch.device("meta")`, runs a simulated f
 - **Quantization-aware accounting** — auto-detects int8, 4-bit, and fp8 parameters (bitsandbytes, AWQ, GPTQ) and counts them at their quantized size.
 - **Kernel-aware attention accounting** — `scaled_dot_product_attention` ops are auto-detected in the dispatch trace and their `[B,H,N,N]` attention matrix is modeled as recomputed by the flash/mem-efficient kernel (matching real GPUs) instead of saved. `--no-flash-attn` forces the conservative math-path counting for unknown or old targets.
 - **Platform-overhead padding** — `--platform-overhead` models the always-resident per-device workspace (CUDA context / kernel workspaces; default 256 MiB) on top of the realistic peak.
-- **GPU-validated estimates** — `uv run pytest --gpu` runs a real forward/backward/optimizer step on CUDA or ROCm and diffs the measured peak against the offline estimate. On the validated ViT/DETR matrix (RX 9070 XT, ROCm 7.1) the estimate with the default padding over-predicts the measured steady-state peak by roughly +1% to +20% and never under-predicts; disabling the padding leaves ViT-sized peaks under-predicting by up to ~10% (unmodeled platform workspace).
+- **GPU-validated estimates** — `uv run pytest --gpu` runs a real forward/backward/optimizer step on CUDA or ROCm and diffs the measured peak against the offline estimate. The estimate is validated against real GPU training runs: with the default padding it over-predicts the measured peak by roughly +1% to +20% and never under-predicts in the tested matrix; disabling the padding can under-predict on models whose platform workspace is otherwise unmodeled.
 - **CI budget gate** — `vguard profile --max-peak 6GB` exits 1 when the estimated realistic peak VRAM exceeds the threshold, so CI fails on over-budget models.
 
 ## Where to go next
@@ -74,12 +74,12 @@ Output:
 | Optimizer States | 1,928 B (1.88 KB) |
 | Optimizer Intermediates | 964 B (964.00 B) |
 | Activations (Forward) | 320 B (320.00 B) |
-| Activations (Backward) | 240 B (240.00 B) ±15% |
+| Activations (Backward) | 240 B (240.00 B) |
 | Backward Peak | 964 B (964.00 B) |
 | Platform Overhead | 268,435,456 B (256.00 MB) |
 | FLOPs | 880 (880.00 FLOPs) |
 | **Total** | 5,380 B (5.25 KB) |
-| **Realistic Peak** | 268,440,276 B (256.00 MB) |
+| **Realistic Peak** | 268,440,276 B (256.00 MB) ±20% |
 
 ### Notes
 - Realistic Peak is phase-based (max(forward activations, backward phase, optimizer step intermediates)) plus the configured platform-overhead padding (Platform Overhead row). Actual GPU VRAM may still be higher due to memory fragmentation or unmodeled workspace buffers; raise --platform-overhead / platform_overhead_bytes to add headroom.

@@ -38,7 +38,7 @@ skipped with a recorded reason.
 
 The per-optimizer record (``transient_bytes``, ``gradient_bytes``, ``factor``,
 ``fused``/``foreach`` flags, ``supported``, ``skip_reason``) plus device
-metadata is written to ``artifacts/gpu/opt-transients.json`` (git-excluded).
+metadata is written to a local git-excluded path.
 """
 
 from __future__ import annotations
@@ -140,7 +140,7 @@ def _measure_case(
 
 @pytest.fixture(scope="session")
 def opt_transients_artifact() -> Iterator[dict[str, Any]]:
-    """Session accumulator; writes ``artifacts/gpu/opt-transients.json`` at teardown.
+    """Session accumulator; writes the per-optimizer transient evidence at teardown.
 
     Teardown runs even when individual tests skip or fail, so every case —
     including skipped ones — is recorded with its reason.

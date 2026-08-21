@@ -96,10 +96,7 @@ def _format_markdown(report: Report) -> str:
         ("Activations (Forward)", _format_memory_cell(b.activations_forward)),
     ]
     if b.activations_backward > 0:
-        backward_cell = _format_memory_cell(b.activations_backward)
-        if b.activations_backward_pct is not None:
-            backward_cell = f"{backward_cell} ±{b.activations_backward_pct}%"
-        rows.append(("Activations (Backward)", backward_cell))
+        rows.append(("Activations (Backward)", _format_memory_cell(b.activations_backward)))
     if b.backward_peak is not None:
         rows.append(("Backward Peak", _format_memory_cell(b.backward_peak)))
     if b.master_weights > 0:
@@ -109,7 +106,10 @@ def _format_markdown(report: Report) -> str:
     if b.flops is not None:
         rows.append(("FLOPs", _format_flops_cell(b.flops)))
     rows.append(("**Total**", _format_memory_cell(b.total)))
-    rows.append(("**Realistic Peak**", _format_memory_cell(b.peak_estimate)))
+    peak_cell = _format_memory_cell(b.peak_estimate)
+    if b.peak_tolerance_pct is not None:
+        peak_cell = f"{peak_cell} ±{b.peak_tolerance_pct}%"
+    rows.append(("**Realistic Peak**", peak_cell))
 
     vram_header = "Per-Device VRAM" if distributed else "VRAM"
     lines = [f"| Component | {vram_header} |", "|---|---|"]
@@ -172,8 +172,8 @@ def _format_json(report: Report) -> str:
     if b.activations_backward > 0:
         breakdown["activations_backward"] = b.activations_backward
         human_readable["activations_backward"] = human_readable_bytes(b.activations_backward)
-        if b.activations_backward_pct is not None:
-            breakdown["activations_backward_pct"] = b.activations_backward_pct
+    if b.peak_tolerance_pct is not None:
+        breakdown["peak_tolerance_pct"] = b.peak_tolerance_pct
     if b.backward_peak is not None:
         breakdown["backward_peak"] = b.backward_peak
         human_readable["backward_peak"] = human_readable_bytes(b.backward_peak)

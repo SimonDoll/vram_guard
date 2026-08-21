@@ -81,7 +81,10 @@ class MemoryBreakdown:
     optimizer_intermediates: int = 0
     activations_forward: int = 0
     activations_backward: int = 0
-    activations_backward_pct: int | None = None
+    # Tolerance of the final realistic peak estimate (:attr:`peak_estimate`),
+    # as a percentage. Set by the profiler from validated over-prediction
+    # bounds per backward mode; None when no tolerance applies.
+    peak_tolerance_pct: int | None = None
     master_weights: int = 0
     flops: int | None = None
     world_size: int = 1

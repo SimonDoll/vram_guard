@@ -40,7 +40,7 @@ def test_profile_config_backward_mode_defaults_to_meta() -> None:
 def test_memory_breakdown_backward_defaults() -> None:
     breakdown = MemoryBreakdown()
     assert breakdown.activations_backward == 0
-    assert breakdown.activations_backward_pct is None
+    assert breakdown.peak_tolerance_pct is None
 
 
 def test_memory_breakdown_total_includes_backward() -> None:

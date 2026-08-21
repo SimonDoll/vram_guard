@@ -4,7 +4,7 @@ Each supported optimizer has a documented byte-per-parameter model. The models
 are analytical estimates, not measured allocations, and assume float32 states
 unless the optimizer is explicitly quantized. The optimizer *intermediate*
 (step-transient) factors are calibrated from GPU measurement — see
-:func:`optimizer_intermediate_memory` and ``artifacts/gpu/opt-transients.json``.
+:func:`optimizer_intermediate_memory`.
 """
 
 from __future__ import annotations
@@ -37,11 +37,10 @@ SUPPORTED_OPTIMIZERS: tuple[str, ...] = tuple(Optimizer)
 # ---------------------------------------------------------------------------
 # GPU-calibrated step-transient factors (todo 7 of improve_estimates_plan)
 # ---------------------------------------------------------------------------
-# Evidence: artifacts/gpu/opt-transients.json (git-excluded), measured on an
-# AMD Radeon RX 9070 XT / torch 2.13.0+rocm7.1 / ROCm 7.1, byte-exact across
-# two runs. The factor is the peak allocation during ``optimizer.step()``
-# above the resident gradients (the estimate's step term is
-# ``gradients + optimizer_intermediates``):
+# Calibrated from GPU step-transient measurement (factor per optimizer,
+# conservative), byte-exact across two runs. The factor is the peak
+# allocation during ``optimizer.step()`` above the resident gradients (the
+# estimate's step term is ``gradients + optimizer_intermediates``):
 #
 #   adamw (non-fused)  factor 1.0000x -> 4 B/elem (exact)
 #   adamw (foreach)    factor 1.0000x -> 4 B/elem
@@ -158,9 +157,8 @@ def optimizer_intermediate_memory(model: nn.Module, optimizer: str | Optimizer =
 
     During the optimizer update step, temporary memory is allocated on top of
     the resident gradients (which are accounted separately via ``gradients``).
-    The per-element factors are calibrated from GPU measurement
-    (``artifacts/gpu/opt-transients.json`` — AMD Radeon RX 9070 XT / ROCm 7.1 /
-    torch 2.13.0+rocm7.1, byte-exact across two runs):
+    The per-element factors are calibrated from GPU measurement (byte-exact
+    across two runs):
 
     - ``adamw`` / ``adam``: 4 bytes per trainable element. The measured step
       transient is exactly 1.0x gradients (one denominator ``sqrt`` temp for

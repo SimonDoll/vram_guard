@@ -43,6 +43,12 @@ class _SdpaRecomputeMarker(TorchDispatchMode):
         super().__init__()
         self.no_flash_attn = no_flash_attn
         self.recompute_storages: set[int] = set()
+        # Strong refs pin the marked storages so their ids cannot be recycled
+        # while the forward runs. On the meta device storages are freed and
+        # Python reuses ids, so a later saved tensor (e.g. a q/k/v bmm copy)
+        # could otherwise collide with a marked id and be wrongly dropped from
+        # the saved-tensor count. Mirrors the tracker's ``_live_refs`` pattern.
+        self._pinned: list[torch.Tensor] = []
 
     def __torch_dispatch__(
         self, func: Any, types: tuple[type, ...], args: tuple[Any, ...] = (), kwargs: dict[str, Any] | None = None
@@ -54,10 +60,12 @@ class _SdpaRecomputeMarker(TorchDispatchMode):
             for arg in args:
                 if isinstance(arg, torch.Tensor):
                     self.recompute_storages.add(id(arg.untyped_storage()))
+                    self._pinned.append(arg)
         result = func(*args, **kwargs)
         if active:
             for tensor in _iter_output_tensors(result):
                 self.recompute_storages.add(id(tensor.untyped_storage()))
+                self._pinned.append(tensor)
         return result
 
 
@@ -73,6 +81,12 @@ class SavedTensorEstimate:
     ``bytes_used`` is the unique-storage saved-tensor footprint (aliased views
     of the same storage counted once), and ``per_layer`` maps each producing
     leaf module to its deduplicated saved bytes in forward execution order.
+
+    ``error_pct`` is this estimate's internal uncertainty about the
+    saved-tensor component only. It is NOT the user-facing tolerance of the
+    final realistic peak: the reported tolerance lives on
+    :attr:`MemoryBreakdown.peak_tolerance_pct`, set by the profiler from
+    validated over-prediction bounds of the whole peak.
     """
 
     bytes_used: int

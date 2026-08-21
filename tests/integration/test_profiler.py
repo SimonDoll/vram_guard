@@ -198,7 +198,7 @@ class TestProfileBackwardMode:
         )
         report: Report = profile(config)
         assert report.breakdown.activations_backward > 0
-        assert report.breakdown.activations_backward_pct == 15
+        assert report.breakdown.peak_tolerance_pct == 20
 
     def test_meta_mode_populates_backward_fields(self, simple_model_batch_schema: BatchSchema) -> None:
         config = ProfileConfig(
@@ -210,7 +210,7 @@ class TestProfileBackwardMode:
         )
         report: Report = profile(config)
         assert report.breakdown.activations_backward > 0
-        assert report.breakdown.activations_backward_pct == 15
+        assert report.breakdown.peak_tolerance_pct == 20
 
     def test_cpu_mode_populates_backward_fields(self, simple_model_batch_schema: BatchSchema) -> None:
         config = ProfileConfig(
@@ -222,7 +222,7 @@ class TestProfileBackwardMode:
         )
         report: Report = profile(config)
         assert report.breakdown.activations_backward > 0
-        assert report.breakdown.activations_backward_pct == 5
+        assert report.breakdown.peak_tolerance_pct == 25
 
     def test_cpu_mode_with_self_checkpointing_model_works(self, simple_model_batch_schema: BatchSchema) -> None:
         """CPU backward mode must work on a self-checkpointing model.
@@ -242,7 +242,7 @@ class TestProfileBackwardMode:
         )
         report: Report = profile(config)
         assert report.breakdown.activations_backward == 320
-        assert report.breakdown.activations_backward_pct == 5
+        assert report.breakdown.peak_tolerance_pct == 25
 
     def test_unknown_backward_mode_raises(self, simple_model_batch_schema: BatchSchema) -> None:
         config = ProfileConfig(
@@ -279,7 +279,7 @@ class TestProfileBackwardMode:
         parsed = json.loads(report.formatted_output)  # type: ignore[arg-type]
         breakdown = parsed["breakdown"]
         assert breakdown["activations_backward"] > 0
-        assert breakdown["activations_backward_pct"] == 15
+        assert breakdown["peak_tolerance_pct"] == 20
 
     def test_meta_mode_populates_backward_peak(self, simple_model_batch_schema: BatchSchema) -> None:
         config = ProfileConfig(
@@ -363,7 +363,7 @@ class TestProfileBackwardCpuMixedPrecision:
         )
         report: Report = profile(config)
         assert report.breakdown.activations_backward > 0
-        assert report.breakdown.activations_backward_pct == 5
+        assert report.breakdown.peak_tolerance_pct == 25
 
 
 # ------------------------------------------------------------------

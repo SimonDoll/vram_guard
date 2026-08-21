@@ -64,18 +64,25 @@ def test_json_omits_flops_when_unavailable(base_breakdown: MemoryBreakdown) -> N
     assert "flops" not in parsed["human_readable"]
 
 
-def test_markdown_includes_backward_row_with_margin() -> None:
+def test_markdown_includes_peak_tolerance_on_realistic_peak() -> None:
     breakdown = MemoryBreakdown(
         parameters=100,
         gradients=100,
         optimizer_states=200,
         activations_forward=50,
         activations_backward=328,
-        activations_backward_pct=15,
+        peak_tolerance_pct=20,
     )
     report = Report(breakdown=breakdown)
     output = format_report(report, format="markdown")
-    assert "| Activations (Backward) | 328 B (328.00 B) ±15% |" in output
+    assert "| Activations (Backward) | 328 B (328.00 B) |" in output
+    assert "| **Realistic Peak** | 450 B (450.00 B) ±20% |" in output
+
+
+def test_markdown_omits_peak_tolerance_when_none(base_breakdown: MemoryBreakdown) -> None:
+    report = Report(breakdown=base_breakdown)
+    output = format_report(report, format="markdown")
+    assert "±" not in output
 
 
 def test_markdown_omits_backward_row_when_zero(base_breakdown: MemoryBreakdown) -> None:
@@ -91,13 +98,13 @@ def test_json_includes_backward_keys_when_present() -> None:
         optimizer_states=200,
         activations_forward=50,
         activations_backward=328,
-        activations_backward_pct=15,
+        peak_tolerance_pct=20,
     )
     report = Report(breakdown=breakdown)
     output = format_report(report, format="json")
     parsed = json.loads(output)
     assert parsed["breakdown"]["activations_backward"] == 328
-    assert parsed["breakdown"]["activations_backward_pct"] == 15
+    assert parsed["breakdown"]["peak_tolerance_pct"] == 20
     assert parsed["human_readable"]["activations_backward"] == "328.00 B"
 
 
@@ -106,7 +113,7 @@ def test_json_omits_backward_keys_when_zero(base_breakdown: MemoryBreakdown) -> 
     output = format_report(report, format="json")
     parsed = json.loads(output)
     assert "activations_backward" not in parsed["breakdown"]
-    assert "activations_backward_pct" not in parsed["breakdown"]
+    assert "peak_tolerance_pct" not in parsed["breakdown"]
 
 
 def test_json_includes_backward_peak_when_set() -> None:

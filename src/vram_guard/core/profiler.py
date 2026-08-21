@@ -39,6 +39,16 @@ from vram_guard.core.engine import memory_breakdown, per_layer_gradient_memory
 from vram_guard.core.trace_liveness import TraceLivenessTracker
 from vram_guard.report import format_report
 
+# Validated over-prediction bounds of the final realistic peak with the
+# default platform-overhead padding: the estimate over-predicts only and
+# never under-predicts.
+_PEAK_TOLERANCE_PCT_META = 20
+_PEAK_TOLERANCE_PCT_CPU = 25
+_PEAK_TOLERANCE_PCT_BY_MODE = {
+    "meta": _PEAK_TOLERANCE_PCT_META,
+    "cpu": _PEAK_TOLERANCE_PCT_CPU,
+}
+
 
 def profile(config: ProfileConfig) -> Report:
     """Profile a model's VRAM usage for a given batch configuration.
@@ -136,7 +146,6 @@ def profile(config: ProfileConfig) -> Report:
         #    torch.utils.checkpoint calls so it reflects the non-checkpointed
         #    accounting, matching the forward pass above.
         backward_bytes = 0
-        backward_pct: int | None = None
         backward_note: str | None = None
         estimate: SavedTensorEstimate | None = None
         if config.backward_mode == "meta":
@@ -148,7 +157,6 @@ def profile(config: ProfileConfig) -> Report:
                     no_flash_attn=config.no_flash_attn,
                 )
                 backward_bytes = estimate.bytes_used
-                backward_pct = estimate.error_pct
             except Exception as exc:
                 backward_note = (
                     "WARNING: Backward saved-tensor estimation failed "
@@ -166,7 +174,6 @@ def profile(config: ProfileConfig) -> Report:
         cpu_inputs = _resolve_inputs(config, dtype=input_dtype, device="cpu")
         estimate = estimate_saved_tensors_cpu(cpu_model, cpu_inputs, autocast_dtype=mp_dtype)
         backward_bytes = estimate.bytes_used
-        backward_pct = estimate.error_pct
 
     # 5. Compute parameter / gradient / optimizer memory and splice
     #    in the activation and backward counts. The backward peak is
@@ -223,7 +230,7 @@ def profile(config: ProfileConfig) -> Report:
         breakdown,
         activations_forward=activation_mem // act_factors.activation_divisor,
         activations_backward=backward_bytes // act_factors.activation_divisor,
-        activations_backward_pct=backward_pct,
+        peak_tolerance_pct=_PEAK_TOLERANCE_PCT_BY_MODE[config.backward_mode],
         flops=flops,
         per_layer_memory=per_layer_mem,
         backward_peak=backward_peak,

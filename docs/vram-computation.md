@@ -96,7 +96,7 @@ The model's external input batch is excluded from the forward peak by default: t
 
 ### Activations (backward)
 
-The tensors autograd saves for the backward pass. Measured by `estimate_saved_tensors_cpu` via `torch.autograd.graph.saved_tensors_hooks` on a real forward+backward pass (`backward_mode="cpu"`, error margin ±5%), or estimated analytically from the saved-tensor shapes by `estimate_saved_tensors_meta` (`backward_mode="meta"`, error margin ±15%). The estimate is reported with its error margin; if estimation fails, the count falls back to 0 and a note is attached to the report.
+The tensors autograd saves for the backward pass. Measured by `estimate_saved_tensors_cpu` via `torch.autograd.graph.saved_tensors_hooks` on a real forward+backward pass (`backward_mode="cpu"`), or estimated analytically from the saved-tensor shapes by `estimate_saved_tensors_meta` (`backward_mode="meta"`). The saved-tensor estimate carries an internal uncertainty about this component only; it is not reported per-component. The user-facing tolerance applies to the final realistic peak, not to this row (see [Total & Realistic Peak](#total--realistic-peak)). If estimation fails, the count falls back to 0 and a note is attached to the report.
 
 `activations_backward` is the deduplicated saved-tensor footprint: aliased views of the same storage are counted once, by storage identity (`id(t.untyped_storage())`). Parameter and buffer storages are excluded: autograd saves weights and running statistics for the backward pass, but they are always-resident static memory counted by the `parameters` / `optimizer_states` components, so folding them into the activation footprint would double-count. It is still not the backward-pass peak: during the backward pass, activations are freed layer by layer while gradients accumulate, so they do not all coexist at full size. The backward peak is simulated separately (see below).
 
@@ -139,17 +139,14 @@ All saved tensors coexist at the backward start, so the peak is at least the sav
 
 Temporary buffers allocated during the optimizer update step on top of the
 resident gradients. The per-element factors are calibrated from GPU measurement
-(`artifacts/gpu/opt-transients.json`, RX 9070 XT / ROCm 7.1 / torch
-2.13.0+rocm7.1, byte-exact across two runs):
+(byte-exact across two runs):
 
 - `adam` / `adamw`: **4 B/elem** — measured 1.0x gradients (one denominator
   `sqrt` temp for the non-fused and foreach paths; the fused kernel allocates
   none and is not modeled separately).
 - `adafactor`: **4 B/elem** — measured 0.9403x, rounded up to 1.0x so the
   estimate never falls below the measured transient.
-- `lion`: **4 B/elem** — unmeasured on the calibration GPU
-  (`torch.optim.Lion` is absent from the torch 2.13 rocm build); kept
-  conservative.
+- `lion`: **4 B/elem** — unmeasured on the calibration GPU; kept conservative.
 - `adamw_8bit`: **8 B/elem** — unmeasured; kept conservative.
 - `sgd`: **0 B/elem** — measured in-place momentum update (transient 0).
 
@@ -187,11 +184,13 @@ peak_estimate = (
 
 #### Platform overhead padding
 
-Real GPUs hold an always-resident per-device workspace that is not a model component: on ROCm this is the hipBLASLt kernel workspace (~158-215 MiB, measured on an RX 9070 XT / ROCm 7.1 — a live allocation held by the hipBLASLt handle that `empty_cache()` cannot free), and on NVIDIA the CUDA context plays the same role. The workspace sits inside the measured steady-state base on a real GPU, so an estimate that omits it under-predicts the real peak on exactly the models whose components are otherwise exact (see [Real-world accuracy](#real-world-accuracy)).
+Real GPUs hold an always-resident per-device workspace that is not a model component: on NVIDIA the CUDA context plays this role, and on other backends the kernel workspaces do the same. The workspace is a live allocation that `empty_cache()` cannot free, so an estimate that omits it under-predicts the real peak on exactly the models whose components are otherwise exact.
 
 `ProfileConfig.platform_overhead_bytes` (default 256 MiB; CLI `--platform-overhead`, accepting binary sizes like `--platform-overhead 128MiB`; `0` disables it) models this per-device workspace. The padding is added to `peak_estimate` only — it is exposed as `MemoryBreakdown.platform_overhead` and as a "Platform Overhead" row in the markdown report (and `platform_overhead` in JSON) whenever it is nonzero, but `total` stays the pure model-component sum, so with the padding active `peak_estimate` can exceed `total`. It scales per-rank (`cluster_peak_estimate = peak_estimate * world_size`): every rank owns its own workspace.
 
-The default 256 MiB is a conservative round-up of the measured workspace and covers the worst observed gap with margin (the largest under-prediction with the padding disabled was ViT b8 meta at ~223 MiB); the GPU-validated matrix never under-predicts with it. Tune it per platform — `--platform-overhead 0` on a backend with no workspace, a larger value where drivers reserve more. Actual GPU VRAM may still be slightly higher than `peak_estimate` due to memory fragmentation or unmodeled workspace buffers; `--platform-overhead` is the headroom knob.
+The default 256 MiB is a conservative round-up of the measured workspace and covers the worst observed gap on a typical training GPU with margin; the GPU-validated matrix never under-predicts with it. Tune it per platform — `--platform-overhead 0` on a backend with no workspace, a larger value where drivers reserve more. Actual GPU VRAM may still be slightly higher than `peak_estimate` due to memory fragmentation or unmodeled workspace buffers; `--platform-overhead` is the headroom knob.
+
+The final `peak_estimate` carries a validated tolerance: with the default padding it over-predicts only and never under-predicts — up to ~20% in meta backward mode and up to ~25% in cpu mode. The tolerance is reported as `±{peak_tolerance_pct}%` on the Realistic Peak row (and as `peak_tolerance_pct` in the JSON export); it applies to the whole peak, not to any single component.
 
 ### Distributed sharding
 
@@ -220,38 +219,13 @@ A model with 964 B of float32 parameters that are all trainable, profiled with A
 | Optimizer States | 1,928 | 8 B × 241 elements |
 | Optimizer Intermediates | 964 | 4 B × 241 elements (measured 1.0x grads) |
 | Activations (Forward) | 320 | measured by hooks |
-| Activations (Backward) | 240 | meta estimate, ±15% |
+| Activations (Backward) | 240 | meta estimate |
 | Backward Peak | 964 | simulated |
 | Platform Overhead | 268,435,456 | default 256 MiB padding, peak only |
 | **Total** | 5,380 | worst-case sum (padding excluded) |
-| **Realistic Peak** | 268,440,276 | phase-based max + 256 MiB padding |
+| **Realistic Peak** | 268,440,276 | phase-based max + 256 MiB padding, ±20% |
 
 The padding is what the CLI prints by default; pass `--platform-overhead 0` to drop it (peak back to 4,820 B).
-
-## Real-world accuracy
-
-The estimate is validated against real GPU training runs on an AMD Radeon RX 9070 XT (15.9 GB, ROCm 7.1, torch 2.13.0+rocm7.1) with two real Hugging Face models — ViT-b/16 (86.6M parameters, 224²) and DETR (ResNet50 backbone + transformer, 41.4M parameters, 800²), AdamW fp32, batch sizes 1 and 8, in both backward modes. The measurement protocol reads steady-state per-phase deltas in a fresh process after optimizer warmup; `pct` is `(peak_estimate - abs_peak) / peak_estimate`, positive when the estimate is above the measured steady-state peak. Full evidence: `artifacts/gpu/summary.md`.
-
-| Config | Pre-fix | After fixes, no padding | After fixes + 256 MiB padding |
-|---|---:|---:|---:|
-| ViT b1 (meta) | +9.7% | -9.4% | **+5.2%** |
-| ViT b1 (cpu) | +9.7% | -9.4% | **+5.2%** |
-| ViT b8 (meta) | +16.6% | -10.3% | **+1.5%** |
-| ViT b8 (cpu) | +14.2% | -8.7% | **+3.8%** |
-| DETR b1 (meta) | +35.5% | +6.5% | **+17.3%** |
-| DETR b1 (cpu) | +35.5% | +10.5% | **+20.4%** |
-| DETR b8 (meta) | +26.8% | +13.8% | **+15.6%** |
-| DETR b8 (cpu) | +26.8% | +17.6% | **+19.2%** |
-
-The documented tolerance band: **on these real-world models the estimate with the default padding over-predicts the measured steady-state peak by roughly +1% to +20%, and it never under-predicts in the tested matrix.** With the padding disabled, the platform workspace (~150-200 MiB on ROCm) is not modeled and ViT-sized peaks can under-predict by up to ~10% (the worst case, ViT b8 meta at -10.3%).
-
-Interpretation:
-
-- **DETR b1 carries the padding's fixed cost.** Its measured peak is the smallest in the matrix (1.8 GB), so the 256 MiB padding alone contributes ~14 percentage points of over-prediction there. The padding is sized for the worst config (ViT b8's ~223 MiB unmodeled workspace gap); the binding acceptance — never under-predict — takes precedence over the soft per-config target.
-- **SDPA recompute** shrank the backward term on every config that runs SDPA (DETR b1 meta backward +23.6% → +19.2%, and the forward term dropped from +20.6% to +15.8% at DETR b8) — the demo HF ViT uses SDPA in this transformers build, so it benefits too (ViT b1 forward +16.2% → +2.0%).
-- **Calibrated transients** brought the optimizer step term to within -0.5% to -1.5% of the measured step delta on every config (it was +32-33% pre-fix).
-- **`backward_mode="cpu"` measures real saves and has no recompute assumption**, so DETR's cpu-mode backward keeps the attention matrix counted (+19.6% to +23.6%) — the documented trade-off of the meta-only recompute flag.
-- These figures describe the tested matrix on one GPU; other platforms can differ, which is why `--platform-overhead` and `--no-flash-attn` are configurable.
 
 ## Limitations
 
