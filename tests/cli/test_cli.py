@@ -427,9 +427,9 @@ class TestProfileDistributed:
         assert checkpointed_data["breakdown"]["activations_forward"] == 560
         assert baseline_data["breakdown"]["activations_forward"] == 320
         # The saved-tensor estimate re-runs the model's forward, so the real
-        # checkpoint shadows the segment's internal saves (800 B); the plain
-        # architecture would save 2720 B more.
-        assert checkpointed_data["breakdown"]["activations_backward"] == 800
+        # checkpoint shadows the segment's internal saves (320 B); the plain
+        # architecture would save 160 B more.
+        assert checkpointed_data["breakdown"]["activations_backward"] == 320
         assert any("gradient checkpointing" in note for note in checkpointed_data["notes"])
         assert not any("gradient checkpointing" in note for note in baseline_data["notes"])
 
@@ -437,9 +437,9 @@ class TestProfileDistributed:
         """--no-checkpoint-detection accounts the model as if it did not checkpoint.
 
         Forward peak reverts to the fallback cumulative sum (568 B) and the
-        saved-tensor estimate neutralizes the checkpoint calls (3360 B with
-        aliased saved views deduplicated), letting the user compare against
-        the default detected run.
+        saved-tensor estimate neutralizes the checkpoint calls (480 B with
+        aliased saved views deduplicated and parameter storages excluded),
+        letting the user compare against the default detected run.
         """
         result = _run_profile(
             script_runner,
@@ -453,7 +453,7 @@ class TestProfileDistributed:
         )
         data = json.loads(result.stdout)  # type: ignore[union-attr]
         assert data["breakdown"]["activations_forward"] == 568
-        assert data["breakdown"]["activations_backward"] == 3360
+        assert data["breakdown"]["activations_backward"] == 480
         assert any("detection is disabled" in note for note in data["notes"])
 
 

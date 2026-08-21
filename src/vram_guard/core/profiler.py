@@ -192,6 +192,15 @@ def profile(config: ProfileConfig) -> Report:
     saved_residency = estimate.per_layer if estimate is not None else None
     if saved_residency:
         residency = [(name, bytes_ // act_factors.activation_divisor) for name, bytes_ in saved_residency.items()]
+        # Layers whose only saved tensors were parameters/buffers (excluded
+        # from the saved-tensor estimate) are absent from the residency but
+        # still produce gradients during the backward pass; append them with
+        # zero resident bytes so the simulation walks them in reverse order
+        # (processed first) and accumulates their gradients.
+        present = {name for name, _ in residency}
+        for name in sharded_per_layer_grads:
+            if name not in present:
+                residency.append((name, 0))
     else:
         live_at_peak = tracker.per_layer_live_at_peak()
         residency = [(name, bytes_ // act_factors.activation_divisor) for name, bytes_ in live_at_peak]

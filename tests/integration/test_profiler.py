@@ -72,16 +72,19 @@ class TestProfileSimpleModelMarkdown:
         report: Report = profile(simple_profile_config)
         assert report.breakdown.activations_forward > 0
 
-    def test_backward_peak_is_1124(self, simple_profile_config: ProfileConfig) -> None:
-        """build_simple_model's saved-tensor-residency backward peak is 1124.
+    def test_backward_peak_is_964(self, simple_profile_config: ProfileConfig) -> None:
+        """build_simple_model's saved-tensor-residency backward peak is 964.
 
         The backward peak is simulated over the deduplicated per-layer saved
-        tensors (0: 880, 1: 160, 2: 80 = 1120), which all reside at backward
-        start; the reverse walk adds layer 2's 84 B gradient (1040 + 84 =
-        1124), giving the peak.
+        activations (0: 80, 1: 160 = 240), which all reside at backward start;
+        the reverse walk frees each layer's saved tensors and accumulates its
+        gradient, peaking at the final state where every gradient coexists
+        (0: 880 + 2: 84 = 964). Parameter storages are excluded from the
+        residency (always-resident static memory), so layer 2 contributes no
+        saved bytes and enters the walk only via its gradient.
         """
         report: Report = profile(simple_profile_config)
-        assert report.breakdown.backward_peak == 1124
+        assert report.breakdown.backward_peak == 964
 
     def test_formatted_output_is_markdown_table(self, simple_profile_config: ProfileConfig) -> None:
         report: Report = profile(simple_profile_config)
@@ -254,8 +257,8 @@ class TestProfileBackwardMode:
         The old ``gradient_checkpointing=True`` validation rejected this
         combination; the real checkpoint runs inside the CPU estimate and
         shadows its segment's saves, so it measures correctly. The value must
-        match the meta estimate (800 B: input 80 + stem weight 400 + boundary
-        80 + segment output saved by head 160 + head weight 80) — both
+        match the meta estimate (320 B: input 80 + boundary 80 + segment
+        output saved by head 160, parameter storages excluded) — both
         estimators deduplicate by storage identity, so CPU and meta agree.
         """
         config = ProfileConfig(
@@ -266,7 +269,7 @@ class TestProfileBackwardMode:
             backward_mode="cpu",
         )
         report: Report = profile(config)
-        assert report.breakdown.activations_backward == 800
+        assert report.breakdown.activations_backward == 320
         assert report.breakdown.activations_backward_pct == 5
 
     def test_unknown_backward_mode_raises(self, simple_model_batch_schema: BatchSchema) -> None:
@@ -362,11 +365,13 @@ class TestProfileNonuniformModel:
         )
         report: Report = profile(config)
         b = report.breakdown
-        # Saved-tensor residency (1: 512, 2: 8192-style) with per-layer gradients
-        # (2816, 16640, 266240, 41000) simulates a backward peak of 331344 —
-        # the deduplicated saved-tensor total, which all reside at backward start.
+        # Saved-tensor residency (0: 80, 1: 512, 2: 512, 3: 8192) with per-layer
+        # gradients (2816, 16640, 266240, 41000) simulates a backward peak of
+        # 326696 — the final backward state where every layer's gradient
+        # coexists (sum of the per-layer gradients) after the saved
+        # activations are freed layer by layer.
         assert b.backward_peak is not None
-        assert b.backward_peak == 331_344
+        assert b.backward_peak == 326_696
         uniform_approximation = (b.activations_forward + b.gradients) // 2
         assert b.backward_peak > uniform_approximation
 
@@ -577,11 +582,11 @@ class TestProfileGradientCheckpointing:
         assert checkpointed_report.breakdown.activations_forward == 560
         assert baseline_report.breakdown.activations_forward == 320
         # The saved-tensor estimate re-runs the model's forward, so the real
-        # checkpoint shadows the segment's internal saves: 800 B = input 80 +
-        # stem weight 400 + boundary 80 + segment output (saved by head) 160 +
-        # head weight 80.  Without the checkpoint those internals would add
-        # 2720 B (see the unit tests in test_backward.py).
-        assert checkpointed_report.breakdown.activations_backward == 800
+        # checkpoint shadows the segment's internal saves: 320 B = input 80 +
+        # boundary 80 + segment output (saved by head) 160. Parameter
+        # storages are excluded.  Without the checkpoint those internals
+        # would add 160 B (see the unit tests in test_backward.py).
+        assert checkpointed_report.breakdown.activations_backward == 320
         # Detection was automatic: no --gradient-checkpointing flag exists anymore.
         assert any("gradient checkpointing" in note for note in checkpointed_report.notes)
         assert not any("gradient checkpointing" in note for note in baseline_report.notes)
@@ -591,9 +596,10 @@ class TestProfileGradientCheckpointing:
 
         The forward peak reverts to the fallback cumulative sum (568 B: every
         leaf output retained), and the saved-tensor estimate neutralizes the
-        checkpoint calls, so the segment's internals are counted (3360 B with
-        aliased saved views deduplicated). Comparing against the default run
-        quantifies the VRAM gained by gradient checkpointing.
+        checkpoint calls, so the segment's internal activations are counted
+        (480 B with aliased saved views deduplicated and parameter storages
+        excluded). Comparing against the default run quantifies the VRAM
+        gained by gradient checkpointing.
         """
         config = ProfileConfig(
             model_factory="tests._fixtures:build_checkpointed_model",
@@ -604,7 +610,7 @@ class TestProfileGradientCheckpointing:
         )
         report = profile(config)
         assert report.breakdown.activations_forward == 568
-        assert report.breakdown.activations_backward == 3360
+        assert report.breakdown.activations_backward == 480
         assert any("detection is disabled" in note for note in report.notes)
 
 
