@@ -1125,6 +1125,59 @@ def test_attention_dropout_window_closes_and_fuses() -> None:
     assert fused < math_counted
 
 
+class _CrossAttnDropoutModel(nn.Module):
+    """Cross-attention SDPA: q seq=100 attends to k/v seq=625 (dropout 0.1).
+
+    The score matrix [B,H,100,625] is rectangular; the fusion window must
+    open on it exactly like a square one and close at the attn@V matmul.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.q_proj = nn.Linear(256, 256)
+        self.kv_proj = nn.Linear(256, 512)
+
+    def forward(self, x_q: torch.Tensor, x_kv: torch.Tensor) -> torch.Tensor:
+        q = self.q_proj(x_q).view(2, 100, 4, 64).transpose(1, 2)
+        kv = self.kv_proj(x_kv).view(2, 625, 4, 128)
+        k, v = kv.chunk(2, dim=-1)
+        k = k.transpose(1, 2)
+        v = v.transpose(1, 2)
+        return F.scaled_dot_product_attention(q, k, v, dropout_p=0.1)
+
+
+def test_cross_attention_window_closes_and_fuses() -> None:
+    """Rectangular cross-attention windows fuse like square ones.
+
+    The decoder cross-attention shape [B,H,Nq,Nk] with Nq != Nk must open a
+    window at ``_safe_softmax`` and close at attn@V; before the geometry
+    generalization no window opened and the phantom [B,H,100,625] storages
+    (dropout mask, dropped probs) stayed in the live set.
+    """
+    model = _CrossAttnDropoutModel().to("meta")
+    tracker = TraceLivenessTracker(no_flash_attn=False)
+    tracker.attach(model)
+
+    x_q = torch.empty(2, 100, 256, device="meta", requires_grad=True)
+    x_kv = torch.empty(2, 625, 256, device="meta", requires_grad=True)
+    with tracker.saved_tensors_context():
+        model(x_q, x_kv)
+
+    assert not any("sdpa fusion aborted" in note for note in tracker.conservative_notes)
+    assert tracker.used_sdpa_recompute is True
+    for tensor in tracker._live_refs.values():
+        assert not (tensor.dim() >= 2 and tensor.shape[-1] == 625 and tensor.shape[-2] == 100)
+    fused = tracker.get_activation_memory()
+    tracker.detach()
+
+    conservative = TraceLivenessTracker(no_flash_attn=True)
+    conservative.attach(model)
+    with conservative.saved_tensors_context():
+        model(x_q, x_kv)
+    assert fused < conservative.get_activation_memory()
+    conservative.detach()
+
+
 class _StandaloneSafeSoftmax(nn.Module):
     """Dispatches _safe_softmax with no preceding score-producing op."""
 

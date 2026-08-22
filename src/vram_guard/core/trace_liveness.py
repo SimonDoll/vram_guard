@@ -219,24 +219,24 @@ _SDPA_RECOMPUTE_NOTE = (
 _MAX_FUSED_WINDOW_OPS = 64
 
 
-def _is_square(tensor: torch.Tensor, n: int) -> bool:
-    """True when *tensor* has the ``[.., n, n]`` attention-matrix geometry."""
-    return tensor.dim() >= 2 and tensor.shape[-1] == n and tensor.shape[-2] == n
+def _is_window_shape(tensor: torch.Tensor, q: int, k: int) -> bool:
+    """True when *tensor* has the ``[.., q, k]`` attention-matrix geometry."""
+    return tensor.dim() >= 2 and tensor.shape[-2] == q and tensor.shape[-1] == k
 
 
-def _square_keys(rec: _OpRecord, n: int) -> set[int]:
-    """Output storage keys of *rec* whose tensors are ``[.., n, n]``-shaped."""
-    return {key for key, tensor in zip(rec.outputs, rec.output_refs, strict=True) if _is_square(tensor, n)}
+def _window_keys(rec: _OpRecord, q: int, k: int) -> set[int]:
+    """Output storage keys of *rec* whose tensors are ``[.., q, k]``-shaped."""
+    return {key for key, tensor in zip(rec.outputs, rec.output_refs, strict=True) if _is_window_shape(tensor, q, k)}
 
 
 @dataclass(slots=True)
 class _FusedWindow:
     """An open SDPA pseudo-fusion window awaiting its attn@V close."""
 
-    n: int  # attention sequence length defining the [.., n, n] window geometry
+    geom: tuple[int, int]  # (q, k) attention-matrix geometry of the window
     window_inputs: set[int]  # input storage keys collected from the popped score chain
     suppressed: list[_OpRecord]  # popped score records + softmax + suppressed ops, dispatch order
-    produced_nn: set[int]  # [.., n, n]-shaped storage keys produced inside the window
+    produced_nn: set[int]  # [.., q, k]-shaped storage keys produced inside the window
     count: int  # number of ops suppressed after the softmax
     module: str  # module label attributed to the synthetic record
     scope: int  # checkpoint-scope depth frozen when the window opened
@@ -563,7 +563,7 @@ class TraceLivenessTracker(TorchDispatchMode):
     def _open_fused_window(self, op_name: str, args: tuple[Any, ...], result: Any) -> bool:
         """Open a fusion window at a ``_safe_softmax`` dispatch; True when opened.
 
-        Walks the trace backwards popping the ``[.., n, n]`` score-producing
+        Walks the trace backwards popping the ``[.., q, k]`` score-producing
         chain feeding the softmax (each popped record's outputs consumed by the
         next popped record or by the softmax input), removes those records from
         the trace, and starts suppressing subsequent ops until the attn@V matmul
@@ -574,13 +574,13 @@ class TraceLivenessTracker(TorchDispatchMode):
         if self._no_flash_attn or base_name != "_safe_softmax":
             return False
         probe = args[0] if args else None
-        if not isinstance(probe, torch.Tensor) or probe.dim() < 2 or probe.shape[-1] != probe.shape[-2]:
+        if not isinstance(probe, torch.Tensor) or probe.dim() < 2:
             return False
-        n = int(probe.shape[-1])
+        q, k = int(probe.shape[-2]), int(probe.shape[-1])
         required = {storage_key(probe)}
         popped: list[_OpRecord] = []
         for rec in reversed(self._trace):
-            if not rec.output_refs or not all(_is_square(t, n) for t in rec.output_refs):
+            if not rec.output_refs or not all(_is_window_shape(t, q, k) for t in rec.output_refs):
                 break
             if not required.intersection(rec.outputs):
                 break
@@ -594,11 +594,11 @@ class TraceLivenessTracker(TorchDispatchMode):
         produced_nn: set[int] = set()
         for rec in popped:
             window_inputs.update(rec.inputs)
-            produced_nn.update(_square_keys(rec, n))
+            produced_nn.update(_window_keys(rec, q, k))
         softmax_rec = self._build_record(op_name, args, result)
-        produced_nn.update(_square_keys(softmax_rec, n))
+        produced_nn.update(_window_keys(softmax_rec, q, k))
         self._fused = _FusedWindow(
-            n=n,
+            geom=(q, k),
             window_inputs=window_inputs,
             suppressed=popped + [softmax_rec],
             produced_nn=produced_nn,
@@ -624,7 +624,8 @@ class TraceLivenessTracker(TorchDispatchMode):
         state.suppressed.append(rec)
         # Mid-window square outputs (dropout's dropped-probs mul) must join
         # produced_nn or the attn@V close check never fires.
-        state.produced_nn.update(_square_keys(rec, state.n))
+        q, k = state.geom
+        state.produced_nn.update(_window_keys(rec, q, k))
         state.count += 1
         if state.count > _MAX_FUSED_WINDOW_OPS:
             self._abort_fused_window(f"sdpa fusion aborted: window exceeded {_MAX_FUSED_WINDOW_OPS} suppressed ops")
@@ -634,13 +635,14 @@ class TraceLivenessTracker(TorchDispatchMode):
     def _closes_fused_window(self, rec: _OpRecord) -> bool:
         """True when *rec* is the attn@V matmul closing the open window.
 
-        The close fires on the first op with a non-``[.., n, n]`` output that
-        consumed an ``[.., n, n]`` storage produced inside the window.
+        The close fires on the first op with a non-``[.., q, k]`` output that
+        consumed an ``[.., q, k]`` storage produced inside the window.
         """
         state = self._fused
         if state is None or not rec.output_refs:
             return False
-        if all(_is_square(t, state.n) for t in rec.output_refs):
+        q, k = state.geom
+        if all(_is_window_shape(t, q, k) for t in rec.output_refs):
             return False
         return bool(set(rec.inputs) & state.produced_nn)
 
@@ -648,14 +650,15 @@ class TraceLivenessTracker(TorchDispatchMode):
         """Collapse the window into ONE synthetic record at the attn@V boundary.
 
         The synthetic record's inputs are the union of the OPEN-walk collected
-        keys and every suppressed op's input keys, minus the phantom ``[.., n,
-        n]`` storages produced inside the window — this keeps v's projection
+        keys and every suppressed op's input keys, minus the phantom ``[.., q,
+        k]`` storages produced inside the window — this keeps v's projection
         storage (which enters only via post-softmax view/expand ops) and the
         scaled-q/scaled-k copies live until the fused boundary.
         """
         state = self._fused
         if state is None:
             return
+        q, k = state.geom
         inputs = set(state.window_inputs)
         for rec in state.suppressed:
             inputs.update(rec.inputs)
@@ -664,7 +667,7 @@ class TraceLivenessTracker(TorchDispatchMode):
         output_refs: list[torch.Tensor] = []
         outputs: list[int] = []
         for tensor, key in zip(closing.output_refs, closing.outputs, strict=True):
-            if _is_square(tensor, state.n):
+            if _is_window_shape(tensor, q, k):
                 continue
             output_refs.append(tensor)
             outputs.append(key)
@@ -688,7 +691,7 @@ class TraceLivenessTracker(TorchDispatchMode):
         # them from save pinning — only once the window closed successfully.
         # Evict too: their pack hooks fired mid-window, before this point.
         for rec in state.suppressed:
-            for key in _square_keys(rec, state.n):
+            for key in _window_keys(rec, q, k):
                 self._sdpa_recompute_storages.add(key)
                 self._saved_sizes.pop(key, None)
         self._fused_records.extend(state.suppressed)
