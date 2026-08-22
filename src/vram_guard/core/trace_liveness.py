@@ -71,7 +71,7 @@ from torch.utils._python_dispatch import TorchDispatchMode, _pop_mode, _push_mod
 from torch.utils.hooks import RemovableHandle
 
 from vram_guard.core._util import iter_output_tensors, storage_key, tensor_bytes
-from vram_guard.core.sdpa import sdpa_op_recompute
+from vram_guard.core.sdpa import _MAX_FUSED_WINDOW_OPS, is_window_shape, sdpa_op_recompute
 
 #: Producer label for external model inputs pinned via :meth:`add_model_inputs`.
 #: Cannot collide with a module name (``named_modules()`` never uses ``<>``).
@@ -214,19 +214,10 @@ _SDPA_RECOMPUTE_NOTE = (
     "liveness (q/k/v + attn_output counted, phantom math intermediates dropped)"
 )
 
-#: Upper bound on ops suppressed inside one SDPA fusion window before the
-#: window is aborted and the suppressed records flushed back verbatim.
-_MAX_FUSED_WINDOW_OPS = 64
-
-
-def _is_window_shape(tensor: torch.Tensor, q: int, k: int) -> bool:
-    """True when *tensor* has the ``[.., q, k]`` attention-matrix geometry."""
-    return tensor.dim() >= 2 and tensor.shape[-2] == q and tensor.shape[-1] == k
-
 
 def _window_keys(rec: _OpRecord, q: int, k: int) -> set[int]:
     """Output storage keys of *rec* whose tensors are ``[.., q, k]``-shaped."""
-    return {key for key, tensor in zip(rec.outputs, rec.output_refs, strict=True) if _is_window_shape(tensor, q, k)}
+    return {key for key, tensor in zip(rec.outputs, rec.output_refs, strict=True) if is_window_shape(tensor, q, k)}
 
 
 @dataclass(slots=True)
@@ -580,7 +571,7 @@ class TraceLivenessTracker(TorchDispatchMode):
         required = {storage_key(probe)}
         popped: list[_OpRecord] = []
         for rec in reversed(self._trace):
-            if not rec.output_refs or not all(_is_window_shape(t, q, k) for t in rec.output_refs):
+            if not rec.output_refs or not all(is_window_shape(t, q, k) for t in rec.output_refs):
                 break
             if not required.intersection(rec.outputs):
                 break
@@ -642,7 +633,7 @@ class TraceLivenessTracker(TorchDispatchMode):
         if state is None or not rec.output_refs:
             return False
         q, k = state.geom
-        if all(_is_window_shape(t, q, k) for t in rec.output_refs):
+        if all(is_window_shape(t, q, k) for t in rec.output_refs):
             return False
         return bool(set(rec.inputs) & state.produced_nn)
 
@@ -667,7 +658,7 @@ class TraceLivenessTracker(TorchDispatchMode):
         output_refs: list[torch.Tensor] = []
         outputs: list[int] = []
         for tensor, key in zip(closing.output_refs, closing.outputs, strict=True):
-            if _is_window_shape(tensor, q, k):
+            if is_window_shape(tensor, q, k):
                 continue
             output_refs.append(tensor)
             outputs.append(key)

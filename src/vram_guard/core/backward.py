@@ -23,8 +23,7 @@ from torch.utils._pytree import tree_map_only
 from torch.utils.hooks import RemovableHandle
 
 from vram_guard.core._util import iter_output_tensors, run_forward, storage_key, tensor_bytes
-from vram_guard.core.sdpa import sdpa_op_recompute
-from vram_guard.core.trace_liveness import _MAX_FUSED_WINDOW_OPS, _is_window_shape
+from vram_guard.core.sdpa import _MAX_FUSED_WINDOW_OPS, is_window_shape, sdpa_op_recompute
 
 
 class _SdpaRecomputeMarker(TorchDispatchMode):
@@ -79,13 +78,13 @@ class _SdpaRecomputeMarker(TorchDispatchMode):
                     self._pinned.append(arg)
         result = func(*args, **kwargs)
         if active:
-            first: torch.Tensor | None = None
+            first = None
             for tensor in iter_output_tensors(result):
                 self.recompute_storages.add(storage_key(tensor))
                 self._pinned.append(tensor)
                 if first is None:
                     first = tensor
-            if not self.no_flash_attn and isinstance(first, torch.Tensor) and first.dim() >= 2:
+            if not self.no_flash_attn and first is not None and first.dim() >= 2:
                 self._window = (int(first.shape[-2]), int(first.shape[-1]))
                 self._count = 0
         elif self._window is not None:
@@ -98,7 +97,7 @@ class _SdpaRecomputeMarker(TorchDispatchMode):
             return
         q, k = self._window
         outputs = list(iter_output_tensors(result))
-        if outputs and not all(_is_window_shape(t, q, k) for t in outputs):
+        if outputs and not all(is_window_shape(t, q, k) for t in outputs):
             consumes_marked = any(
                 isinstance(a, torch.Tensor) and storage_key(a) in self.recompute_storages for a in args
             )

@@ -18,6 +18,18 @@ from __future__ import annotations
 
 from typing import Any
 
+import torch
+
+#: Upper bound on ops suppressed inside one SDPA math-decomposition window
+#: (forward pseudo-fusion or saved-tensor marking) before it is aborted and
+#: everything is counted conservatively again.
+_MAX_FUSED_WINDOW_OPS = 64
+
+
+def is_window_shape(tensor: torch.Tensor, q: int, k: int) -> bool:
+    """True when *tensor* has the ``[.., q, k]`` attention-matrix geometry."""
+    return tensor.dim() >= 2 and tensor.shape[-2] == q and tensor.shape[-1] == k
+
 
 def sdpa_op_recompute(base_name: str, args: tuple[Any, ...], no_flash_attn: bool) -> bool:
     """True when an SDPA-family op runs in recompute mode.
