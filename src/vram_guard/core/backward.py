@@ -19,6 +19,7 @@ import torch
 import torch.nn as nn
 import torch.utils.checkpoint
 from torch.utils._python_dispatch import TorchDispatchMode
+from torch.utils._pytree import tree_map_only
 from torch.utils.hooks import RemovableHandle
 
 from vram_guard.core._util import iter_output_tensors, run_forward, storage_key, tensor_bytes
@@ -84,9 +85,7 @@ class _SavedTensorCollector:
     """
 
     def __init__(self, model: nn.Module, *, sdpa_recompute_storages: set[int] | None = None) -> None:
-        self.module_name = {
-            id(module): name for name, module in model.named_modules() if len(list(module.children())) == 0
-        }
+        self.module_name = {id(module): name for name, module in model.named_modules() if not any(module.children())}
         # Parameter and buffer storages are always-resident static memory
         # counted separately by the breakdown; exclude them from the
         # incremental saved-tensor footprint.
@@ -97,7 +96,7 @@ class _SavedTensorCollector:
         self.per_layer: dict[str, int] = {}
         self._handles: list[RemovableHandle] = []
         for module in model.modules():
-            if len(list(module.children())) == 0:
+            if not any(module.children()):
                 self._handles.append(module.register_forward_pre_hook(self._pre_hook))
                 self._handles.append(module.register_forward_hook(self._post_hook))
 
@@ -156,45 +155,25 @@ def estimate_saved_tensors_meta(
     byte sizes without allocating memory.
 
     Saved tensors are deduplicated by storage identity (``untyped_storage()``):
-    the meta device has no usable ``data_ptr()``, but aliased views of the same
-    storage share a storage object, so they are counted once — matching the
-    dedup the CPU path already enforces via ``data_ptr()``. This is essential
-    for deep models whose forward saves many views of the same intermediate
-    (attention, pooling, slicing); without it the estimate is inflated by
-    aliasing and over-reports the backward resident set.
+    aliased views share a single entry to avoid over-reporting the backward
+    resident set.
 
     Parameter and buffer storages (weights, running statistics) are excluded:
-    autograd saves them for the backward pass, but they are always-resident
-    static memory counted separately by the breakdown, so the footprint here
-    is the backward pass's *incremental* activation allocation.
+    they are static memory counted separately by the breakdown, so the footprint
+    here represents incremental activation saves only.
 
     Each saved tensor is attributed to the leaf module whose forward is
-    currently executing (a forward-hook stack), so ``per_layer`` holds the
-    deduplicated saved bytes per producing module in forward execution order.
+    currently executing, yielding ``per_layer`` saved bytes in execution order.
 
-    Gradient-checkpointing awareness: the forward is re-run as the model
-    actually executes, so a real ``torch.utils.checkpoint`` call installs its
-    own (inner) saved-tensor hooks that shadow this function's outer hooks
-    for the segment.  The segment's internal saved tensors are therefore not
-    counted — only its boundary input, the segment output saved by the
-    downstream consumer, and the non-checkpointed layers' saves — which is
-    exactly the memory semantics of gradient checkpointing.  Models that do
-    not call ``torch.utils.checkpoint`` are unaffected.
+    Gradient-checkpointing awareness: ``torch.utils.checkpoint`` installs inner
+    saved-tensor hooks that shadow outer hooks, excluding transient internal saves
+    and retaining only boundary inputs and outputs. Set *disable_checkpointing* to
+    True to simulate the same model without checkpointing.
 
-    When *disable_checkpointing* is True, ``torch.utils.checkpoint`` calls
-    are patched to plain function calls for the duration of the forward, so
-    the estimate reflects the same model *without* gradient checkpointing
-    (every internal saved tensor counted).  This supports comparing the two
-    to quantify the VRAM gained by checkpointing.
-
-    SDPA recompute awareness: flash / mem-efficient SDPA kernels recompute the
-    ``[B,H,N,N]`` attention matrix in backward, but on the meta device the op
-    decomposes into the math primitives (bmm / ``_safe_softmax`` / bmm) which
-    save it.  By default (*no_flash_attn* False) the estimate applies the
-    no-GPU modern-GPU assumption and drops the ``_safe_softmax`` input/output
-    storages (the qk^T product and the attention matrix) from the count —
-    matching what a real flash/mem-efficient kernel keeps resident.  Set
-    *no_flash_attn* True to restore the pre-fix behavior and count them.
+    SDPA recompute awareness: Flash/mem-efficient kernels recompute the attention
+    matrix in backward. By default (*no_flash_attn* False), ``_safe_softmax``
+    storages are excluded from saved tensors. Pass *no_flash_attn* True to count
+    them (math-path semantics).
 
     Args:
         model: A model whose parameters and buffers live on the meta device.
@@ -314,32 +293,14 @@ def estimate_saved_tensors_cpu(
 
 
 def _require_grad(obj: Any) -> Any:
-    """Return *obj* with every float or complex tensor marked as requiring gradients.
-
-    Integer tensors (e.g. ``input_ids`` in a HF-style batch) cannot require
-    gradients — ``requires_grad_`` raises for them — so they are returned as-is.
-    """
-    if isinstance(obj, torch.Tensor):
-        if obj.is_floating_point() or obj.is_complex():
-            return obj.requires_grad_(True)
-        return obj
-    if isinstance(obj, list):
-        return [_require_grad(item) for item in obj]
-    if isinstance(obj, tuple):
-        return tuple(_require_grad(item) for item in obj)
-    if isinstance(obj, dict):
-        return {key: _require_grad(value) for key, value in obj.items()}
-    return obj
+    """Return *obj* with every float or complex tensor marked as requiring gradients."""
+    return tree_map_only(
+        torch.Tensor,
+        lambda t: t.requires_grad_(True) if (t.is_floating_point() or t.is_complex()) else t,
+        obj,
+    )
 
 
 def _to_cpu(obj: Any) -> Any:
     """Move every tensor in *obj* to the CPU, leaving the structure intact."""
-    if isinstance(obj, torch.Tensor):
-        return obj.to("cpu")
-    if isinstance(obj, list):
-        return [_to_cpu(item) for item in obj]
-    if isinstance(obj, tuple):
-        return tuple(_to_cpu(item) for item in obj)
-    if isinstance(obj, dict):
-        return {key: _to_cpu(value) for key, value in obj.items()}
-    return obj
+    return tree_map_only(torch.Tensor, lambda t: t.to("cpu"), obj)

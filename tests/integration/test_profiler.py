@@ -787,7 +787,7 @@ class TestProfilePerLayer:
 def build_cpu_model(config_path: str | None = None) -> torch.nn.Module:
     """Factory that hardcodes a real (CPU) device, violating the meta contract."""
     del config_path  # unused
-    return torch.nn.Linear(4, 4, device="cpu")
+    return torch.nn.Linear(10, 10, device="cpu")
 
 
 def test_profile_moves_non_meta_factory_to_meta(simple_model_batch_schema: BatchSchema) -> None:

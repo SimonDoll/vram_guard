@@ -25,23 +25,15 @@ def compute_backward_peak(
 ) -> int:
     """Simulate the backward pass and return the peak memory in bytes.
 
-    ``forward_order`` is the per-layer resident bytes **live at the backward
-    start**, in forward execution order. The profiler feeds the deduplicated
-    saved-tensor residency per producing layer (the tensors autograd holds for
-    backward, which all coexist at the backward start and are freed
-    layer-by-layer), so ``sum(activation for _, activation in forward_order)``
-    is the saved-tensor resident footprint. As a fallback it may feed the
-    tracker's live-at-forward-peak set; then layers absent from that set are
-    skipped by the reverse walk (their gradients do not contribute), lowering
-    the peak for sequential models.
+    ``forward_order`` maps modules to resident bytes **live at the backward
+    start** (typically deduplicated saved-tensors per layer) in forward execution
+    order. As a fallback, the tracker's live-at-forward-peak set may be used,
+    in which case absent layers are skipped during the reverse walk.
 
-    The backward pass processes layers in reverse execution order. Before it
-    starts, every resident tensor coexists in memory, so ``remaining`` starts
-    at the sum of all resident bytes. Each step frees the current layer's
-    resident bytes and produces its gradient; gradients already produced by
-    processed layers persist, so a running cumulative is maintained. The peak
-    is the maximum of the initial coexistence and every backward step's
-    ``remaining resident bytes + cumulative gradients``.
+    The backward pass processes layers in reverse execution order. At start,
+    all resident tensors coexist. Each step frees the current layer's resident
+    bytes and accumulates its gradient. The peak is the maximum memory observed
+    across all steps.
 
     Args:
         forward_order: Per-layer resident bytes live at the backward start

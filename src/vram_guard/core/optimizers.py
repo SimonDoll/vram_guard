@@ -10,8 +10,10 @@ unless the optimizer is explicitly quantized. The optimizer *intermediate*
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
+from dataclasses import dataclass
 from enum import Enum
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -32,34 +34,23 @@ class Optimizer(str, Enum):
 SUPPORTED_OPTIMIZERS: tuple[str, ...] = tuple(Optimizer)
 """Canonical string names accepted for the ``--optimizer`` option."""
 
+_OPTIMIZER_ALIASES: Final[dict[str, str]] = {
+    "adamw8bit": Optimizer.ADAMW_8BIT.value,
+    "8bit_adamw": Optimizer.ADAMW_8BIT.value,
+    "8bitadamw": Optimizer.ADAMW_8BIT.value,
+}
 
-# ---------------------------------------------------------------------------
-# GPU-calibrated step-transient factors
-# ---------------------------------------------------------------------------
-# Calibrated on a real GPU: the factor is the peak allocation during
-# ``optimizer.step()`` above the resident gradients (the estimate's step
-# term is ``gradients + optimizer_intermediates``):
-#
-#   adamw (non-fused)  factor 1.0000x -> 4 B/elem (exact)
-#   adamw (foreach)    factor 1.0000x -> 4 B/elem
-#   adamw (fused)      factor 0.0000x (single fused kernel, no temps; the
-#                      fused variant is not modeled separately)
-#   sgd (momentum)     factor 0.0000x (in-place momentum update)  -> 0 B/elem
-#   adafactor          factor 0.9403x -> 4 B/elem (rounded UP to 1.0x: the
-#                      factor must never round below the measured transient,
-#                      so the estimate stays conservative)
-#   adamw_8bit         factor 0.0000x (fused in-place kernel, no temps) -> 0 B/elem
-_INTERMEDIATE_BYTES_PER_ELEM_ADAMW = 4
-_INTERMEDIATE_BYTES_PER_ELEM_ADA_FACTOR = 4
-_INTERMEDIATE_BYTES_PER_ELEM_ADAMW_8BIT = 0
+
+@dataclass(frozen=True, slots=True)
+class _OptimizerSpec:
+    """Memory formula specification for a supported optimizer."""
+
+    state_memory_fn: Callable[[nn.Module], int]
+    intermediate_bytes_per_elem: int
 
 
 class UnsupportedOptimizerError(ValueError):
-    """Raised when a requested optimizer is not supported.
-
-    Inherits from :class:`ValueError` so existing callers that catch
-    ``ValueError`` continue to work.
-    """
+    """Raised when a requested optimizer is not supported."""
 
     def __init__(self, optimizer: str, supported: Iterable[str]) -> None:
         self.optimizer = optimizer
@@ -75,31 +66,9 @@ class UnsupportedOptimizerError(ValueError):
 
 
 def parse_optimizer(raw: str) -> Optimizer:
-    """Parse and normalize an optimizer name string.
-
-    The comparison is case-insensitive and treats ``-`` and ``_`` as
-    equivalent. A small set of common aliases is also accepted.
-
-    Args:
-        raw: The raw optimizer name (e.g., ``"adamw"``, ``"AdamW"``,
-            ``"adamw-8bit"``).
-
-    Returns:
-        The canonical :class:`Optimizer` enum member.
-
-    Raises:
-        UnsupportedOptimizerError: If *raw* does not match a supported
-            optimizer.
-    """
+    """Parse and normalize an optimizer name string."""
     normalized = raw.strip().lower().replace("-", "_")
-
-    aliases: dict[str, str] = {
-        "adamw8bit": Optimizer.ADAMW_8BIT.value,
-        "8bit_adamw": Optimizer.ADAMW_8BIT.value,
-        "8bitadamw": Optimizer.ADAMW_8BIT.value,
-    }
-    canonical = aliases.get(normalized, normalized)
-
+    canonical = _OPTIMIZER_ALIASES.get(normalized, normalized)
     try:
         return Optimizer(canonical)
     except ValueError as exc:
@@ -107,87 +76,20 @@ def parse_optimizer(raw: str) -> Optimizer:
 
 
 def optimizer_memory(model: nn.Module, optimizer: str | Optimizer = Optimizer.ADAMW) -> int:
-    """Compute memory required for optimizer states in bytes.
-
-    Supported optimizers and their state models:
-
-    - ``adamw`` / ``adam``: 8 bytes per trainable element
-      (first moment + second moment, both float32).
-    - ``sgd``: 4 bytes per trainable element (momentum buffer, float32).
-    - ``adafactor``: factored second moment. For an ``n``-dimensional parameter
-      with ``shape = (d_0, ..., d_{n-1})``:
-
-        - If ``n >= 2``: ``4 * (product(d_0..d_{n-2}) + d_{n-1})`` bytes.
-        - If ``n == 1``: ``4 * numel`` bytes (fall back to a full vector).
-    - ``adamw_8bit``: approximately 2 bytes per element for the two 8-bit
-      states plus one float32 scale per 2048-element block per state.
-
-    Args:
-        model: A PyTorch module (typically on the ``meta`` device).
-        optimizer: Optimizer name or enum member. Defaults to ``adamw``.
-
-    Returns:
-        Total optimizer-state memory in bytes.
-
-    Raises:
-        UnsupportedOptimizerError: If *optimizer* is not supported.
-    """
+    """Compute memory required for optimizer states in bytes."""
     parsed = optimizer if isinstance(optimizer, Optimizer) else parse_optimizer(optimizer)
-
-    match parsed:
-        case Optimizer.ADAMW | Optimizer.ADAM:
-            return _adam_or_adamw_memory(model)
-        case Optimizer.SGD:
-            return _sgd_memory(model)
-        case Optimizer.ADAFACTOR:
-            return _adafactor_memory(model)
-        case Optimizer.ADAMW_8BIT:
-            return _adamw_8bit_memory(model)
+    return _OPTIMIZER_SPECS[parsed].state_memory_fn(model)
 
 
 def optimizer_intermediate_memory(model: nn.Module, optimizer: str | Optimizer = Optimizer.ADAMW) -> int:
-    """Compute memory required for temporary optimizer intermediate buffers in bytes.
-
-    During the optimizer update step, temporary memory is allocated on top of
-    the resident gradients (which are accounted separately via ``gradients``).
-    The per-element factors are calibrated on a real GPU:
-
-    - ``adamw`` / ``adam``: 4 bytes per trainable element. The measured step
-      transient is exactly 1.0x gradients (one denominator ``sqrt`` temp for
-      the non-fused and foreach paths; the fused kernel allocates none and is
-      not modeled separately).
-    - ``adamw_8bit``: 0 bytes per trainable element. The bitsandbytes kernel
-      performs the dequantized fp32 update fully in-place (no temp buffer
-      above the resident gradients), measured 0.0x.
-    - ``adafactor``: 4 bytes per trainable element. Measured 0.9403x, rounded
-      UP to 1.0x so the estimate never falls below the measured transient.
-    - ``sgd``: 0 bytes (in-place momentum update, measured transient 0).
-
-    Args:
-        model: A PyTorch module (typically on the ``meta`` device).
-        optimizer: Optimizer name or enum member. Defaults to ``adamw``.
-
-    Returns:
-        Temporary optimizer intermediate memory in bytes.
-
-    Raises:
-        UnsupportedOptimizerError: If *optimizer* is not supported.
-    """
+    """Compute memory required for temporary optimizer intermediate buffers in bytes."""
     parsed = optimizer if isinstance(optimizer, Optimizer) else parse_optimizer(optimizer)
-
-    match parsed:
-        case Optimizer.ADAMW | Optimizer.ADAM:
-            return _INTERMEDIATE_BYTES_PER_ELEM_ADAMW * _num_trainable_elements(model)
-        case Optimizer.ADAMW_8BIT:
-            return _INTERMEDIATE_BYTES_PER_ELEM_ADAMW_8BIT * _num_trainable_elements(model)
-        case Optimizer.ADAFACTOR:
-            return _INTERMEDIATE_BYTES_PER_ELEM_ADA_FACTOR * _num_trainable_elements(model)
-        case Optimizer.SGD:
-            return 0
+    factor = _OPTIMIZER_SPECS[parsed].intermediate_bytes_per_elem
+    return factor * _num_trainable_elements(model) if factor else 0
 
 
 # ---------------------------------------------------------------------------
-# Helpers
+# Helpers & Registry
 # ---------------------------------------------------------------------------
 
 
@@ -196,12 +98,10 @@ def _num_trainable_elements(model: nn.Module) -> int:
 
 
 def _adam_or_adamw_memory(model: nn.Module) -> int:
-    # Adam and AdamW both store two float32 states per trainable element.
     return 8 * _num_trainable_elements(model)
 
 
 def _sgd_memory(model: nn.Module) -> int:
-    # SGD with momentum stores one float32 momentum buffer per trainable element.
     return 4 * _num_trainable_elements(model)
 
 
@@ -210,9 +110,8 @@ def _adafactor_memory(model: nn.Module) -> int:
     for p in model.parameters():
         if not p.requires_grad:
             continue
-        shape = tuple(p.shape)
+        shape = p.shape
         if len(shape) < 2:
-            # Adafactor falls back to a full second-moment vector for 1-D params.
             total += 4 * p.numel()
         else:
             rows = p.numel() // shape[-1]
@@ -229,6 +128,14 @@ def _adamw_8bit_memory(model: nn.Module) -> int:
             continue
         numel = p.numel()
         blocks = math.ceil(numel / block_size)
-        # Two 8-bit states plus one float32 scale per block per state.
         total += 2 * numel + 8 * blocks
     return total
+
+
+_OPTIMIZER_SPECS: Final[dict[Optimizer, _OptimizerSpec]] = {
+    Optimizer.ADAMW: _OptimizerSpec(_adam_or_adamw_memory, intermediate_bytes_per_elem=4),
+    Optimizer.ADAM: _OptimizerSpec(_adam_or_adamw_memory, intermediate_bytes_per_elem=4),
+    Optimizer.SGD: _OptimizerSpec(_sgd_memory, intermediate_bytes_per_elem=0),
+    Optimizer.ADAFACTOR: _OptimizerSpec(_adafactor_memory, intermediate_bytes_per_elem=4),
+    Optimizer.ADAMW_8BIT: _OptimizerSpec(_adamw_8bit_memory, intermediate_bytes_per_elem=0),
+}
