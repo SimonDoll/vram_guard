@@ -30,14 +30,13 @@ class _SdpaRecomputeMarker(TorchDispatchMode):
     """Live-mark SDPA attention-matrix storages for the saved-tensor estimate.
 
     On the meta device an SDPA call decomposes into the math primitives
-    (bmm / ``_safe_softmax`` / bmm).  The ``_safe_softmax`` op is the
-    SDPA-math signature: its input (the qk^T product) and output (the
-    ``[B,H,N,N]`` attention-probability matrix) are exactly what a flash /
-    mem-efficient kernel recomputes in backward.  Input storages are marked
-    before the op runs (the qk save fires inside its dispatch); output
-    storages are marked after (the matrix save fires when the following bmm
-    dispatches).  ``no_flash_attn=True`` disables the marking so the matrix
-    is counted (the pre-fix behavior).
+    (bmm / ``_safe_softmax`` / bmm); the ``_safe_softmax`` input (the qk^T
+    product) and output (the ``[B,H,N,N]`` probability matrix) are exactly
+    what a flash / mem-efficient kernel recomputes in backward.  Input
+    storages are marked before the op runs (the qk save fires inside its
+    dispatch); output storages are marked after (the matrix save fires when
+    the following bmm dispatches).  ``no_flash_attn=True`` disables the
+    marking so the matrix is counted.
 
     With attention dropout the decomposition also materializes a mask and
     out-of-place dropped probs — saved by MulBackward/BmmBackward yet never

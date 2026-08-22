@@ -204,9 +204,7 @@ _SAFE_OPS: frozenset[str] = frozenset(
 )
 
 
-#: Note appended when an SDPA op runs in recompute mode: the attention matrix
-#: is modeled as recomputed by the fused kernel — excluded from backward
-#: saved tensors AND pseudo-fused away in the forward liveness.
+#: Note appended when an SDPA op runs in recompute mode.
 _SDPA_RECOMPUTE_NOTE = (
     "the [B,H,N,N] attention-probability matrix of the _scaled_dot_product_attention* "
     "op family is modeled as recomputed by the fused kernel (flash/mem-efficient "
@@ -407,11 +405,7 @@ class TraceLivenessTracker(TorchDispatchMode):
 
     @property
     def used_sdpa_recompute(self) -> bool:
-        """True when any SDPA op ran in recompute mode.
-
-        Recomputed SDPA ops model the [B,H,N,N] attention matrix as recomputed
-        by the flash/mem-efficient kernel in backward (not counted as saved).
-        """
+        """True when any SDPA op ran in recompute mode (matrix not counted as saved)."""
         return self._used_sdpa_recompute
 
     @property
@@ -451,10 +445,9 @@ class TraceLivenessTracker(TorchDispatchMode):
     ) -> Any:
         kwargs = kwargs or {}
         base_name = func.__name__.split(".", 1)[0]
-        # SDPA recompute handling: Mark attention-probability matrix storages
-        # (_safe_softmax input and output) to skip saved-tensor packing,
-        # simulating flash/mem-efficient kernels which recompute this matrix.
-        # Inputs must be marked before dispatch since the save fires internally.
+        # Mark _safe_softmax input/output storages to skip saved-tensor packing
+        # (a fused kernel recomputes this matrix). Inputs must be marked before
+        # dispatch: the qk^T save fires inside the op.
         recompute = self._collecting and sdpa_op_recompute(base_name, args, self._no_flash_attn)
         if recompute and base_name == "_safe_softmax":
             for arg in args:
@@ -613,7 +606,7 @@ class TraceLivenessTracker(TorchDispatchMode):
             self._close_fused_window(rec)
             return
         state.suppressed.append(rec)
-        # Mid-window square outputs (dropout's dropped-probs mul) must join
+        # Mid-window [.., q, k] outputs (dropout's dropped-probs mul) must join
         # produced_nn or the attn@V close check never fires.
         q, k = state.geom
         state.produced_nn.update(_window_keys(rec, q, k))
@@ -674,10 +667,7 @@ class TraceLivenessTracker(TorchDispatchMode):
         )
         self._trace.append(absorbed)
         self._trace.append(fused_record)
-        # The recompute note was already appended when the softmax dispatched
-        # (same policy branch); reaffirm the flag at the fused boundary.
-        self._used_sdpa_recompute = True
-        # Mid-window square outputs (dropout mask, dropped probs) never exist
+        # Mid-window [.., q, k] outputs (dropout mask, dropped probs) never exist
         # as saved tensors under a fused kernel (RNG-recomputed), so exclude
         # them from save pinning — only once the window closed successfully.
         # Evict too: their pack hooks fired mid-window, before this point.

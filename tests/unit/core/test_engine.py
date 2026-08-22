@@ -135,7 +135,7 @@ def test_memory_breakdown_exact_values() -> None:
 
 def test_optimizer_intermediates_vit_b8_scale_matches_measured() -> None:
     # ViTForImageClassification(ViTConfig(num_labels=1000)) has 86,464,512
-    # trainable elements (demo GPU: params ~330 MiB, grads ~346 MB). The
+    # trainable elements (GPU-measured: params ~330 MiB, grads ~346 MB). The
     # measured adamw step transient (per the GPU-measured factor) is
     # exactly 1.0000x gradients, so the
     # intermediates drop from the old 2x heuristic (~660 MB) to ~330 MB and

@@ -17,8 +17,7 @@ Two layers are frozen:
 The CPU-mode fixture forces the math path inside its forward via
 ``sdpa_kernel(SDPBackend.MATH)``: the default CPU backend dispatches the
 fused flash-cpu kernel, which never fires ``_safe_softmax``, making the
-saved-tensor rows vacuous. Estimator rows are frozen from direct calls;
-both estimators take the ``no_flash_attn`` flag explicitly.
+saved-tensor rows vacuous.
 """
 
 from __future__ import annotations
