@@ -86,7 +86,7 @@ class _BoomCheckpointModel(nn.Module):
         raise RuntimeError("boom after checkpoint")
 
 
-def test_checkpointed_transient_internals_count_at_forward_peak() -> None:
+def test_checkpointed_transient_internals_count_at_forward_liveness_peak() -> None:
     """A checkpointed block's internal activations coexist at the forward peak.
 
     build_checkpointed_model: stem (2,10)=80, block [Linear(10->20)=160, ReLU

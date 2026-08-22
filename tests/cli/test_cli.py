@@ -569,7 +569,7 @@ class TestProfileMissingModelFactory:
 
 
 class TestProfileIncludeInputInPeak:
-    def test_flag_raises_forward_peak_by_input_size(self, script_runner: ScriptRunner) -> None:
+    def test_flag_raises_forward_activation_peak_by_input_size(self, script_runner: ScriptRunner) -> None:
         """--include-input-in-peak adds the input batch (2,10) fp32 = 80 B to the
         forward activation peak compared to the default run."""
         default = _run_profile(script_runner, "schema", _BATCH_JSON, "--format", "json")

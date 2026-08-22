@@ -5,6 +5,12 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- SDPA fused-kernel accounting applied end-to-end (forward liveness pseudo-fusion + cpu-mode saved tensors); `--no-flash-attn` remains the conservative escape hatch.
+
 ## [0.3.0] - 2026-08-21
 
 **Clean-break rewrite of activation liveness.** Replaces the FX consumer graph

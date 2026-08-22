@@ -23,7 +23,7 @@ class TestMemoryBreakdown:
         )
         assert bd.total == 100 + 100 + 200 + 50 + 25 + 10
 
-    def test_peak_estimate_uses_forward_peak_when_larger(self) -> None:
+    def test_peak_estimate_uses_forward_phase_peak_when_larger(self) -> None:
         bd = MemoryBreakdown(
             parameters=100,
             gradients=100,
