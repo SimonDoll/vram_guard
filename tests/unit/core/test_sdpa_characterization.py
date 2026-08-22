@@ -162,7 +162,8 @@ def build_mlp_control(config_path: str | None = None) -> nn.Module:
 
 
 # ---------------------------------------------------------------------------
-# Frozen constants — measured in this environment; do not hand-edit.
+# Frozen constants — measured byte values pinning the profiler's current
+# accounting; update deliberately when the accounting changes.
 # ---------------------------------------------------------------------------
 
 _PROFILE_CASES: dict[str, tuple[str, BatchSchema]] = {
