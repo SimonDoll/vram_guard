@@ -295,6 +295,29 @@ class _ManualAttentionModel(nn.Module):
         return torch.matmul(attn, v)
 
 
+class _SdpaSeq512Model(nn.Module):
+    """One projection to stacked q/k/v, then a single SDPA call at seq=512.
+
+    Fixture dims B=2, H=4, N=512, D=64 (fp32): the attention matrix
+    [2,4,512,512] is 8,388,608 B and each q/k/out-sized storage
+    [2,4,512,64] is 1,048,576 B — an order of magnitude apart, so the
+    fusion assertions identify each by shape and byte count.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.proj = nn.Linear(256, 768)  # stacked q,k,v: B*N*H*D*3
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        Bn, Nn, _ = x.shape
+        qkv = self.proj(x)
+        q, k, v = qkv.chunk(3, dim=-1)
+        q = q.view(Bn, Nn, 4, 64).transpose(1, 2)
+        k = k.view(Bn, Nn, 4, 64).transpose(1, 2)
+        v = v.view(Bn, Nn, 4, 64).transpose(1, 2)
+        return F.scaled_dot_product_attention(q, k, v)
+
+
 # ---------------------------------------------------------------------------
 # Lifecycle — construction, attach/detach, reset, finalize
 # ---------------------------------------------------------------------------
@@ -825,11 +848,12 @@ def test_mark_checkpointed_and_checkpointed_modules() -> None:
 # Backends exercised (CPU):
 # - meta: the SDPA kernel cannot be probed; the op decomposes into the math
 #   primitives (bmm / _safe_softmax / ...) which save the matrix. The
-#   contract is the no-GPU modern-GPU default: recompute.
+#   contract is the modern-GPU default: recompute + forward pseudo-fusion.
 # - real CPU: the default kernel is `_scaled_dot_product_flash_attention_for_cpu`
 #   (recomputes the matrix); `sdpa_kernel(SDPBackend.MATH)` forces the math
-#   decomposition, which saves it. This is the observable math-vs-kernel
-#   distinction on CPU.
+#   decomposition, which gets the same device-independent treatment: the
+#   prediction target is a modern GPU whose fused kernel recomputes the
+#   matrix and never allocates the phantom intermediates.
 #
 # Saved set on the math path (both modules, fp32): x (1024 B) + the q/k/v
 # bmm copies (2048 B each) + the attention matrix (1024 B) = 8192 B. Under
@@ -866,15 +890,17 @@ def test_sdpa_recompute_meta_default_excludes_attention_matrix() -> None:
     tracker.detach()
 
 
-def test_sdpa_math_path_forced_counts_attention_matrix() -> None:
-    """Forcing the math path (real CPU) keeps the matrix counted.
+def test_sdpa_math_path_forced_pseudo_fuses_like_meta() -> None:
+    """Forcing the math path (real CPU) gets the same fused accounting as meta.
 
-    the CPU default SDPA kernel is
+    The CPU default SDPA kernel is
     ``_scaled_dot_product_flash_attention_for_cpu`` (recomputes the matrix);
     ``sdpa_kernel(SDPBackend.MATH)`` forces the math decomposition — the
-    same path meta runs — which saves the [B,H,N,N] matrix (1024 B).
-    Recompute must apply only to kernel paths / the no-GPU default, never
-    to an explicit math path: peak = 18432 B (saved 8192 incl. the matrix).
+    same path meta runs.  The policy is device-independent: the prediction
+    target is a modern GPU whose fused kernel recomputes the matrix and
+    never allocates the phantom intermediates, so the math path is
+    recompute-marked and pseudo-fused too: peak = 17408 B (saved 7168,
+    matrix excluded).
     """
     model = _SdpaAttentionModel().to("cpu")
     tracker = TraceLivenessTracker()
@@ -885,7 +911,8 @@ def test_sdpa_math_path_forced_counts_attention_matrix() -> None:
         with sdpa_kernel(SDPBackend.MATH):
             model(x)
 
-    assert tracker.get_activation_memory() == 18432
+    assert tracker.get_activation_memory() == 17408
+    assert tracker.used_sdpa_recompute is True
     tracker.detach()
 
 
@@ -953,22 +980,23 @@ def test_no_flash_attn_restores_full_counting() -> None:
 
 
 @pytest.mark.parametrize(
-    ("model_cls", "device", "backend", "no_flash_attn"),
+    ("model_cls", "device", "backend", "no_flash_attn", "min_saved"),
     [
-        (_ManualAttentionModel, "meta", None, False),
-        (_SdpaAttentionModel, "cpu", SDPBackend.MATH, False),
-        (_SdpaAttentionModel, "meta", None, True),
+        (_ManualAttentionModel, "meta", None, False, 8192),
+        (_SdpaAttentionModel, "cpu", SDPBackend.MATH, False, 7168),
+        (_SdpaAttentionModel, "meta", None, True, 8192),
     ],
 )
 def test_peak_never_below_true_saved_set_when_recompute_inapplicable(
-    model_cls: type[nn.Module], device: str, backend: SDPBackend | None, no_flash_attn: bool
+    model_cls: type[nn.Module], device: str, backend: SDPBackend | None, no_flash_attn: bool, min_saved: int
 ) -> None:
     """Recompute-inapplicable paths never drop below the true saved set.
 
     The true saved set is 8192 B: x (1024) + q/k/v bmm copies (2048 x 3) +
-    the [B,H,N,N] matrix (1024). Manual attention, the forced math path,
-    and no_flash_attn=True must all keep the matrix counted — the peak
-    must never fall below 8192 B.
+    the [B,H,N,N] matrix (1024).  Manual attention and no_flash_attn=True
+    keep the matrix counted — the peak must never fall below 8192 B.  The
+    forced math path is recompute-marked (device-independent policy), which
+    drops only the matrix from the saved set: floor 7168 B.
     """
     model = model_cls().to(device)
     tracker = TraceLivenessTracker(no_flash_attn=no_flash_attn)
@@ -982,5 +1010,118 @@ def test_peak_never_below_true_saved_set_when_recompute_inapplicable(
         else:
             model(x)
 
-    assert tracker.get_activation_memory() >= 8192
+    assert tracker.get_activation_memory() >= min_saved
     tracker.detach()
+
+
+# ---------------------------------------------------------------------------
+# 16. Forward SDPA pseudo-fusion — no [B,H,N,N] storage survives the live set
+# ---------------------------------------------------------------------------
+
+
+def _run_seq512(no_flash_attn: bool) -> TraceLivenessTracker:
+    model = _SdpaSeq512Model().to("meta")
+    tracker = TraceLivenessTracker(no_flash_attn=no_flash_attn)
+    tracker.attach(model)
+    x = torch.empty(2, 512, 256, device="meta", requires_grad=True)
+    with tracker.saved_tensors_context():
+        model(x)
+    return tracker
+
+
+def test_forward_pseudo_fusion_drops_attention_matrices_from_live_set() -> None:
+    """The fused forward live set holds q/out-sized storages, never [N,N] ones.
+
+    A real fused SDPA kernel keeps q/k/v projections + attn_output resident
+    and never allocates the math decomposition's phantom [B,H,N,N]
+    intermediates.  After the pseudo-fusion, neither the final live refs nor
+    the peak snapshot may contain a [.., N, N] tensor with N >= 512, while
+    the q/out-sized storages must be present.
+    """
+    tracker = _run_seq512(no_flash_attn=False)
+
+    matrix_bytes = 2 * 4 * 512 * 512 * 4
+    assert tracker.used_sdpa_recompute is True
+    for tensor in tracker._live_refs.values():
+        assert not (tensor.dim() >= 2 and tensor.shape[-1] >= 512 and tensor.shape[-1] == tensor.shape[-2])
+    assert matrix_bytes not in tracker._peak_live_snapshot.values()
+    assert any(tuple(t.shape) == (2, 4, 512, 64) for t in tracker._live_refs.values())
+    tracker.detach()
+
+
+def test_no_flash_attn_keeps_attention_matrices_in_live_set() -> None:
+    """no_flash_attn=True restores per-op math counting: the matrix is live.
+
+    Inverse of the fusion contract: with the escape hatch on, the [B,H,N,N]
+    attention matrix storage is recorded per-op and shows up in the live
+    set at its full 8,388,608 B.
+    """
+    tracker = _run_seq512(no_flash_attn=True)
+
+    assert tracker.used_sdpa_recompute is False
+    assert any(t.dim() >= 2 and t.shape[-1] >= 512 and t.shape[-1] == t.shape[-2] for t in tracker._live_refs.values())
+    assert 2 * 4 * 512 * 512 * 4 in tracker._peak_live_snapshot.values()
+    tracker.detach()
+
+
+def test_fused_peak_below_math_counting_peak() -> None:
+    """The fused forward peak is strictly below the per-op math peak."""
+    fused = _run_seq512(no_flash_attn=False).get_activation_memory()
+    math_counted = _run_seq512(no_flash_attn=True).get_activation_memory()
+
+    assert fused < math_counted
+
+
+class _StandaloneSafeSoftmax(nn.Module):
+    """Dispatches _safe_softmax with no preceding score-producing op."""
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return torch.ops.aten._safe_softmax(x, dim=-1)
+
+
+class _ReturnsProbs(nn.Module):
+    """Real score producer, then _safe_softmax whose result IS the output.
+
+    The window opens but CLOSE never fires (no attn@V matmul), so the
+    end-of-forward guard must abort-flush the suppressed records verbatim.
+    """
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        scores = torch.matmul(x, x.transpose(-2, -1))
+        return torch.ops.aten._safe_softmax(scores, dim=-1)
+
+
+def test_standalone_safe_softmax_records_normally_without_crash() -> None:
+    """A standalone _safe_softmax (no score producer) never opens a window."""
+    model = _StandaloneSafeSoftmax().to("meta")
+    tracker = TraceLivenessTracker()
+    tracker.attach(model)
+
+    out = model(torch.empty(2, 4, 8, 8, device="meta"))
+
+    assert tuple(out.shape) == (2, 4, 8, 8)
+    assert tracker.get_activation_memory() == tensor_bytes(out)
+    assert tracker.used_conservative_fallback is True  # uncertain-dispatch note
+    tracker.detach()
+
+
+def test_unclosed_window_aborts_flushes_verbatim_and_notes_fallback() -> None:
+    """A window still open at forward end flushes verbatim + notes fallback.
+
+    The aborted run must byte-match the no_flash_attn=True run: the
+    conservative fallback can never under-predict.
+    """
+    model = _ReturnsProbs().to("meta")
+    tracker = TraceLivenessTracker()
+    tracker.attach(model)
+    model(torch.empty(2, 4, 8, 8, device="meta", requires_grad=True))
+    aborted_peak = tracker.get_activation_memory()
+    assert any("sdpa fusion aborted" in note for note in tracker.conservative_notes)
+    tracker.detach()
+
+    math_tracker = TraceLivenessTracker(no_flash_attn=True)
+    math_tracker.attach(model)
+    model(torch.empty(2, 4, 8, 8, device="meta", requires_grad=True))
+
+    assert math_tracker.get_activation_memory() == aborted_peak
+    math_tracker.detach()

@@ -44,13 +44,18 @@ SDPA recompute awareness
 ------------------------
 Flash / mem-efficient SDPA kernels recompute the ``[B,H,N,N]`` attention
 matrix in backward; the math decomposition saves it.  The tracker models SDPA
-as recomputed by default (the no-GPU modern-GPU assumption, and the actual
-behavior of fused kernel ops like ``_scaled_dot_product_flash_attention_for_cpu``),
-so the attention-probability matrix is excluded from the saved-tensor pin
+as recomputed by default (the modern-GPU assumption, device-independent), so
+the attention-probability matrix is excluded from the saved-tensor pin
 (:attr:`used_sdpa_recompute` + :attr:`sdpa_notes` report the assumption).
-Forced math paths (``sdpa_kernel(SDPBackend.MATH)`` on a real device) and
-``no_flash_attn=True`` keep counting the matrix.  Manual attention
-(matmul + softmax) never matches an SDPA op and always counts it.
+The tracker also pseudo-fuses the math decomposition during the forward
+liveness replay: the ``_safe_softmax`` window (score bmm → softmax → attn@V
+bmm) collapses into ONE synthetic record whose footprint is q/k/v projections
++ attn_output, never the phantom ``[.., N, N]`` intermediates a fused kernel
+never allocates.  Any unexpected shape/order/scope change aborts the fusion
+and flushes the suppressed records back verbatim (conservative fallback note).
+``no_flash_attn=True`` disables both effects and keeps counting every math
+op.  Manual attention (matmul + softmax) never matches an SDPA op and is
+always counted per-op.
 """
 
 from __future__ import annotations
@@ -199,13 +204,42 @@ _SAFE_OPS: frozenset[str] = frozenset(
 )
 
 
-#: Note appended when an SDPA op runs in recompute mode (the attention matrix
-#: is modeled as recomputed by the flash/mem-efficient kernel in backward).
+#: Note appended when an SDPA op runs in recompute mode: the attention matrix
+#: is modeled as recomputed by the fused kernel — excluded from backward
+#: saved tensors AND pseudo-fused away in the forward liveness.
 _SDPA_RECOMPUTE_NOTE = (
     "the [B,H,N,N] attention-probability matrix of the _scaled_dot_product_attention* "
-    "op family is modeled as recomputed in backward (flash/mem-efficient kernel "
-    "assumption), not counted as saved"
+    "op family is modeled as recomputed by the fused kernel (flash/mem-efficient "
+    "assumption): not counted as a backward save and pseudo-fused in the forward "
+    "liveness (q/k/v + attn_output counted, phantom math intermediates dropped)"
 )
+
+#: Upper bound on ops suppressed inside one SDPA fusion window before the
+#: window is aborted and the suppressed records flushed back verbatim.
+_MAX_FUSED_WINDOW_OPS = 64
+
+
+def _is_square(tensor: torch.Tensor, n: int) -> bool:
+    """True when *tensor* has the ``[.., n, n]`` attention-matrix geometry."""
+    return tensor.dim() >= 2 and tensor.shape[-1] == n and tensor.shape[-2] == n
+
+
+def _square_keys(rec: _OpRecord, n: int) -> set[int]:
+    """Output storage keys of *rec* whose tensors are ``[.., n, n]``-shaped."""
+    return {key for key, tensor in zip(rec.outputs, rec.output_refs, strict=True) if _is_square(tensor, n)}
+
+
+@dataclass(slots=True)
+class _FusedWindow:
+    """An open SDPA pseudo-fusion window awaiting its attn@V close."""
+
+    n: int  # attention sequence length defining the [.., n, n] window geometry
+    window_inputs: set[int]  # input storage keys collected from the popped score chain
+    suppressed: list[_OpRecord]  # popped score records + softmax + suppressed ops, dispatch order
+    produced_nn: set[int]  # [.., n, n]-shaped storage keys produced inside the window
+    count: int  # number of ops suppressed after the softmax
+    module: str  # module label attributed to the synthetic record
+    scope: int  # checkpoint-scope depth frozen when the window opened
 
 
 @dataclass(slots=True)
@@ -252,6 +286,11 @@ class TraceLivenessTracker(TorchDispatchMode):
         self._sdpa_notes: list[str] = []
         self._collecting: bool = False
         self._module_stack: list[str] = []
+        self._fused: _FusedWindow | None = None  # open SDPA pseudo-fusion window
+        # Records absorbed by closed fusion windows.  Held until the next
+        # forward so their output_refs keep the suppressed storages' identities
+        # unique (storage keys are id()-based) for the whole pass.
+        self._fused_records: list[_OpRecord] = []
         self._handles: list[RemovableHandle] = []
         self._model: nn.Module | None = None
         self._pushed: bool = False
@@ -314,6 +353,8 @@ class TraceLivenessTracker(TorchDispatchMode):
         self._sdpa_notes.clear()
         self._collecting = False
         self._module_stack.clear()
+        self._fused = None
+        self._fused_records.clear()
 
     def finalize_forward(self) -> None:
         """Drop the live set but keep the accumulated peak and per-layer map."""
@@ -437,6 +478,11 @@ class TraceLivenessTracker(TorchDispatchMode):
             self._sdpa_notes.append(f"{func.__name__}: {_SDPA_RECOMPUTE_NOTE}")
         if not self._collecting:
             return result
+        if self._fused is not None:
+            self._suppress_or_close_fused_op(func.__name__, args, result)
+            return result
+        if self._open_fused_window(func.__name__, args, result):
+            return result
         self._record_op(func.__name__, args, result)
         return result
 
@@ -460,11 +506,17 @@ class TraceLivenessTracker(TorchDispatchMode):
         self._sdpa_recompute_storages.clear()
         self._used_sdpa_recompute = False
         self._sdpa_notes.clear()
+        self._fused = None
+        self._fused_records.clear()
 
     def _root_post_hook(self, module: nn.Module, _args: Any, output: Any) -> None:
         del module, _args
         self._collecting = False
         self._module_stack.clear()
+        if self._fused is not None:
+            # Forward ended inside a fusion window (CLOSE never fired, e.g. the
+            # model returns attention probabilities): flush verbatim before replay.
+            self._abort_fused_window("sdpa fusion aborted: forward ended inside the window")
         if output is None:
             # Forward raised: wipe all state so a subsequent forward starts clean.
             self._wipe_on_exception()
@@ -483,6 +535,9 @@ class TraceLivenessTracker(TorchDispatchMode):
     # ------------------------------------------------------------------
 
     def _record_op(self, op_name: str, args: tuple[Any, ...], result: Any) -> None:
+        self._trace.append(self._build_record(op_name, args, result))
+
+    def _build_record(self, op_name: str, args: tuple[Any, ...], result: Any) -> _OpRecord:
         rec = _OpRecord()
         base_name = op_name.split(".", 1)[0]
         in_tensors: list[int] = []
@@ -499,7 +554,143 @@ class TraceLivenessTracker(TorchDispatchMode):
         rec.uncertain = base_name not in _SAFE_OPS
         rec.module = self._module_stack[-1] if self._module_stack else _ROOT_LABEL
         rec.scope = len(self._scope_stack)
-        self._trace.append(rec)
+        return rec
+
+    # ------------------------------------------------------------------
+    #  SDPA forward pseudo-fusion
+    # ------------------------------------------------------------------
+
+    def _open_fused_window(self, op_name: str, args: tuple[Any, ...], result: Any) -> bool:
+        """Open a fusion window at a ``_safe_softmax`` dispatch; True when opened.
+
+        Walks the trace backwards popping the ``[.., n, n]`` score-producing
+        chain feeding the softmax (each popped record's outputs consumed by the
+        next popped record or by the softmax input), removes those records from
+        the trace, and starts suppressing subsequent ops until the attn@V matmul
+        closes the window.  A standalone ``_safe_softmax`` (no score producer)
+        opens nothing and is recorded normally.
+        """
+        base_name = op_name.split(".", 1)[0]
+        if self._no_flash_attn or base_name != "_safe_softmax":
+            return False
+        probe = args[0] if args else None
+        if not isinstance(probe, torch.Tensor) or probe.dim() < 2 or probe.shape[-1] != probe.shape[-2]:
+            return False
+        n = int(probe.shape[-1])
+        required = {storage_key(probe)}
+        popped: list[_OpRecord] = []
+        for rec in reversed(self._trace):
+            if not rec.output_refs or not all(_is_square(t, n) for t in rec.output_refs):
+                break
+            if not required.intersection(rec.outputs):
+                break
+            popped.append(rec)
+            required = set(rec.inputs)
+        if not popped:
+            return False
+        popped.reverse()
+        del self._trace[len(self._trace) - len(popped) :]
+        window_inputs: set[int] = set()
+        produced_nn: set[int] = set()
+        for rec in popped:
+            window_inputs.update(rec.inputs)
+            produced_nn.update(_square_keys(rec, n))
+        softmax_rec = self._build_record(op_name, args, result)
+        produced_nn.update(_square_keys(softmax_rec, n))
+        self._fused = _FusedWindow(
+            n=n,
+            window_inputs=window_inputs,
+            suppressed=popped + [softmax_rec],
+            produced_nn=produced_nn,
+            count=0,
+            module=self._module_stack[-1] if self._module_stack else _ROOT_LABEL,
+            scope=len(self._scope_stack),
+        )
+        return True
+
+    def _suppress_or_close_fused_op(self, op_name: str, args: tuple[Any, ...], result: Any) -> None:
+        """Handle one op dispatched inside an open fusion window."""
+        state = self._fused
+        if state is None:
+            return
+        try:
+            rec = self._build_record(op_name, args, result)
+        except Exception:
+            self._abort_fused_window("sdpa fusion aborted: op record construction failed")
+            return
+        if self._closes_fused_window(rec):
+            self._close_fused_window(rec)
+            return
+        state.suppressed.append(rec)
+        state.count += 1
+        if state.count > _MAX_FUSED_WINDOW_OPS:
+            self._abort_fused_window(f"sdpa fusion aborted: window exceeded {_MAX_FUSED_WINDOW_OPS} suppressed ops")
+        elif len(self._scope_stack) != state.scope:
+            self._abort_fused_window("sdpa fusion aborted: checkpoint scope depth changed mid-window")
+
+    def _closes_fused_window(self, rec: _OpRecord) -> bool:
+        """True when *rec* is the attn@V matmul closing the open window.
+
+        The close fires on the first op with a non-``[.., n, n]`` output that
+        consumed an ``[.., n, n]`` storage produced inside the window.
+        """
+        state = self._fused
+        if state is None or not rec.output_refs:
+            return False
+        if all(_is_square(t, state.n) for t in rec.output_refs):
+            return False
+        return bool(set(rec.inputs) & state.produced_nn)
+
+    def _close_fused_window(self, closing: _OpRecord) -> None:
+        """Collapse the window into ONE synthetic record at the attn@V boundary.
+
+        The synthetic record's inputs are the union of the OPEN-walk collected
+        keys and every suppressed op's input keys, minus the phantom ``[.., n,
+        n]`` storages produced inside the window — this keeps v's projection
+        storage (which enters only via post-softmax view/expand ops) and the
+        scaled-q/scaled-k copies live until the fused boundary.
+        """
+        state = self._fused
+        if state is None:
+            return
+        inputs = set(state.window_inputs)
+        for rec in state.suppressed:
+            inputs.update(rec.inputs)
+        inputs.update(closing.inputs)
+        inputs -= state.produced_nn
+        output_refs: list[torch.Tensor] = []
+        outputs: list[int] = []
+        for tensor, key in zip(closing.output_refs, closing.outputs, strict=True):
+            if _is_square(tensor, state.n):
+                continue
+            output_refs.append(tensor)
+            outputs.append(key)
+        # Bookkeeping record: carries the absorbed records' output keys so
+        # storages produced inside the window (e.g. the v bmm-copy, an
+        # autograd save) stay classified as trace-produced, not external.
+        # It has no input/output_refs, so replay adds nothing to the live set.
+        absorbed = _OpRecord(module=state.module, scope=state.scope)
+        for rec in state.suppressed:
+            absorbed.outputs.extend(rec.outputs)
+        fused_record = _OpRecord(
+            inputs=sorted(inputs), outputs=outputs, output_refs=output_refs, module=state.module, scope=state.scope
+        )
+        self._trace.append(absorbed)
+        self._trace.append(fused_record)
+        # The recompute note was already appended when the softmax dispatched
+        # (same policy branch); reaffirm the flag at the fused boundary.
+        self._used_sdpa_recompute = True
+        self._fused_records.extend(state.suppressed)
+        self._fused = None
+
+    def _abort_fused_window(self, reason: str) -> None:
+        """Flush the window's records back into the trace verbatim (conservative)."""
+        state = self._fused
+        if state is None:
+            return
+        self._trace.extend(state.suppressed)
+        self._fused = None
+        self._notes.append(reason)
 
     def begin_checkpoint_block(self) -> None:
         """Open a checkpoint scope: the boundary input is retained, internals transient."""

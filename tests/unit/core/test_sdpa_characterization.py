@@ -188,11 +188,11 @@ _PROFILE_CASES: dict[str, tuple[str, BatchSchema]] = {
 # _safe_softmax storages, which changes what the forward liveness pins.
 FROZEN: dict[str, dict[bool, tuple[int, int, int | None, int]]] = {
     "sdpa_encoder": {
-        False: (512_480_000, 308_640_000, 310_745_344, 550_563_584),
+        False: (327_840_000, 308_640_000, 310_745_344, 365_923_584),
         True: (812_480_000, 708_640_000, 710_745_344, 850_563_584),
     },
     "vit_like": {
-        False: (130_089_344, 113_825_664, 115_605_120, 163_865_984),
+        False: (113_850_240, 113_825_664, 115_605_120, 149_381_760),
         True: (179_764_864, 173_436_288, 175_215_744, 213_541_504),
     },
     "mlp_control": {
