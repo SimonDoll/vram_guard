@@ -1072,6 +1072,59 @@ def test_fused_peak_below_math_counting_peak() -> None:
     assert fused < math_counted
 
 
+class _SdpaSeq512DropoutModel(nn.Module):
+    """_SdpaSeq512Model with attention dropout p=0.1 (train mode default).
+
+    Dropout inserts an out-of-place mul producing a fresh [B,H,N,N] storage
+    between the softmax and the attn@V matmul; the fusion window must still
+    close on the matmul instead of degenerating to the end-of-forward flush.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.proj = nn.Linear(256, 768)  # stacked q,k,v: B*N*H*D*3
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        Bn, Nn, _ = x.shape
+        qkv = self.proj(x)
+        q, k, v = qkv.chunk(3, dim=-1)
+        q = q.view(Bn, Nn, 4, 64).transpose(1, 2)
+        k = k.view(Bn, Nn, 4, 64).transpose(1, 2)
+        v = v.view(Bn, Nn, 4, 64).transpose(1, 2)
+        return F.scaled_dot_product_attention(q, k, v, dropout_p=0.1)
+
+
+def _run_seq512_dropout(no_flash_attn: bool) -> TraceLivenessTracker:
+    model = _SdpaSeq512DropoutModel().to("meta")
+    tracker = TraceLivenessTracker(no_flash_attn=no_flash_attn)
+    tracker.attach(model)
+    x = torch.empty(2, 512, 256, device="meta", requires_grad=True)
+    with tracker.saved_tensors_context():
+        model(x)  # fresh module => train mode => dropout active
+    return tracker
+
+
+def test_attention_dropout_window_closes_and_fuses() -> None:
+    """Attention dropout > 0 must not degenerate the fusion to the flush.
+
+    With dropout p>0 the math path materializes dropped probs as a NEW
+    [B,H,N,N] storage inside the window; the attn@V close check must see
+    that storage, else the window stays open until forward end, aborts, and
+    byte-matches the conservative per-op counting.
+    """
+    tracker = _run_seq512_dropout(no_flash_attn=False)
+
+    assert not any("sdpa fusion aborted" in note for note in tracker.conservative_notes)
+    assert tracker.used_sdpa_recompute is True
+    for tensor in tracker._live_refs.values():
+        assert not (tensor.dim() >= 2 and tensor.shape[-1] >= 512 and tensor.shape[-1] == tensor.shape[-2])
+    fused = tracker.get_activation_memory()
+    tracker.detach()
+
+    math_counted = _run_seq512_dropout(no_flash_attn=True).get_activation_memory()
+    assert fused < math_counted
+
+
 class _StandaloneSafeSoftmax(nn.Module):
     """Dispatches _safe_softmax with no preceding score-producing op."""
 

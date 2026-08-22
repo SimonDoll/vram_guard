@@ -622,6 +622,9 @@ class TraceLivenessTracker(TorchDispatchMode):
             self._close_fused_window(rec)
             return
         state.suppressed.append(rec)
+        # Mid-window square outputs (dropout's dropped-probs mul) must join
+        # produced_nn or the attn@V close check never fires.
+        state.produced_nn.update(_square_keys(rec, state.n))
         state.count += 1
         if state.count > _MAX_FUSED_WINDOW_OPS:
             self._abort_fused_window(f"sdpa fusion aborted: window exceeded {_MAX_FUSED_WINDOW_OPS} suppressed ops")
@@ -680,6 +683,14 @@ class TraceLivenessTracker(TorchDispatchMode):
         # The recompute note was already appended when the softmax dispatched
         # (same policy branch); reaffirm the flag at the fused boundary.
         self._used_sdpa_recompute = True
+        # Mid-window square outputs (dropout mask, dropped probs) never exist
+        # as saved tensors under a fused kernel (RNG-recomputed), so exclude
+        # them from save pinning — only once the window closed successfully.
+        # Evict too: their pack hooks fired mid-window, before this point.
+        for rec in state.suppressed:
+            for key in _square_keys(rec, state.n):
+                self._sdpa_recompute_storages.add(key)
+                self._saved_sizes.pop(key, None)
         self._fused_records.extend(state.suppressed)
         self._fused = None
 
