@@ -52,7 +52,8 @@ import torch.nn.functional as F
 from torch.nn.attention import SDPBackend, sdpa_kernel
 
 from tests._fixtures import build_simple_model
-from vram_guard.core._util import tensor_bytes
+from vram_guard.core._util import storage_key, tensor_bytes
+from vram_guard.core.backward import _SdpaRecomputeMarker, estimate_saved_tensors_meta
 from vram_guard.core.trace_liveness import TraceLivenessTracker
 
 # ---------------------------------------------------------------------------
@@ -1176,6 +1177,39 @@ def test_cross_attention_window_closes_and_fuses() -> None:
         model(x_q, x_kv)
     assert fused < conservative.get_activation_memory()
     conservative.detach()
+
+
+def test_meta_saved_tensor_estimate_excludes_dropout_artifacts() -> None:
+    """The meta estimator excludes SDPA dropout masks/dropped probs.
+
+    With attention dropout p>0 the math decomposition saves the dropout mask
+    (MulBackward) and the dropped probs (BmmBackward) — storages a fused
+    kernel never keeps (RNG recomputation). Under ``no_flash_attn=False``
+    every attention-geometry save must be excluded; under True they count.
+    """
+    model = _CrossAttnDropoutModel().to("meta")
+    inputs = (torch.empty(2, 100, 256, device="meta"), torch.empty(2, 625, 256, device="meta"))
+    marker = _SdpaRecomputeMarker(no_flash_attn=False)
+    static = {storage_key(p) for p in model.parameters()}
+    seen: set[int] = set()
+    unmarked: list[tuple[tuple[int, ...], int]] = []
+
+    def pack(tensor: torch.Tensor) -> torch.Tensor:
+        key = storage_key(tensor)
+        if key not in seen and key not in static:
+            seen.add(key)
+            if tensor.dim() >= 2 and tuple(tensor.shape[-2:]) == (100, 625) and key not in marker.recompute_storages:
+                unmarked.append((tuple(tensor.shape), tensor.numel() * tensor.element_size()))
+        return tensor
+
+    with torch.autograd.graph.saved_tensors_hooks(pack, lambda t: t), marker:
+        model(*inputs)
+
+    est_false = estimate_saved_tensors_meta(model, inputs, no_flash_attn=False)
+    est_true = estimate_saved_tensors_meta(model, inputs, no_flash_attn=True)
+
+    assert est_false.bytes_used < est_true.bytes_used
+    assert unmarked == []
 
 
 class _StandaloneSafeSoftmax(nn.Module):

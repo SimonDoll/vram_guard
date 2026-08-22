@@ -24,6 +24,7 @@ from torch.utils.hooks import RemovableHandle
 
 from vram_guard.core._util import iter_output_tensors, run_forward, storage_key, tensor_bytes
 from vram_guard.core.sdpa import sdpa_op_recompute
+from vram_guard.core.trace_liveness import _MAX_FUSED_WINDOW_OPS, _is_window_shape
 
 
 class _SdpaRecomputeMarker(TorchDispatchMode):
@@ -38,6 +39,14 @@ class _SdpaRecomputeMarker(TorchDispatchMode):
     storages are marked after (the matrix save fires when the following bmm
     dispatches).  ``no_flash_attn=True`` disables the marking so the matrix
     is counted (the pre-fix behavior).
+
+    With attention dropout the decomposition also materializes a mask and
+    out-of-place dropped probs — saved by MulBackward/BmmBackward yet never
+    kept by a fused kernel (RNG recomputation).  After a marked softmax the
+    marker therefore keeps a mini window open on the matrix geometry and
+    marks every ``[.., q, k]``-shaped output until the attn@V matmul (first
+    non-matching consumer of a marked storage) closes it, bounded by the
+    same op cap as the forward fusion windows.
     """
 
     def __init__(self, no_flash_attn: bool) -> None:
@@ -50,6 +59,8 @@ class _SdpaRecomputeMarker(TorchDispatchMode):
         # could otherwise collide with a marked id and be wrongly dropped from
         # the saved-tensor count. Mirrors the tracker's ``_live_refs`` pattern.
         self._pinned: list[torch.Tensor] = []
+        self._window: tuple[int, int] | None = None  # (q, k) of the open SDPA window
+        self._count = 0
 
     def __torch_dispatch__(
         self, func: Any, types: tuple[type, ...], args: tuple[Any, ...] = (), kwargs: dict[str, Any] | None = None
@@ -68,10 +79,40 @@ class _SdpaRecomputeMarker(TorchDispatchMode):
                     self._pinned.append(arg)
         result = func(*args, **kwargs)
         if active:
+            first: torch.Tensor | None = None
             for tensor in iter_output_tensors(result):
                 self.recompute_storages.add(storage_key(tensor))
                 self._pinned.append(tensor)
+                if first is None:
+                    first = tensor
+            if not self.no_flash_attn and isinstance(first, torch.Tensor) and first.dim() >= 2:
+                self._window = (int(first.shape[-2]), int(first.shape[-1]))
+                self._count = 0
+        elif self._window is not None:
+            self._track_window_op(args, result)
         return result
+
+    def _track_window_op(self, args: tuple[Any, ...], result: Any) -> None:
+        """Mark dropout-artifact storages produced inside the open window."""
+        if self._window is None:
+            return
+        q, k = self._window
+        outputs = list(iter_output_tensors(result))
+        if outputs and not all(_is_window_shape(t, q, k) for t in outputs):
+            consumes_marked = any(
+                isinstance(a, torch.Tensor) and storage_key(a) in self.recompute_storages for a in args
+            )
+            if consumes_marked:
+                self._window = None  # attn@V matmul closed the window
+            return
+        for tensor in outputs:
+            key = storage_key(tensor)
+            if key not in self.recompute_storages:
+                self.recompute_storages.add(key)
+                self._pinned.append(tensor)
+        self._count += 1
+        if self._count > _MAX_FUSED_WINDOW_OPS:
+            self._window = None
 
 
 class _SavedTensorCollector:
