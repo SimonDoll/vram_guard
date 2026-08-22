@@ -17,9 +17,8 @@ Two layers are frozen:
 The CPU-mode fixture forces the math path inside its forward via
 ``sdpa_kernel(SDPBackend.MATH)``: the default CPU backend dispatches the
 fused flash-cpu kernel, which never fires ``_safe_softmax``, making the
-saved-tensor rows vacuous. The cpu rows are frozen from direct estimator
-calls (the ``no_flash_attn`` flag is inert there); meta rows pass the flag
-explicitly.
+saved-tensor rows vacuous. Estimator rows are frozen from direct calls;
+both estimators take the ``no_flash_attn`` flag explicitly.
 """
 
 from __future__ import annotations
@@ -201,14 +200,12 @@ FROZEN: dict[str, dict[bool, tuple[int, int, int | None, int]]] = {
     },
 }
 
-# estimator -> no_flash_attn -> bytes_used on _TinyMathSdpaModel. The meta rows
-# pass the flag explicitly (the recompute marker excludes the _safe_softmax
-# saves under False). The cpu rows carry the same measured value under both
-# flags: the cpu estimator has no no_flash_attn parameter yet, so the flag is
-# inert there — that inertness is exactly what gets pinned.
+# estimator -> no_flash_attn -> bytes_used on _TinyMathSdpaModel. Both
+# estimators take the flag explicitly: under False the recompute marker
+# excludes the _safe_softmax saves, under True they are counted.
 ESTIMATOR_FROZEN: dict[str, dict[bool, int]] = {
     "meta": {False: 65_536, True: 98_304},
-    "cpu": {False: 98_304, True: 98_304},
+    "cpu": {False: 65_536, True: 98_304},
 }
 
 
@@ -236,11 +233,11 @@ def _meta_estimator_bytes(no_flash_attn: bool) -> int:
     return estimate_saved_tensors_meta(model, inputs, no_flash_attn=no_flash_attn).bytes_used
 
 
-def _cpu_estimator_bytes() -> int:
+def _cpu_estimator_bytes(no_flash_attn: bool) -> int:
     torch.manual_seed(0)
     model = _TinyMathSdpaModel()
     inputs = torch.randn(2, 32, 64)
-    return estimate_saved_tensors_cpu(model, inputs).bytes_used
+    return estimate_saved_tensors_cpu(model, inputs, no_flash_attn=no_flash_attn).bytes_used
 
 
 # ---------------------------------------------------------------------------
@@ -265,6 +262,4 @@ def test_meta_estimator_matches_frozen_constants(no_flash_attn: bool) -> None:
 
 @pytest.mark.parametrize("no_flash_attn", [False, True])
 def test_cpu_estimator_matches_frozen_constants(no_flash_attn: bool) -> None:
-    # Direct call, no no_flash_attn kwarg: the parameter does not exist on the
-    # cpu estimator, so both frozen rows pin the identical measured value.
-    assert _cpu_estimator_bytes() == ESTIMATOR_FROZEN["cpu"][no_flash_attn]
+    assert _cpu_estimator_bytes(no_flash_attn) == ESTIMATOR_FROZEN["cpu"][no_flash_attn]

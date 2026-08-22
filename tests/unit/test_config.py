@@ -7,11 +7,11 @@ from pathlib import Path
 import pytest
 import torch
 
+from vram_guard import create_batch_schema
 from vram_guard._types import MemoryBreakdown, ProfileConfig
 from vram_guard.capture import save_sample_input
 from vram_guard.core.config import (
     validate_backward_mode,
-    validate_no_flash_attn,
     validate_platform_overhead,
 )
 from vram_guard.core.profiler import profile
@@ -69,19 +69,17 @@ def test_profile_config_no_flash_attn_defaults_to_false() -> None:
     assert config.no_flash_attn is False
 
 
-def test_validate_no_flash_attn_accepts_meta() -> None:
-    # The flag is meaningful with backward_mode="meta" (the kernel decision is
-    # assumed there), so both flag states must pass.
-    validate_no_flash_attn(False, "meta")
-    validate_no_flash_attn(True, "meta")
-
-
-def test_validate_no_flash_attn_rejects_cpu_combination() -> None:
-    # With backward_mode="cpu" real kernels decide what is saved, so the flag
-    # would be silently ignored — the combination must raise, never no-op.
-    validate_no_flash_attn(False, "cpu")
-    with pytest.raises(ValueError, match="no_flash_attn=True requires backward_mode='meta'"):
-        validate_no_flash_attn(True, "cpu")
+def test_profile_accepts_no_flash_attn_with_cpu_backward_mode() -> None:
+    # The flag drives the cpu saved-tensor estimator too (fused-kernel
+    # policy), so the combination profile() used to reject is now valid.
+    config = ProfileConfig(
+        model_factory="tests._fixtures:build_simple_model",
+        batch_schema=create_batch_schema(shape=[2, 10], dtype="float32"),
+        backward_mode="cpu",
+        no_flash_attn=True,
+    )
+    report = profile(config)
+    assert report.breakdown.activations_backward > 0
 
 
 def test_profile_config_platform_overhead_defaults_to_256_mib() -> None:

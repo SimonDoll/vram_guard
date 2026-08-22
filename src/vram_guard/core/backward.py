@@ -56,10 +56,10 @@ class _SdpaRecomputeMarker(TorchDispatchMode):
     ) -> Any:
         kwargs = kwargs or {}
         base_name = func.__name__.split(".", 1)[0]
-        # The marker runs only inside estimate_saved_tensors_meta (meta path),
-        # where SDPA always decomposes into the math primitives, so only
-        # ``_safe_softmax`` ever matches here. Guard explicitly to keep the
-        # fused-kernel ops (_scaled_dot_product*) from widening the marking.
+        # Only the SDPA math decomposition fires ``_safe_softmax`` (the meta
+        # device always decomposes; real devices do under the math backend),
+        # so guard explicitly to keep the fused-kernel ops
+        # (_scaled_dot_product*) from widening the marking.
         active = base_name == "_safe_softmax" and sdpa_op_recompute(base_name, args, self.no_flash_attn)
         if active:
             for arg in args:
@@ -230,7 +230,7 @@ def estimate_saved_tensors_meta(
 
 
 def estimate_saved_tensors_cpu(
-    model: nn.Module, inputs: Any, autocast_dtype: torch.dtype | None = None
+    model: nn.Module, inputs: Any, autocast_dtype: torch.dtype | None = None, no_flash_attn: bool = False
 ) -> SavedTensorEstimate:
     """Measure saved-tensor memory by running a real forward+backward on CPU.
 
@@ -243,6 +243,15 @@ def estimate_saved_tensors_cpu(
     op runs (a forward-hook stack), so ``per_layer`` holds the deduplicated
     saved bytes per consuming module in forward execution order.
 
+    SDPA recompute awareness: the prediction target is a modern GPU running
+    a fused flash / mem-efficient attention kernel, which recomputes the
+    attention matrix in backward instead of keeping it alive. By default
+    (*no_flash_attn* False), storages produced by the SDPA math decomposition
+    (the ``_safe_softmax`` input/output) are excluded from the saved-tensor
+    count; on real devices those ops only fire when the model forces the math
+    backend (e.g. ``sdpa_kernel(SDPBackend.MATH)``). Pass *no_flash_attn*
+    True to count them (conservative math-path semantics).
+
     Args:
         model: A model with real CPU tensors.
         inputs: Reconstructed inputs with real CPU tensors and
@@ -252,13 +261,17 @@ def estimate_saved_tensors_cpu(
             so an fp32 model can consume fp32 inputs at the mp dtype (native
             AMP). The backward pass stays outside autocast; saved-tensor
             packing is unaffected.
+        no_flash_attn: When True, count the SDPA attention matrix as saved
+            (math-path semantics); when False (default), model flash /
+            mem-efficient kernels that recompute it.
 
     Returns:
         A :class:`SavedTensorEstimate` with the measured CPU value.
     """
     model = model.to("cpu").train()
     grad_inputs = _to_cpu(_require_grad(inputs))
-    collector = _SavedTensorCollector(model)
+    sdpa_marker = _SdpaRecomputeMarker(no_flash_attn)
+    collector = _SavedTensorCollector(model, sdpa_recompute_storages=sdpa_marker.recompute_storages)
     # Detached refs pin the saved storages for the whole collection window so
     # their ids cannot be recycled mid-forward (see _util.storage_key's
     # identity contract); the collector's dedup keys stay valid while they live.
@@ -274,7 +287,7 @@ def estimate_saved_tensors_cpu(
         return tensor
 
     try:
-        with torch.autograd.graph.saved_tensors_hooks(pack_hook, unpack_hook):
+        with torch.autograd.graph.saved_tensors_hooks(pack_hook, unpack_hook), sdpa_marker:
             if autocast_dtype is not None:
                 with torch.autocast(device_type="cpu", dtype=autocast_dtype):
                     output = run_forward(model, grad_inputs)

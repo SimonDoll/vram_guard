@@ -31,7 +31,6 @@ from vram_guard.core.checkpointing import GradientCheckpointingContext
 from vram_guard.core.config import (
     ProfileConfig,
     validate_backward_mode,
-    validate_no_flash_attn,
     validate_output_format,
     validate_platform_overhead,
 )
@@ -59,7 +58,6 @@ def profile(config: ProfileConfig) -> Report:
     # 1. Validate configuration and determine precision modes.
     validate_output_format(config.output_format)
     validate_backward_mode(config.backward_mode)
-    validate_no_flash_attn(config.no_flash_attn, config.backward_mode)
     validate_platform_overhead(config.platform_overhead_bytes)
     mp_dtype = _parse_mixed_precision(config.mixed_precision)
     if config.master_weights and mp_dtype is None:
@@ -104,7 +102,9 @@ def profile(config: ProfileConfig) -> Report:
         if stored_mode and mp_dtype is not None:
             cpu_model = cpu_model.to(mp_dtype)
         cpu_inputs = _resolve_inputs(config, dtype=input_dtype, device="cpu")
-        estimate = estimate_saved_tensors_cpu(cpu_model, cpu_inputs, autocast_dtype=mp_dtype)
+        estimate = estimate_saved_tensors_cpu(
+            cpu_model, cpu_inputs, autocast_dtype=mp_dtype, no_flash_attn=config.no_flash_attn
+        )
         backward_bytes = estimate.bytes_used
 
     # 4. Compute memory breakdown and simulate backward peak.

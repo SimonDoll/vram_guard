@@ -623,12 +623,13 @@ class TestProfileNoFlashAttn:
             == default_data["breakdown"]["activations_backward"] + 1024
         )
 
-    def test_no_flash_attn_with_cpu_backward_mode_is_rejected(self, script_runner: ScriptRunner) -> None:
-        """The flag is meaningless with --backward-mode cpu (real kernels decide
-        what is saved) — the combination must error, never silently no-op."""
-        result = self._run_sdpa(script_runner, "--no-flash-attn", "--backward-mode", "cpu")
-        assert result.returncode != 0  # type: ignore[union-attr]
-        assert "no_flash_attn=True requires backward_mode='meta'" in result.stderr  # type: ignore[union-attr]
+    def test_no_flash_attn_with_cpu_backward_mode_succeeds(self, script_runner: ScriptRunner) -> None:
+        """The flag drives the cpu saved-tensor estimator too, so the
+        combination the CLI used to reject now exits 0."""
+        result = self._run_sdpa(script_runner, "--no-flash-attn", "--backward-mode", "cpu", "--format", "json")
+        assert result.returncode == 0  # type: ignore[union-attr]
+        data = json.loads(result.stdout)  # type: ignore[union-attr]
+        assert data["breakdown"]["activations_backward"] > 0
 
 
 class TestProfilePlatformOverhead:

@@ -924,11 +924,12 @@ class TestProfileNoFlashAttn:
         assert conservative.breakdown.activations_backward == default.breakdown.activations_backward + 1024
         assert conservative.breakdown.activations_forward == default.breakdown.activations_forward + 1024
 
-    def test_no_flash_attn_with_cpu_backward_mode_raises(self) -> None:
-        """The flag is meaningless with backward_mode='cpu' (real kernels decide
-        what is saved) — the combination must raise, never silently no-op."""
-        with pytest.raises(ValueError, match="no_flash_attn=True requires backward_mode='meta'"):
-            profile(self._config(no_flash_attn=True, backward_mode="cpu"))
+    def test_no_flash_attn_with_cpu_backward_mode_succeeds(self) -> None:
+        """The flag drives the cpu saved-tensor estimator too, so the
+        combination profile() used to reject now succeeds end-to-end."""
+        report: Report = profile(self._config(no_flash_attn=True, backward_mode="cpu"))
+        assert report.breakdown.activations_backward > 0
+        assert report.formatted_output is not None
 
     def test_cpu_backward_mode_without_flag_succeeds(self) -> None:
         """backward_mode='cpu' without the flag is unaffected."""
