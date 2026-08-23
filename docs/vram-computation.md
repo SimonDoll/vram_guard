@@ -11,6 +11,59 @@ Models are instantiated on `torch.device("meta")`, using near-zero real RAM. Mem
 
 ---
 
+## Dispatch-Level Tracking (ATen)
+
+Both activation paths below are measured by hooking PyTorch's *dispatch* layer
+rather than tracing the model's Python code.
+
+**What ATen is.** ATen is PyTorch's underlying C++ tensor library — the layer at
+which every tensor operation is actually implemented and dispatched. High-level
+Python calls (`x + y`, `torch.matmul`, `F.linear`, `nn.MultiheadAttention`) all
+lower to ATen ops (`add`, `mm`, `softmax`, `bmm`, ...) before a kernel runs.
+`TorchDispatchMode` hooks into PyTorch's dispatcher, so vram_guard observes
+exactly the ops a model executes at runtime — the same granularity as the real
+kernel launch graph — regardless of how the Python code is structured.
+
+This is used in two places:
+
+- **Forward liveness** (`core/trace_liveness.py`): `TraceLivenessTracker`
+  records every ATen op dispatched during the tracked forward and replays the
+  trace to compute exact last-use storage liveness.
+- **Backward saved-tensor estimation** (`core/backward.py`): the
+  `_SdpaRecomputeMarker` dispatches alongside the meta forward to live-mark
+  attention-matrix storages that a fused kernel would recompute, keeping them
+  out of the saved-tensor byte count.
+
+**Why not `torch.fx`?** Versions before 0.3.0 traced the model with the public
+`torch.fx` module and derived liveness from the resulting consumer graph.
+Dispatch-level tracking replaces that approach for three reasons:
+
+- **Fidelity.** FX symbolically traces the Python module structure, not the ops
+  actually dispatched at runtime. Data-dependent control flow, custom
+  `autograd.Function`s, and dynamic shapes either break tracing or force a
+  conservative dynamic fallback — the source of the old "dynamic-fallback
+  upper bound" over-prediction. Dispatch-mode tracking sees every ATen op the
+  forward pass really runs, so storage liveness is exact (true last use,
+  including intra-module frees) with no fallback ceiling.
+- **Granularity.** An FX graph is a static call graph between modules and
+  Python-level calls; it cannot see the intermediate storages allocated and
+  freed *inside* a module's forward, so liveness had to be inferred from
+  consumer edges. ATen dispatch records every intermediate op, so each
+  storage's last use is measured, not inferred.
+- **Robustness.** Symbolic tracing can fail or silently diverge on real models.
+  Dispatch-mode tracking wraps the actual execution and never needs to
+  reconstruct a graph — the trace *is* what ran.
+
+**Private torch APIs.** Both engines rely on underscore-prefixed (private)
+PyTorch modules: `torch.utils._python_dispatch` (`TorchDispatchMode`,
+`_push_mode`, `_pop_mode`) and `torch.utils._pytree` (`tree_map_only`). These
+are not part of PyTorch's public API and may change or move between releases;
+vram_guard pins their behavior with the test suite and isolates all usage in
+`core/trace_liveness.py` / `core/backward.py`, so a compatibility fix stays
+contained to one place.
+
+---
+
 ## Memory Components
 
 `MemoryBreakdown` tracks byte counts across the following components:
@@ -82,7 +135,7 @@ Temporary buffers allocated during the optimizer update step:
 
 ### Activations (Forward)
 
-Measured by `TraceLivenessTracker` (`TorchDispatchMode`), which intercepts every ATen operation and computes exact last-use storage liveness.
+Measured by `TraceLivenessTracker`, which intercepts every ATen operation (see [Dispatch-Level Tracking (ATen)](#dispatch-level-tracking-aten)) and computes exact last-use storage liveness.
 
 - **Peak Coexistence**: Measures the maximum simultaneous live storage during forward execution.
 - **Storage Aliasing**: Views (`view`, `transpose`, `expand`, `as_strided`, slices) sharing storage are counted once at maximum observed size and freed on final use.
@@ -106,7 +159,7 @@ Saved tensors retained by autograd for gradient computation:
 
 - Deduplicated by storage identity (`id(t.untyped_storage())`).
 - Parameters and persistent buffers are excluded (counted under static memory).
-- Measured via autograd hooks (`backward_mode="cpu"`) or estimated analytically (`backward_mode="meta"`).
+- Measured via autograd hooks (`backward_mode="cpu"`) or estimated analytically (`backward_mode="meta"`); the meta path runs the `_SdpaRecomputeMarker` dispatch mode (see [Dispatch-Level Tracking (ATen)](#dispatch-level-tracking-aten)) to exclude attention matrices a fused kernel recomputes.
 
 ### Backward Peak
 

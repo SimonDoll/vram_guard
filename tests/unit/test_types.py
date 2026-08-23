@@ -23,7 +23,7 @@ class TestMemoryBreakdown:
         )
         assert bd.total == 100 + 100 + 200 + 50 + 25 + 10
 
-    def test_peak_estimate_uses_forward_peak_when_larger(self) -> None:
+    def test_peak_estimate_uses_forward_phase_peak_when_larger(self) -> None:
         bd = MemoryBreakdown(
             parameters=100,
             gradients=100,
@@ -161,10 +161,11 @@ class TestMemoryBreakdown:
         assert bd.peak_estimate == expected
 
     def test_peak_estimate_prefers_backward_peak_over_larger_naive_sum(self) -> None:
-        # The DETR case: the naive activations_forward + activations_backward
-        # sum (2661 MB in the DETR demo) is a cumulative saved-tensor total, not
-        # a peak — the liveness-simulated backward_peak (557 MB) is the accurate
-        # backward-phase resident set and must win even though it is smaller.
+        # An attention-heavy fp32 transformer at b8@800² input: the naive
+        # activations_forward + activations_backward sum (2661 MB) is a
+        # cumulative saved-tensor total, not a peak — the liveness-simulated
+        # backward_peak (557 MB) is the accurate backward-phase resident set
+        # and must win even though it is smaller.
         bd = MemoryBreakdown(
             parameters=158,
             gradients=158,

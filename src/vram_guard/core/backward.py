@@ -23,21 +23,28 @@ from torch.utils._pytree import tree_map_only
 from torch.utils.hooks import RemovableHandle
 
 from vram_guard.core._util import iter_output_tensors, run_forward, storage_key, tensor_bytes
-from vram_guard.core.sdpa import sdpa_op_recompute
+from vram_guard.core.sdpa import _MAX_FUSED_WINDOW_OPS, is_window_shape, sdpa_op_recompute
 
 
 class _SdpaRecomputeMarker(TorchDispatchMode):
     """Live-mark SDPA attention-matrix storages for the saved-tensor estimate.
 
     On the meta device an SDPA call decomposes into the math primitives
-    (bmm / ``_safe_softmax`` / bmm).  The ``_safe_softmax`` op is the
-    SDPA-math signature: its input (the qk^T product) and output (the
-    ``[B,H,N,N]`` attention-probability matrix) are exactly what a flash /
-    mem-efficient kernel recomputes in backward.  Input storages are marked
-    before the op runs (the qk save fires inside its dispatch); output
-    storages are marked after (the matrix save fires when the following bmm
-    dispatches).  ``no_flash_attn=True`` disables the marking so the matrix
-    is counted (the pre-fix behavior).
+    (bmm / ``_safe_softmax`` / bmm); the ``_safe_softmax`` input (the qk^T
+    product) and output (the ``[B,H,N,N]`` probability matrix) are exactly
+    what a flash / mem-efficient kernel recomputes in backward.  Input
+    storages are marked before the op runs (the qk save fires inside its
+    dispatch); output storages are marked after (the matrix save fires when
+    the following bmm dispatches).  ``no_flash_attn=True`` disables the
+    marking so the matrix is counted.
+
+    With attention dropout the decomposition also materializes a mask and
+    out-of-place dropped probs — saved by MulBackward/BmmBackward yet never
+    kept by a fused kernel (RNG recomputation).  After a marked softmax the
+    marker therefore keeps a mini window open on the matrix geometry and
+    marks every ``[.., q, k]``-shaped output until the attn@V matmul (first
+    non-matching consumer of a marked storage) closes it, bounded by the
+    same op cap as the forward fusion windows.
     """
 
     def __init__(self, no_flash_attn: bool) -> None:
@@ -50,16 +57,18 @@ class _SdpaRecomputeMarker(TorchDispatchMode):
         # could otherwise collide with a marked id and be wrongly dropped from
         # the saved-tensor count. Mirrors the tracker's ``_live_refs`` pattern.
         self._pinned: list[torch.Tensor] = []
+        self._window: tuple[int, int] | None = None  # (q, k) of the open SDPA window
+        self._count = 0
 
     def __torch_dispatch__(
         self, func: Any, types: tuple[type, ...], args: tuple[Any, ...] = (), kwargs: dict[str, Any] | None = None
     ) -> Any:
         kwargs = kwargs or {}
         base_name = func.__name__.split(".", 1)[0]
-        # The marker runs only inside estimate_saved_tensors_meta (meta path),
-        # where SDPA always decomposes into the math primitives, so only
-        # ``_safe_softmax`` ever matches here. Guard explicitly to keep the
-        # fused-kernel ops (_scaled_dot_product*) from widening the marking.
+        # Only the SDPA math decomposition fires ``_safe_softmax`` (the meta
+        # device always decomposes; real devices do under the math backend),
+        # so guard explicitly to keep the fused-kernel ops
+        # (_scaled_dot_product*) from widening the marking.
         active = base_name == "_safe_softmax" and sdpa_op_recompute(base_name, args, self.no_flash_attn)
         if active:
             for arg in args:
@@ -68,10 +77,40 @@ class _SdpaRecomputeMarker(TorchDispatchMode):
                     self._pinned.append(arg)
         result = func(*args, **kwargs)
         if active:
+            first = None
             for tensor in iter_output_tensors(result):
                 self.recompute_storages.add(storage_key(tensor))
                 self._pinned.append(tensor)
+                if first is None:
+                    first = tensor
+            if not self.no_flash_attn and first is not None and first.dim() >= 2:
+                self._window = (int(first.shape[-2]), int(first.shape[-1]))
+                self._count = 0
+        elif self._window is not None:
+            self._track_window_op(args, result)
         return result
+
+    def _track_window_op(self, args: tuple[Any, ...], result: Any) -> None:
+        """Mark dropout-artifact storages produced inside the open window."""
+        if self._window is None:
+            return
+        q, k = self._window
+        outputs = list(iter_output_tensors(result))
+        if outputs and not all(is_window_shape(t, q, k) for t in outputs):
+            consumes_marked = any(
+                isinstance(a, torch.Tensor) and storage_key(a) in self.recompute_storages for a in args
+            )
+            if consumes_marked:
+                self._window = None  # attn@V matmul closed the window
+            return
+        for tensor in outputs:
+            key = storage_key(tensor)
+            if key not in self.recompute_storages:
+                self.recompute_storages.add(key)
+                self._pinned.append(tensor)
+        self._count += 1
+        if self._count > _MAX_FUSED_WINDOW_OPS:
+            self._window = None
 
 
 class _SavedTensorCollector:
@@ -230,7 +269,7 @@ def estimate_saved_tensors_meta(
 
 
 def estimate_saved_tensors_cpu(
-    model: nn.Module, inputs: Any, autocast_dtype: torch.dtype | None = None
+    model: nn.Module, inputs: Any, autocast_dtype: torch.dtype | None = None, no_flash_attn: bool = False
 ) -> SavedTensorEstimate:
     """Measure saved-tensor memory by running a real forward+backward on CPU.
 
@@ -243,6 +282,15 @@ def estimate_saved_tensors_cpu(
     op runs (a forward-hook stack), so ``per_layer`` holds the deduplicated
     saved bytes per consuming module in forward execution order.
 
+    SDPA recompute awareness: the prediction target is a modern GPU running
+    a fused flash / mem-efficient attention kernel, which recomputes the
+    attention matrix in backward instead of keeping it alive. By default
+    (*no_flash_attn* False), storages produced by the SDPA math decomposition
+    (the ``_safe_softmax`` input/output) are excluded from the saved-tensor
+    count; on real devices those ops only fire when the model forces the math
+    backend (e.g. ``sdpa_kernel(SDPBackend.MATH)``). Pass *no_flash_attn*
+    True to count them (conservative math-path semantics).
+
     Args:
         model: A model with real CPU tensors.
         inputs: Reconstructed inputs with real CPU tensors and
@@ -252,13 +300,17 @@ def estimate_saved_tensors_cpu(
             so an fp32 model can consume fp32 inputs at the mp dtype (native
             AMP). The backward pass stays outside autocast; saved-tensor
             packing is unaffected.
+        no_flash_attn: When True, count the SDPA attention matrix as saved
+            (math-path semantics); when False (default), model flash /
+            mem-efficient kernels that recompute it.
 
     Returns:
         A :class:`SavedTensorEstimate` with the measured CPU value.
     """
     model = model.to("cpu").train()
     grad_inputs = _to_cpu(_require_grad(inputs))
-    collector = _SavedTensorCollector(model)
+    sdpa_marker = _SdpaRecomputeMarker(no_flash_attn)
+    collector = _SavedTensorCollector(model, sdpa_recompute_storages=sdpa_marker.recompute_storages)
     # Detached refs pin the saved storages for the whole collection window so
     # their ids cannot be recycled mid-forward (see _util.storage_key's
     # identity contract); the collector's dedup keys stay valid while they live.
@@ -274,7 +326,7 @@ def estimate_saved_tensors_cpu(
         return tensor
 
     try:
-        with torch.autograd.graph.saved_tensors_hooks(pack_hook, unpack_hook):
+        with torch.autograd.graph.saved_tensors_hooks(pack_hook, unpack_hook), sdpa_marker:
             if autocast_dtype is not None:
                 with torch.autocast(device_type="cpu", dtype=autocast_dtype):
                     output = run_forward(model, grad_inputs)

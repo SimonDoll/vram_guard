@@ -1,9 +1,12 @@
 """Contract tests for :mod:`vram_guard.core.trace_liveness.TraceLivenessTracker`.
 
-RED tests: the module does not exist yet, so this file fails at import with
-``ImportError``. These tests define the exact public API and the conservative
-storage-liveness behavior the dispatch-based engine (a later task) must
-satisfy. Do NOT implement the tracker here — only lock the contract.
+Covers the core storage-liveness contract: storage identity, last-use
+semantics, alias/view dedup, per-layer attribution, conservative fallback for
+uncertain ops, saved-tensor pinning, lifecycle (attach/detach/reset/
+finalize), and the checkpoint API surface. Model fixtures live in
+:mod:`tests.unit.core._trace_models`. SDPA recompute and pseudo-fusion
+behavior is covered by ``test_trace_liveness_sdpa.py``; gradient-
+checkpointing scope handling by ``test_trace_liveness_checkpoint.py``.
 
 The tracker is a ``torch.utils._python_dispatch.TorchDispatchMode``-based
 storage-liveness engine. The contract it must satisfy:
@@ -43,257 +46,29 @@ and allocator-independent.
 
 from __future__ import annotations
 
-import math
-
 import pytest
 import torch
 import torch.nn as nn
-import torch.nn.functional as F
-from torch.nn.attention import SDPBackend, sdpa_kernel
 
 from tests._fixtures import build_simple_model
+from tests.unit.core._trace_models import (
+    _BoomModel,
+    _BufferModel,
+    _CustomOpModel,
+    _DiamondModel,
+    _DictOutputModel,
+    _ExpandModule,
+    _InPlaceModel,
+    _ResidualOutputModel,
+    _ResidualShortcutModel,
+    _SharedModuleModel,
+    _SliceViewModule,
+    _TransposeModule,
+    _ViewModule,
+    _ZeroSizeModel,
+)
 from vram_guard.core._util import tensor_bytes
 from vram_guard.core.trace_liveness import TraceLivenessTracker
-
-# ---------------------------------------------------------------------------
-# Local models — residual / fan-out / alias / in-place / checkpoint scenarios
-# ---------------------------------------------------------------------------
-
-
-class _ViewModule(nn.Module):
-    """Leaf module returning a view of its input (same underlying storage)."""
-
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return x.view(x.size(0), -1)
-
-
-class _TransposeModule(nn.Module):
-    """Leaf module returning a transposed view of its input (same storage)."""
-
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return x.transpose(0, 1)
-
-
-class _ExpandModule(nn.Module):
-    """Leaf module returning an expanded view of its input (same storage)."""
-
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return x[:, :1].expand(x.size(0), x.size(1))
-
-
-class _SliceViewModule(nn.Module):
-    """Leaf module returning a slice view of its input (same storage)."""
-
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return x[:, :50]
-
-
-class _DiamondModel(nn.Module):
-    """Fan-out: one shared linear feeds two branches (diamond topology)."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.shared = nn.Linear(10, 20)
-        self.branch_a = nn.Linear(20, 5)
-        self.branch_b = nn.Linear(20, 5)
-
-    def forward(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        h = self.shared(x)
-        return self.branch_a(h), self.branch_b(h)
-
-
-class _ResidualShortcutModel(nn.Module):
-    """Two stacked residual blocks; each block input feeds a shortcut ``+``.
-
-    Mirrors the DETR/ResNet bottleneck. The old hook engine retained every
-    block input to the end of the forward (2048 B); the true steady-state
-    peak is 1536 B. This is the headline regression the dispatch engine must
-    fix.
-    """
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.stem = nn.Linear(10, 64)
-        self.b1_conv1 = nn.Linear(64, 64)
-        self.b1_relu = nn.ReLU()
-        self.b1_conv2 = nn.Linear(64, 64)
-        self.b2_conv1 = nn.Linear(64, 64)
-        self.b2_relu = nn.ReLU()
-        self.b2_conv2 = nn.Linear(64, 64)
-        self.head = nn.Linear(64, 10)
-
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        h = self.stem(x)
-        r = self.b1_conv2(self.b1_relu(self.b1_conv1(h)))
-        h = r + h
-        r = self.b2_conv2(self.b2_relu(self.b2_conv1(h)))
-        h = r + h
-        return self.head(h)
-
-
-class _InPlaceModel(nn.Module):
-    """Linear followed by an in-place ReLU (mutates the linear output)."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.linear = nn.Linear(10, 20)
-        self.relu = nn.ReLU(inplace=True)
-
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return self.relu(self.linear(x))
-
-
-class _ResidualOutputModel(nn.Module):
-    """Returns ``(x, h)``: the input passthrough and a computed tensor."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.linear = nn.Linear(10, 20)
-
-    def forward(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        h = self.linear(x)
-        return x, h
-
-
-class _DictOutputModel(nn.Module):
-    """Returns a dict of tensors (HF-style output)."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.head = nn.Linear(10, 3)
-
-    def forward(self, x: torch.Tensor) -> dict[str, torch.Tensor]:
-        return {"logits": self.head(x)}
-
-
-class _BufferModel(nn.Module):
-    """Linear whose output is added to a registered buffer."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.linear = nn.Linear(10, 20)
-        self.register_buffer("running", torch.zeros(20))
-
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return self.linear(x) + self.running
-
-
-class _SharedModuleModel(nn.Module):
-    """A single shared Linear invoked twice in one forward."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.shared = nn.Linear(20, 20)
-        self.head = nn.Linear(20, 5)
-
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        h1 = self.shared(x)
-        h2 = self.shared(h1)
-        return self.head(h2)
-
-
-class _NoInitLinear(nn.Linear):
-    """Linear whose ``reset_parameters`` is a no-op.
-
-    Avoids torch's ``kaiming_uniform_`` warning ("Initializing zero-element
-    tensors is a no-op") on the empty weight of a zero-output-size Linear.
-    """
-
-    def reset_parameters(self) -> None:
-        pass
-
-
-class _ZeroSizeModel(nn.Module):
-    """Linear with zero output features (produces a zero-sized tensor)."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.linear = _NoInitLinear(10, 0)
-
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return self.linear(x)
-
-
-class _BoomModel(nn.Module):
-    """Forward raises after producing a large activation."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.linear = nn.Linear(10, 1000)
-
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        self.linear(x)
-        raise RuntimeError("boom")
-
-
-class _CustomFn(torch.autograd.Function):
-    """A custom autograd Function — an uncertain dispatch boundary."""
-
-    @staticmethod
-    def forward(ctx: object, x: torch.Tensor) -> torch.Tensor:
-        return x * 2
-
-    @staticmethod
-    def backward(ctx: object, *grad_outputs: torch.Tensor) -> torch.Tensor:
-        return grad_outputs[0]
-
-
-class _CustomOpModel(nn.Module):
-    """Linear followed by a custom autograd Function."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.linear = nn.Linear(10, 20)
-
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return _CustomFn.apply(self.linear(x))
-
-
-class _SdpaAttentionModel(nn.Module):
-    """One projection to stacked q/k/v, then a single SDPA call.
-
-    Fixture dims B=2, H=2, N=8, D=16 (fp32): the attention matrix
-    [2,2,8,8] is 256 elements = 1024 B — a unique byte value against the
-    2048-B q/k/v views and the 6144-B qkv projection output, so any
-    recompute-vs-saved delta of exactly 1024 B identifies the matrix.
-    """
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.proj = nn.Linear(16, 96)  # stacked q,k,v: B*N*H*D*3
-
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        Bn, Nn, _ = x.shape
-        qkv = self.proj(x)  # (2,8,96) = 6144 B
-        q, k, v = qkv.chunk(3, dim=-1)  # views of the qkv storage
-        q = q.view(Bn, Nn, 2, 16).transpose(1, 2)  # (2,2,8,16) views
-        k = k.view(Bn, Nn, 2, 16).transpose(1, 2)
-        v = v.view(Bn, Nn, 2, 16).transpose(1, 2)
-        return F.scaled_dot_product_attention(q, k, v)  # (2,2,8,16) = 2048 B
-
-
-class _ManualAttentionModel(nn.Module):
-    """Same projection, but attention written as matmul + softmax (HF ViT style).
-
-    The manual path never dispatches an SDPA op, so the [B,H,N,N] matrix is
-    genuinely saved on GPU and must always be counted.
-    """
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.proj = nn.Linear(16, 96)
-
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        Bn, Nn, _ = x.shape
-        qkv = self.proj(x)
-        q, k, v = qkv.chunk(3, dim=-1)
-        q = q.view(Bn, Nn, 2, 16).transpose(1, 2)
-        k = k.view(Bn, Nn, 2, 16).transpose(1, 2)
-        v = v.view(Bn, Nn, 2, 16).transpose(1, 2)
-        qk = torch.matmul(q, k.transpose(-2, -1)) / math.sqrt(16)
-        attn = torch.softmax(qk, dim=-1)
-        return torch.matmul(attn, v)
-
 
 # ---------------------------------------------------------------------------
 # Lifecycle — construction, attach/detach, reset, finalize
@@ -809,178 +584,4 @@ def test_mark_checkpointed_and_checkpointed_modules() -> None:
     assert tracker.checkpointed_modules == ()
     tracker.mark_checkpointed(model[1])  # the ReLU
     assert tracker.checkpointed_modules == ("1",)
-    tracker.detach()
-
-
-# ---------------------------------------------------------------------------
-# 15. SDPA recompute accounting — attention matrix saved vs recomputed
-# ---------------------------------------------------------------------------
-#
-# Real GPU flash/mem-efficient kernels recompute the [B,H,N,N] attention
-# matrix in backward; the math path saves it. The tracker must model SDPA
-# as recomputed by default (the no-GPU modern-GPU assumption), keep counting
-# it when the math path applies or `no_flash_attn=True` is set, and never
-# classify manual attention (matmul + softmax) as SDPA.
-#
-# Backends exercised (CPU):
-# - meta: the SDPA kernel cannot be probed; the op decomposes into the math
-#   primitives (bmm / _safe_softmax / ...) which save the matrix. The
-#   contract is the no-GPU modern-GPU default: recompute.
-# - real CPU: the default kernel is `_scaled_dot_product_flash_attention_for_cpu`
-#   (recomputes the matrix); `sdpa_kernel(SDPBackend.MATH)` forces the math
-#   decomposition, which saves it. This is the observable math-vs-kernel
-#   distinction on CPU.
-#
-# Saved set on the math path (both modules, fp32): x (1024 B) + the q/k/v
-# bmm copies (2048 B each) + the attention matrix (1024 B) = 8192 B. Under
-# recompute the matrix drops out: 7168 B. The matrix is exactly 1024 B, so
-# every assertion below pins it by an exact byte count.
-
-
-def test_sdpa_recompute_meta_default_excludes_attention_matrix() -> None:
-    """SDPA on meta with the default (recompute) assumption: matrix NOT saved.
-
-    On meta the kernel cannot be probed, so the no-GPU modern-GPU default
-    assumes flash/mem-efficient eligibility: the [B,H,N,N] attention-
-    probability output is modeled as recomputed, not saved. The math
-    decomposition meta actually runs saves it (1024 B) — that is the DETR
-    over-count this contract removes.
-
-    Recompute saved set: x (1024) + q/k/v copies (2048 x 3) = 7168 B. The
-    peak adds the qkv projection (6144) and the scaled q/k^T copies
-    (2048 x 2) = 17408 B. The current tracker has no SDPA awareness and
-    pins the matrix too: 18432 B (RED).
-    """
-    model = _SdpaAttentionModel().to("meta")
-    tracker = TraceLivenessTracker()
-    tracker.attach(model)
-
-    x = torch.empty(2, 8, 16, device="meta", requires_grad=True)
-    with tracker.saved_tensors_context():
-        model(x)
-
-    assert tracker.get_activation_memory() == 17408
-    # Recompute only removes the matrix from the saved set; the peak never
-    # drops below the true saved set (7168 B without the matrix).
-    assert tracker.get_activation_memory() >= 7168
-    tracker.detach()
-
-
-def test_sdpa_math_path_forced_counts_attention_matrix() -> None:
-    """Forcing the math path (real CPU) keeps the matrix counted.
-
-    the CPU default SDPA kernel is
-    ``_scaled_dot_product_flash_attention_for_cpu`` (recomputes the matrix);
-    ``sdpa_kernel(SDPBackend.MATH)`` forces the math decomposition — the
-    same path meta runs — which saves the [B,H,N,N] matrix (1024 B).
-    Recompute must apply only to kernel paths / the no-GPU default, never
-    to an explicit math path: peak = 18432 B (saved 8192 incl. the matrix).
-    """
-    model = _SdpaAttentionModel().to("cpu")
-    tracker = TraceLivenessTracker()
-    tracker.attach(model)
-
-    x = torch.empty(2, 8, 16, device="cpu", requires_grad=True)
-    with tracker.saved_tensors_context():
-        with sdpa_kernel(SDPBackend.MATH):
-            model(x)
-
-    assert tracker.get_activation_memory() == 18432
-    tracker.detach()
-
-
-def test_manual_attention_always_counts_attention_matrix() -> None:
-    """Manual attention (matmul + softmax) is never classified as SDPA.
-
-    HF ViT-style attention saves the [B,H,N,N] matrix (1024 B) — it is
-    genuinely saved on GPU. Peak = 16384 B: the saved set (8192 incl. the
-    matrix) plus the qkv projection (6144) and the transient qk/attn
-    matrices (1024 x 2) at the peak boundary. The recompute marker must
-    stay False: no SDPA op ran.
-    """
-    model = _ManualAttentionModel().to("meta")
-    tracker = TraceLivenessTracker()
-    tracker.attach(model)
-
-    x = torch.empty(2, 8, 16, device="meta", requires_grad=True)
-    with tracker.saved_tensors_context():
-        model(x)
-
-    assert tracker.get_activation_memory() == 16384
-    assert tracker.used_sdpa_recompute is False
-    tracker.detach()
-
-
-def test_sdpa_trace_records_recompute_marker_and_note() -> None:
-    """The trace records an SDPA marker and a recompute note.
-
-    When an SDPA op runs in recompute mode the tracker must surface
-    ``used_sdpa_recompute`` and a note naming the assumption (the
-    ``_scaled_dot_product_attention*`` op family), so reports can tell the
-    user the matrix was modeled as recomputed rather than saved.
-    """
-    model = _SdpaAttentionModel().to("meta")
-    tracker = TraceLivenessTracker()
-    tracker.attach(model)
-
-    x = torch.empty(2, 8, 16, device="meta", requires_grad=True)
-    with tracker.saved_tensors_context():
-        model(x)
-
-    assert tracker.used_sdpa_recompute is True
-    assert any("scaled_dot_product_attention" in note for note in tracker.sdpa_notes)
-    tracker.detach()
-
-
-def test_no_flash_attn_restores_full_counting() -> None:
-    """no_flash_attn=True forces the conservative count-everything behavior.
-
-    The flag restores the pre-fix numbers exactly: the matrix is saved
-    again and the peak returns to 18432 B (the current tracker's value),
-    with the recompute marker off.
-    """
-    model = _SdpaAttentionModel().to("meta")
-    tracker = TraceLivenessTracker(no_flash_attn=True)
-    tracker.attach(model)
-
-    x = torch.empty(2, 8, 16, device="meta", requires_grad=True)
-    with tracker.saved_tensors_context():
-        model(x)
-
-    assert tracker.get_activation_memory() == 18432
-    assert tracker.used_sdpa_recompute is False
-    tracker.detach()
-
-
-@pytest.mark.parametrize(
-    ("model_cls", "device", "backend", "no_flash_attn"),
-    [
-        (_ManualAttentionModel, "meta", None, False),
-        (_SdpaAttentionModel, "cpu", SDPBackend.MATH, False),
-        (_SdpaAttentionModel, "meta", None, True),
-    ],
-)
-def test_peak_never_below_true_saved_set_when_recompute_inapplicable(
-    model_cls: type[nn.Module], device: str, backend: SDPBackend | None, no_flash_attn: bool
-) -> None:
-    """Recompute-inapplicable paths never drop below the true saved set.
-
-    The true saved set is 8192 B: x (1024) + q/k/v bmm copies (2048 x 3) +
-    the [B,H,N,N] matrix (1024). Manual attention, the forced math path,
-    and no_flash_attn=True must all keep the matrix counted — the peak
-    must never fall below 8192 B.
-    """
-    model = model_cls().to(device)
-    tracker = TraceLivenessTracker(no_flash_attn=no_flash_attn)
-    tracker.attach(model)
-
-    x = torch.empty(2, 8, 16, device=device, requires_grad=True)
-    with tracker.saved_tensors_context():
-        if backend is not None:
-            with sdpa_kernel(backend):
-                model(x)
-        else:
-            model(x)
-
-    assert tracker.get_activation_memory() >= 8192
     tracker.detach()

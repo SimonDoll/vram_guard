@@ -53,34 +53,6 @@ def validate_output_format(fmt: str) -> str:
     return normalized
 
 
-def validate_no_flash_attn(no_flash_attn: bool, backward_mode: str) -> None:
-    """Validate the ``no_flash_attn`` flag against the backward mode.
-
-    The flag forces conservative math-path SDPA accounting (the
-    ``[B,H,N,N]`` attention matrix counted as saved). It is only meaningful
-    with ``backward_mode="meta"``, where the flash/mem-efficient kernel
-    decision is assumed rather than observed: ``no_flash_attn=True`` restores
-    the pre-fix count-everything behavior. With ``backward_mode="cpu"`` the
-    estimate runs real kernels that decide for themselves, so the flag would
-    be silently ignored — reject the combination instead.
-
-    Args:
-        no_flash_attn: The flag value from :class:`ProfileConfig`.
-        backward_mode: The (already validated) backward-mode string.
-
-    Raises:
-        ValueError: If *no_flash_attn* is True while *backward_mode* is
-            ``"cpu"``.
-    """
-    if no_flash_attn and backward_mode == "cpu":
-        raise ValueError(
-            "no_flash_attn=True requires backward_mode='meta': the flag forces the "
-            "conservative math-path SDPA accounting, which only applies to the meta "
-            "saved-tensor estimate; backward_mode='cpu' runs real kernels that decide "
-            "for themselves."
-        )
-
-
 def validate_platform_overhead(platform_overhead_bytes: int) -> None:
     """Validate the platform-overhead padding byte count.
 
@@ -105,6 +77,5 @@ __all__ = [
     "VALID_BACKWARD_MODES",
     "validate_output_format",
     "validate_backward_mode",
-    "validate_no_flash_attn",
     "validate_platform_overhead",
 ]
