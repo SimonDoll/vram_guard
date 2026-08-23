@@ -5,20 +5,18 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
-
-### Added
-
-- SDPA fused-kernel accounting applied end-to-end (forward liveness pseudo-fusion + cpu-mode saved tensors); `--no-flash-attn` remains the conservative escape hatch.
-
 ## [0.3.0] - 2026-08-21
 
-**Clean-break rewrite of activation liveness.** Replaces the FX consumer graph
-and `ActivationTracker` with a lean `TraceLivenessTracker` — a
+**Clean-break rewrite of activation liveness with fused-kernel-aware forward
+accounting.** Replaces the FX consumer graph and `ActivationTracker` with a
+lean `TraceLivenessTracker` — a
 `torch.utils._python_dispatch.TorchDispatchMode` that records every dispatched
 ATen op and computes exact last-use storage liveness, including intra-module
 frees. This removes the FX dynamic-fallback upper bound and materially tightens
-the forward-activation estimate on real models.
+the forward-activation estimate on real models. On attention-heavy models, the
+SDPA math decomposition's phantom `[B,H,N,N]` intermediates are pseudo-fused
+into the real kernel's footprint, closing a +16% forward-peak over-prediction
+gap on DETR-scale configs.
 
 ### Added
 
@@ -29,6 +27,20 @@ the forward-activation estimate on real models.
   mutation, or custom ops never silently lower the estimate; affected storages
   are retained conservatively and the report notes it (no `used_fallback`
   dynamic-fallback note).
+- **SDPA forward pseudo-fusion** — the `_safe_softmax` window (score chain,
+  softmax, attn@V matmul) collapses into ONE synthetic record whose live
+  footprint is the q/k/v projections plus attn_output, matching what a fused
+  flash / mem-efficient kernel actually allocates. Any unexpected shape, order,
+  or scope change aborts the window and flushes suppressed records back
+  verbatim, so the tracker can never under-predict because of this feature.
+- **Rectangular attention windows** — fusion keys on `(q, k)` pairs, so decoder
+  cross-attention (`Nq ≠ Nk`) fuses exactly like self-attention.
+- **Fused-kernel policy end-to-end** — the existing `--no-flash-attn` flag is
+  the whole policy surface and now also drives cpu-mode saved-tensor estimation
+  (the meta-only validator restriction was removed). Under the default
+  fused-kernel assumption the recompute marker excludes the attention matrix
+  and its dropout artifacts (real kernels keep only RNG state); manual,
+  non-SDPA dropout stays counted.
 
 ### Removed
 
@@ -38,8 +50,19 @@ the forward-activation estimate on real models.
 
 ### Changed
 
-- `docs/vram-computation.md` documents the dispatch-level liveness model.
+- `docs/vram-computation.md` documents the dispatch-level liveness model;
+  `core/trace_liveness.py` and `core/sdpa.py` docstrings document the forward
+  SDPA pseudo-fusion and cpu-mode fused-kernel policy.
 - Version bumped to 0.3.0 (clean break).
+
+### Fixed
+
+- **Forward-peak over-prediction on attention-heavy models** — the realistic
+  peak for a DETR-scale fp32 config (batch 8 @ 800²) lands within ~2.6% of the
+  measured GPU peak (was +16.0%), with `--no-flash-attn` restoring byte-identical
+  pre-change accounting as an escape hatch.
+- **Dropout-bearing SDPA windows** close instead of aborting to conservative
+  per-op counting; dropout artifacts are excluded from saved-tensor estimates.
 
 ## [0.2.0] - 2026-08-20
 
