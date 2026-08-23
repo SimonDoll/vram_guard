@@ -4,6 +4,16 @@ A :class:`torch.utils._python_dispatch.TorchDispatchMode`-based engine that
 records every ATen operation dispatched during a forward pass and replays the
 trace post-hoc to compute the *exact* last-use liveness of each tensor storage.
 
+Private torch APIs
+------------------
+The tracker (and the backward estimator in :mod:`vram_guard.core.backward`)
+rely on underscore-prefixed, private PyTorch modules —
+``torch.utils._python_dispatch`` (``TorchDispatchMode``, ``_push_mode``,
+``_pop_mode``) and ``torch.utils._pytree`` (``tree_map_only``). These are not
+part of torch's public API and may change or move between releases; the test
+suite pins their behavior and all usage is isolated in this module and
+``core/backward.py``.
+
 Design
 ------
 A storage is live from the op that produces it until the op that consumes it
