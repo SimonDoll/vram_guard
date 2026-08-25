@@ -46,6 +46,12 @@ gap on DETR-scale configs.
   `.devcontainer/gpu-amd/devcontainer.json` (`/dev/kfd` + `/dev/dri` with
   `video`/`render` groups, `uv sync --extra gpu_amd`), alongside the CPU
   variant at `.devcontainer/cpu/devcontainer.json`.
+- **Tag-driven release pipeline** — `.github/workflows/release.yml` cuts a
+  GitHub release on every `v*` tag push: it re-runs the full CI gate suite,
+  builds the wheel and sdist via uv, extracts the matching Keep-a-Changelog
+  section as the release body (failing when the entry is missing), and
+  attaches both artifacts so the package installs straight from a release
+  URL. The newest published release is GitHub's auto-flagged "Latest".
 
 ### Removed
 
