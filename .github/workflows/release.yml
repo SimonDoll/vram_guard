@@ -1,0 +1,101 @@
+name: Release
+
+# Releases are cut by pushing a tag named after the pyproject.toml version:
+#
+#   git tag v0.4.0 && git push origin v0.4.0
+#
+# The workflow re-runs the full CI gate suite, builds the wheel + sdist,
+# extracts the matching `## [X.Y.Z]` section from CHANGELOG.md as the release
+# body (failing if the entry is missing), and publishes a GitHub release with
+# the artifacts attached. Install straight from a release URL:
+#
+#   uv pip install 'vram_guard[cpu] @ https://github.com/SimonDoll/vram_guard/releases/download/v0.3.0/vram_guard-0.3.0-py3-none-any.whl'
+#
+# "Latest" needs no bookkeeping: GitHub automatically flags the newest
+# published non-prerelease release as Latest, which is always the one this
+# workflow just cut.
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7.0.1
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.0.0
+        with:
+          enable-cache: true
+
+      # Fail fast — before installing anything — when the tag does not match
+      # the version in the tagged tree.
+      - name: Verify tag matches pyproject version
+        run: |
+          PYPROJECT_VERSION="$(python3 -c "import tomllib; print(tomllib.load(open('pyproject.toml', 'rb'))['project']['version'])")"
+          TAG_VERSION="${GITHUB_REF_NAME#v}"
+          if [ "${PYPROJECT_VERSION}" != "${TAG_VERSION}" ]; then
+            echo "::error::Tag ${GITHUB_REF_NAME} does not match pyproject.toml version ${PYPROJECT_VERSION} at this commit."
+            exit 1
+          fi
+          echo "Releasing vram_guard ${PYPROJECT_VERSION}"
+
+      - name: Install dependencies
+        run: uv sync --frozen --extra cpu
+
+      - name: Run ruff check
+        run: uv run ruff check .
+
+      - name: Run ruff format check
+        run: uv run ruff format . --check
+
+      - name: Run pyright
+        run: uv run pyright
+
+      - name: Run tests
+        run: uv run pytest tests/unit tests/integration tests/cli
+
+      - name: Build wheel and sdist
+        run: uv build
+
+      # Keep a Changelog layout: the section body spans from the `## [X.Y.Z]`
+      # header up to the next `## [` header (or EOF). The changelog is read
+      # from the tagged checkout, so an entry must exist at the tagged commit.
+      - name: Extract changelog section for this version
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          NOTES_FILE="${RUNNER_TEMP}/release_notes.md"
+          awk -v header="## [${VERSION}]" \
+            'index($0, header) == 1 { found = 1; next }
+             found && /^## \[/ { exit }
+             found { print }' CHANGELOG.md > "${NOTES_FILE}"
+          # Trim leading blank lines left over from the markdown layout, then
+          # normalize trailing newlines to exactly one.
+          sed -i '/./,$!d' "${NOTES_FILE}"
+          printf '%s\n' "$(cat "${NOTES_FILE}")" > "${NOTES_FILE}"
+          if [ ! -s "${NOTES_FILE}" ] || ! grep -q '[^[:space:]]' "${NOTES_FILE}"; then
+            echo "::error::CHANGELOG.md has no '## [${VERSION}]' section. Add the release notes before tagging."
+            exit 1
+          fi
+          echo "--- Release notes ---"
+          cat "${NOTES_FILE}"
+
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" \
+            --title "vram_guard ${GITHUB_REF_NAME}" \
+            --notes-file "${RUNNER_TEMP}/release_notes.md" \
+            dist/*
