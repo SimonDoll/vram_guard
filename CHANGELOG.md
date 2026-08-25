@@ -5,8 +5,7 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.3.0] - 2026-08-21
-
+## [0.3.0] - 2026-08-25
 **Clean-break rewrite of activation liveness with fused-kernel-aware forward
 accounting.** Replaces the FX consumer graph and `ActivationTracker` with a
 lean `TraceLivenessTracker` — a
@@ -42,6 +41,12 @@ gap on DETR-scale configs.
   and its dropout artifacts (real kernels keep only RNG state); manual,
   non-SDPA dropout stays counted.
 
+- **GPU devcontainer variants** — `.devcontainer/gpu-nvidia/devcontainer.json`
+  (`--gpus=all`, `uv sync --extra gpu_nvidia`) and
+  `.devcontainer/gpu-amd/devcontainer.json` (`/dev/kfd` + `/dev/dri` with
+  `video`/`render` groups, `uv sync --extra gpu_amd`), alongside the CPU
+  variant at `.devcontainer/cpu/devcontainer.json`.
+
 ### Removed
 
 - `src/vram_guard/core/dag.py`, FX consumer-graph tracing, and all
@@ -54,6 +59,16 @@ gap on DETR-scale configs.
   `core/trace_liveness.py` and `core/sdpa.py` docstrings document the forward
   SDPA pseudo-fusion and cpu-mode fused-kernel policy.
 - Version bumped to 0.3.0 (clean break).
+
+- **Per-backend image tags** — `build_docker.sh` now tags each backend as
+  `vram_guard:{base,dev}-{cpu|nvidia|amd}` so backends can coexist locally;
+  the untagged `vram_guard:{base,dev}` tags remain as aliases pointing at the
+  last-built backend. `docker/dev.Dockerfile` accepts the base image via the
+  `BASE_IMAGE` build arg.
+- **Id-based UID/GID eviction in base image** — the pre-existing account at
+  uid/gid 1000 is now looked up by id instead of by the hard-coded name
+  `ubuntu`, so any future base image with a different default account still
+  builds.
 
 ### Fixed
 
