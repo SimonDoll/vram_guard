@@ -27,7 +27,7 @@ import torch.nn.functional as F
 from torch.nn.attention import SDPBackend, sdpa_kernel
 
 from vram_guard.core._util import storage_key, tensor_bytes
-from vram_guard.core.backward import _SdpaRecomputeMarker, estimate_saved_tensors_meta
+from vram_guard.core.backward import _SdpaRecomputeMarker, estimate_saved_tensors
 from vram_guard.core.trace_liveness import TraceLivenessTracker
 
 # ---------------------------------------------------------------------------
@@ -473,8 +473,8 @@ def test_meta_saved_tensor_estimate_excludes_dropout_artifacts() -> None:
     with torch.autograd.graph.saved_tensors_hooks(pack, lambda t: t), marker:
         model(*inputs)
 
-    est_false = estimate_saved_tensors_meta(model, inputs, no_flash_attn=False)
-    est_true = estimate_saved_tensors_meta(model, inputs, no_flash_attn=True)
+    est_false = estimate_saved_tensors(model, inputs, mode="meta", no_flash_attn=False)
+    est_true = estimate_saved_tensors(model, inputs, mode="meta", no_flash_attn=True)
 
     assert est_false.bytes_used < est_true.bytes_used
     assert unmarked == []

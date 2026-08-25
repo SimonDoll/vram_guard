@@ -1,4 +1,4 @@
-"""Unit tests for :mod:`vram_guard.core.backward_peak` — backward peak simulation.
+"""Unit tests for :func:`vram_guard.core.backward.compute_backward_peak`.
 
 ``forward_order`` follows live-set semantics: it is the per-layer activation
 bytes live at the backward start (the tracker's live set at the forward
@@ -15,7 +15,7 @@ import torch
 
 from tests._fixtures import build_nonuniform_model
 from vram_guard._types import MemoryBreakdown
-from vram_guard.core.backward_peak import compute_backward_peak
+from vram_guard.core.backward import compute_backward_peak
 from vram_guard.core.engine import per_layer_gradient_memory
 
 # ---------------------------------------------------------------------------
