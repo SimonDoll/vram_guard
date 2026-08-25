@@ -11,8 +11,8 @@ Two layers are frozen:
   self-contained models — a 4-block SDPA transformer encoder, a ViT-style
   patch-embedding transformer, and a tiny MLP control with no attention —
   each under both ``no_flash_attn`` values.
-- Estimator level: direct ``estimate_saved_tensors_meta`` /
-  ``estimate_saved_tensors_cpu`` byte totals on a tiny attention model.
+- Estimator level: direct ``estimate_saved_tensors(mode=...)`` byte totals
+    on a tiny attention model.
 
 The CPU-mode fixture forces the math path inside its forward via
 ``sdpa_kernel(SDPBackend.MATH)``: the default CPU backend dispatches the
@@ -30,7 +30,7 @@ from torch.nn.attention import SDPBackend, sdpa_kernel
 
 from tests._fixtures import build_simple_model
 from vram_guard import BatchSchema, ProfileConfig, create_batch_schema, profile
-from vram_guard.core.backward import estimate_saved_tensors_cpu, estimate_saved_tensors_meta
+from vram_guard.core.backward import estimate_saved_tensors
 
 # ---------------------------------------------------------------------------
 # Self-contained attention models
@@ -230,14 +230,14 @@ def _profile_frozen_tuple(model_key: str, no_flash_attn: bool) -> tuple[int, int
 def _meta_estimator_bytes(no_flash_attn: bool) -> int:
     model = _TinyMathSdpaModel().to("meta")
     inputs = torch.empty(2, 32, 64, device="meta")
-    return estimate_saved_tensors_meta(model, inputs, no_flash_attn=no_flash_attn).bytes_used
+    return estimate_saved_tensors(model, inputs, mode="meta", no_flash_attn=no_flash_attn).bytes_used
 
 
 def _cpu_estimator_bytes(no_flash_attn: bool) -> int:
     torch.manual_seed(0)
     model = _TinyMathSdpaModel()
     inputs = torch.randn(2, 32, 64)
-    return estimate_saved_tensors_cpu(model, inputs, no_flash_attn=no_flash_attn).bytes_used
+    return estimate_saved_tensors(model, inputs, mode="cpu", no_flash_attn=no_flash_attn).bytes_used
 
 
 # ---------------------------------------------------------------------------

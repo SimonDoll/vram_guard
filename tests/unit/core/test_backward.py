@@ -7,7 +7,7 @@ import torch
 import torch.nn as nn
 
 from vram_guard.builder import build_model
-from vram_guard.core.backward import SavedTensorEstimate, estimate_saved_tensors_cpu, estimate_saved_tensors_meta
+from vram_guard.core.backward import SavedTensorEstimate, estimate_saved_tensors
 from vram_guard.core.devices import init_meta_weights
 
 
@@ -16,7 +16,7 @@ def test_meta_mode_returns_positive_estimate() -> None:
         model = build_model("tests._fixtures:build_simple_model")
         inputs = torch.empty(2, 10, dtype=torch.float32, device="meta")
 
-    estimate = estimate_saved_tensors_meta(model, inputs)
+    estimate = estimate_saved_tensors(model, inputs, mode="meta")
 
     assert isinstance(estimate, SavedTensorEstimate)
     assert estimate.bytes_used > 0
@@ -26,7 +26,7 @@ def test_cpu_mode_returns_positive_estimate() -> None:
     model = build_model("tests._fixtures:build_simple_model")
     inputs = torch.randn(2, 10, dtype=torch.float32, requires_grad=True)
 
-    estimate = estimate_saved_tensors_cpu(model, inputs)
+    estimate = estimate_saved_tensors(model, inputs, mode="cpu")
 
     assert isinstance(estimate, SavedTensorEstimate)
     assert estimate.bytes_used > 0
@@ -42,7 +42,7 @@ def test_cpu_mode_deduplicates_aliased_views() -> None:
     model = AliasModel()
     inputs = torch.randn(2, 10, requires_grad=True)
 
-    estimate = estimate_saved_tensors_cpu(model, inputs)
+    estimate = estimate_saved_tensors(model, inputs, mode="cpu")
 
     assert estimate.bytes_used > 0, "expected saved tensors from non-constant multiplication"
     assert estimate.bytes_used <= 2 * 10 * 4, "aliased views should share one storage"
@@ -68,7 +68,7 @@ def test_meta_mode_deduplicates_aliased_views() -> None:
         model = AliasModel()
         inputs = torch.empty(2, 10, dtype=torch.float32, device="meta")
 
-    estimate = estimate_saved_tensors_meta(model, inputs)
+    estimate = estimate_saved_tensors(model, inputs, mode="meta")
 
     assert estimate.bytes_used > 0, "expected saved tensors from non-constant multiplication"
     # y (2x10), z is a view of x's storage but multiplied; the two products
@@ -89,8 +89,8 @@ def test_cpu_mode_matches_meta_mode_on_deep_sequential() -> None:
     model = nn.Sequential(*[nn.Linear(20, 20) for _ in range(30)])
     inputs = torch.randn(2, 20, dtype=torch.float32, requires_grad=True)
 
-    cpu_estimate = estimate_saved_tensors_cpu(model, inputs)
-    meta_estimate = estimate_saved_tensors_meta(model.to("meta"), inputs.to("meta"))
+    cpu_estimate = estimate_saved_tensors(model, inputs, mode="cpu")
+    meta_estimate = estimate_saved_tensors(model.to("meta"), inputs.to("meta"), mode="meta")
 
     # Each Linear saves its input (2,20)=160; the weights (20,20)=1600 each
     # are parameters — always-resident static memory counted by the breakdown,
@@ -117,7 +117,7 @@ def test_cpu_mode_populates_per_layer_residency() -> None:
     model = nn.Sequential(nn.Linear(10, 20), nn.ReLU(), nn.Linear(20, 1))
     inputs = torch.randn(2, 10, dtype=torch.float32, requires_grad=True)
 
-    estimate = estimate_saved_tensors_cpu(model, inputs)
+    estimate = estimate_saved_tensors(model, inputs, mode="cpu")
 
     assert estimate.per_layer == {"0": 80, "1": 160}
     assert sum(estimate.per_layer.values()) == estimate.bytes_used
@@ -130,14 +130,14 @@ def test_meta_mode_with_non_tensor_inputs_raises() -> None:
     bad_inputs = ["not a tensor"]
 
     with pytest.raises(TypeError):
-        estimate_saved_tensors_meta(model, bad_inputs)
+        estimate_saved_tensors(model, bad_inputs, mode="meta")
 
 
 def test_cpu_mode_counts_saved_tensors_for_linear() -> None:
     model = nn.Linear(10, 5, bias=False)
     inputs = torch.randn(2, 10, dtype=torch.float32, requires_grad=True)
 
-    estimate = estimate_saved_tensors_cpu(model, inputs)
+    estimate = estimate_saved_tensors(model, inputs, mode="cpu")
 
     assert estimate.bytes_used >= 2 * 10 * 4, "Linear must save at least the input batch"
 
@@ -147,7 +147,7 @@ def test_cpu_mode_autocast_bf16_with_fp32_weights() -> None:
     model = nn.Sequential(nn.Linear(10, 20), nn.ReLU(), nn.Linear(20, 1))
     inputs = torch.randn(2, 10, requires_grad=True)
 
-    estimate = estimate_saved_tensors_cpu(model, inputs, autocast_dtype=torch.bfloat16)
+    estimate = estimate_saved_tensors(model, inputs, mode="cpu", autocast_dtype=torch.bfloat16)
 
     assert estimate.bytes_used > 0
 
@@ -156,7 +156,7 @@ def test_cpu_mode_accepts_dict_output() -> None:
     model = build_model("tests._fixtures:build_dict_output_model")
     inputs = torch.randn(2, 10, dtype=torch.float32, requires_grad=True)
 
-    estimate = estimate_saved_tensors_cpu(model, inputs)
+    estimate = estimate_saved_tensors(model, inputs, mode="cpu")
 
     assert estimate.bytes_used > 0
 
@@ -173,7 +173,7 @@ def test_cpu_mode_accepts_tuple_with_non_tensor_leaf() -> None:
     model = TupleWithLabelModel()
     inputs = torch.randn(2, 10, dtype=torch.float32, requires_grad=True)
 
-    estimate = estimate_saved_tensors_cpu(model, inputs)
+    estimate = estimate_saved_tensors(model, inputs, mode="cpu")
 
     assert estimate.bytes_used > 0
 
@@ -187,7 +187,7 @@ def test_cpu_mode_non_tensor_output_returns_zero() -> None:
     model = StringOutputModel()
     inputs = torch.randn(2, 10, dtype=torch.float32, requires_grad=True)
 
-    estimate = estimate_saved_tensors_cpu(model, inputs)
+    estimate = estimate_saved_tensors(model, inputs, mode="cpu")
 
     assert estimate.bytes_used == 0
 
@@ -199,7 +199,7 @@ def test_cpu_mode_accepts_dict_inputs() -> None:
         "attention_mask": torch.rand(2, 10, dtype=torch.float32, requires_grad=True),
     }
 
-    estimate = estimate_saved_tensors_cpu(model, inputs)
+    estimate = estimate_saved_tensors(model, inputs, mode="cpu")
 
     assert estimate.bytes_used > 0
 
@@ -240,7 +240,7 @@ def test_meta_mode_checkpointed_model_excludes_segment_internals() -> None:
         model = build_model("tests._fixtures:build_checkpointed_model")
         inputs = torch.empty(2, 10, dtype=torch.float32, device="meta")
 
-    estimate = estimate_saved_tensors_meta(model, inputs)
+    estimate = estimate_saved_tensors(model, inputs, mode="meta")
 
     assert estimate.bytes_used == 320
 
@@ -259,7 +259,7 @@ def test_meta_mode_plain_twin_counts_segment_internals() -> None:
         model = _PlainCheckpointedTwin()
         inputs = torch.empty(2, 10, dtype=torch.float32, device="meta")
 
-    estimate = estimate_saved_tensors_meta(model, inputs)
+    estimate = estimate_saved_tensors(model, inputs, mode="meta")
 
     assert estimate.bytes_used == 480
 
@@ -277,6 +277,16 @@ def test_meta_mode_disable_checkpointing_neutralizes_segment() -> None:
         model = build_model("tests._fixtures:build_checkpointed_model")
         inputs = torch.empty(2, 10, dtype=torch.float32, device="meta")
 
-    estimate = estimate_saved_tensors_meta(model, inputs, disable_checkpointing=True)
+    estimate = estimate_saved_tensors(model, inputs, mode="meta", disable_checkpointing=True)
+
+    assert estimate.bytes_used == 480
+
+
+def test_cpu_mode_disable_checkpointing_neutralizes_segment() -> None:
+    """CPU estimation must count checkpoint internals when disabled."""
+    model = build_model("tests._fixtures:build_checkpointed_model")
+    inputs = torch.randn(2, 10, dtype=torch.float32)
+
+    estimate = estimate_saved_tensors(model, inputs, mode="cpu", disable_checkpointing=True)
 
     assert estimate.bytes_used == 480

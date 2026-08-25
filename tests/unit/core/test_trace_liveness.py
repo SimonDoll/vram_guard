@@ -37,7 +37,7 @@ storage-liveness engine. The contract it must satisfy:
   - ``sum(bytes for _, bytes in per_layer_live_at_peak()) ==
     get_activation_memory()`` (the peak snapshot);
   - ``per_layer_live_at_peak()`` preserves producer execution order (the
-    reverse walk of :func:`vram_guard.core.backward_peak.compute_backward_peak`
+    reverse walk of :func:`vram_guard.core.backward.compute_backward_peak`
     depends on it).
 
 All models run on ``torch.device("meta")`` so byte totals are deterministic

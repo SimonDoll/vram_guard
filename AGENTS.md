@@ -114,14 +114,22 @@ config = ProfileConfig(
 report = profile(config)
 
 budget = 6 * 1024**3  # 6 GB
+print(report.formatted_output)  # always show where the memory goes
 if report.breakdown.peak_estimate > budget:
     raise SystemExit(f"model peak needs {report.breakdown.peak_estimate} bytes, budget {budget}")
-print(report.formatted_output)
 ```
 
-`report.breakdown.peak_estimate` is the realistic peak (max over phases) in
-bytes, `report.breakdown.total` is the sum of all components; both are byte
-counts. `report.formatted_output` is the rendered markdown or JSON string.
+`report.breakdown.peak_estimate` is the realistic peak in bytes: the
+always-resident components (parameters, master weights, optimizer state) plus
+the maximum over the three phases that never peak simultaneously — forward
+activations, the backward phase, and the optimizer step (gradients plus
+step-transient intermediates) — plus a default 256 MiB platform-overhead
+padding for the always-resident CUDA context / kernel workspaces. The padding
+lives in `ProfileConfig.platform_overhead_bytes`; set it to 0 if you do not
+want it in the gate. `report.breakdown.total` is the sum of all components
+(no padding); both are byte counts. `report.formatted_output` is the rendered
+markdown or JSON string. Print it before the budget check so the breakdown is
+visible when the gate fails.
 
 ## 6. CI integration (GitHub Actions)
 
@@ -155,8 +163,8 @@ report.json` still writes the report file. `--max-peak` accepts binary sizes
   binary amount), so do not assume decimal.
 - `--max-peak` gates on the per-device realistic peak (per-rank when
   `--world-size > 1`), NOT the cluster peak.
-- The gate compares `peak_estimate` (max over phases), not the sum of all
-  components.
+- The gate compares `peak_estimate` (always-resident components + max over
+  phases + platform-overhead padding), not the sum of all components.
 
 ## 8. Repo dev workflow
 

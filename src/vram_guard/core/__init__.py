@@ -1,28 +1,25 @@
 """Core profiling engine for vram_guard.
 
 This package contains the low-level profiling machinery:
-- ProfileConfig: configuration for the profiling engine
-- profile: main profiling function
-- TraceLivenessTracker: dispatch-level activation liveness tracking
-- MemoryBreakdown, Report: data types for results
+
+- :class:`ProfileConfig`: configuration for the profiling engine
+- :func:`profile`: main profiling function
+- :class:`MemoryBreakdown`, :class:`Report`: data types for results
+
+Lower-level internals (``backward``, ``optimizers``, ``trace_liveness``,
+``engine``, etc.) are importable from their own submodules and are not part of
+this package's public surface.
 """
 
 from __future__ import annotations
 
 from vram_guard._types import MemoryBreakdown, Report
-from vram_guard.core.backward_peak import compute_backward_peak
 from vram_guard.core.config import ProfileConfig
-from vram_guard.core.optimizers import optimizer_intermediate_memory, optimizer_memory
 from vram_guard.core.profiler import profile
-from vram_guard.core.trace_liveness import TraceLivenessTracker
 
 __all__ = [
     "MemoryBreakdown",
     "ProfileConfig",
     "Report",
-    "TraceLivenessTracker",
-    "compute_backward_peak",
-    "optimizer_intermediate_memory",
-    "optimizer_memory",
     "profile",
 ]

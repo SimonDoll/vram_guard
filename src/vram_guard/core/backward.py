@@ -1,6 +1,6 @@
-"""Backward-pass saved-tensor memory estimation.
+"""Backward-pass memory estimation.
 
-Provides two estimation strategies:
+Provides two saved-tensor estimation strategies:
 
 * ``meta``: run a forward pass on the meta device and sum the bytes of every
   tensor autograd saves for backward, deduplicating aliased views by storage
@@ -8,12 +8,17 @@ Provides two estimation strategies:
 * ``cpu``: build the model on CPU with real tensors, run ``forward().backward()``,
   and capture saved tensors via ``torch.autograd.graph.saved_tensors_hooks``.
   More accurate, but requires enough CPU memory for the model and a small batch.
+
+Also provides :func:`compute_backward_peak`, a pure reverse-pass simulation
+that turns the per-layer saved-tensor residency into the peak coexistence of
+resident tensors plus accumulated gradients during the backward pass.
 """
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
 
 import torch
 import torch.nn as nn
@@ -183,10 +188,55 @@ class SavedTensorEstimate:
     per_layer: dict[str, int] = field(default_factory=dict)
 
 
-def estimate_saved_tensors_meta(
-    model: nn.Module, inputs: Any, *, disable_checkpointing: bool = False, no_flash_attn: bool = False
+@contextmanager
+def _checkpointing_context(disable: bool) -> Any:
+    """Temporarily neutralize checkpoint calls when requested."""
+    if not disable:
+        yield
+        return
+
+    original_checkpoint = torch.utils.checkpoint.checkpoint
+    original_checkpoint_sequential = torch.utils.checkpoint.checkpoint_sequential
+
+    def _noop_checkpoint(function: Any, *args: Any, **kwargs: Any) -> Any:
+        return function(*args)
+
+    def _noop_checkpoint_sequential(functions: Any, segments: int, input: Any, **kwargs: Any) -> Any:
+        return functions(input)
+
+    torch.utils.checkpoint.checkpoint = _noop_checkpoint
+    torch.utils.checkpoint.checkpoint_sequential = _noop_checkpoint_sequential
+    try:
+        yield
+    finally:
+        torch.utils.checkpoint.checkpoint = original_checkpoint
+        torch.utils.checkpoint.checkpoint_sequential = original_checkpoint_sequential
+
+
+def _make_tensors_require_grad(obj: Any) -> Any:
+    """Return *obj* with every float or complex tensor marked as requiring gradients."""
+    return tree_map_only(
+        torch.Tensor,
+        lambda t: t.requires_grad_(True) if (t.is_floating_point() or t.is_complex()) else t,
+        obj,
+    )
+
+
+def _to_cpu(obj: Any) -> Any:
+    """Move every tensor in *obj* to the CPU, leaving the structure intact."""
+    return tree_map_only(torch.Tensor, lambda t: t.to("cpu"), obj)
+
+
+def estimate_saved_tensors(
+    model: nn.Module,
+    inputs: Any,
+    *,
+    mode: Literal["meta", "cpu"] = "meta",
+    autocast_dtype: torch.dtype | None = None,
+    disable_checkpointing: bool = False,
+    no_flash_attn: bool = False,
 ) -> SavedTensorEstimate:
-    """Estimate saved-tensor memory on the meta device.
+    """Estimate saved-tensor memory using meta or real CPU execution.
 
     Autograd's ``pack_hook`` fires during the forward pass whenever an op saves
     a tensor for backward. On the meta device the tensors have no real storage,
@@ -215,9 +265,13 @@ def estimate_saved_tensors_meta(
     them (math-path semantics).
 
     Args:
-        model: A model whose parameters and buffers live on the meta device.
-        inputs: Reconstructed inputs (meta tensors). Non-tensor leaves are
-            ignored for the purpose of setting ``requires_grad``.
+        model: A model on the selected device. Meta mode expects meta tensors;
+            CPU mode moves the model and inputs to CPU.
+        inputs: Reconstructed inputs. Non-tensor leaves are ignored for the
+            purpose of setting ``requires_grad``.
+        mode: ``"meta"`` for allocation-free estimation or ``"cpu"`` for a
+            real forward and synthetic backward pass.
+        autocast_dtype: Optional CPU autocast dtype. Only used in CPU mode.
         disable_checkpointing: When True, run the forward with checkpoint
             calls neutralized (see above).
         no_flash_attn: When True, count the SDPA attention matrix as saved
@@ -227,98 +281,26 @@ def estimate_saved_tensors_meta(
     Returns:
         A :class:`SavedTensorEstimate` with the meta-device heuristic.
     """
-    grad_inputs = _require_grad(inputs)
+    if mode not in ("meta", "cpu"):
+        raise ValueError(f"Unsupported saved-tensor estimation mode {mode!r}. Must be 'meta' or 'cpu'.")
+    if mode == "meta" and autocast_dtype is not None:
+        raise ValueError("autocast_dtype is only supported in CPU mode.")
+    if mode == "cpu":
+        model = model.to("cpu").train()
+        inputs = _to_cpu(inputs)
+
+    grad_inputs = _make_tensors_require_grad(inputs)
     total_bytes = 0
     sdpa_marker = _SdpaRecomputeMarker(no_flash_attn)
     collector = _SavedTensorCollector(model, sdpa_recompute_storages=sdpa_marker.recompute_storages)
-
-    def pack_hook(tensor: torch.Tensor) -> torch.Tensor:
-        nonlocal total_bytes
-        total_bytes += collector.pack(tensor)
-        return tensor
-
-    def unpack_hook(tensor: torch.Tensor) -> torch.Tensor:
-        return tensor
-
-    try:
-        if disable_checkpointing:
-            original_checkpoint = torch.utils.checkpoint.checkpoint
-            original_checkpoint_sequential = torch.utils.checkpoint.checkpoint_sequential
-
-            def _noop_checkpoint(function: Any, *args: Any, **kwargs: Any) -> Any:
-                return function(*args)
-
-            def _noop_checkpoint_sequential(functions: Any, segments: int, input: Any, **kwargs: Any) -> Any:
-                return functions(input)
-
-            torch.utils.checkpoint.checkpoint = _noop_checkpoint
-            torch.utils.checkpoint.checkpoint_sequential = _noop_checkpoint_sequential
-            try:
-                with torch.autograd.graph.saved_tensors_hooks(pack_hook, unpack_hook), sdpa_marker:
-                    run_forward(model, grad_inputs)
-            finally:
-                torch.utils.checkpoint.checkpoint = original_checkpoint
-                torch.utils.checkpoint.checkpoint_sequential = original_checkpoint_sequential
-        else:
-            with torch.autograd.graph.saved_tensors_hooks(pack_hook, unpack_hook), sdpa_marker:
-                run_forward(model, grad_inputs)
-    finally:
-        collector.detach()
-
-    return SavedTensorEstimate(bytes_used=total_bytes, per_layer=collector.per_layer)
-
-
-def estimate_saved_tensors_cpu(
-    model: nn.Module, inputs: Any, autocast_dtype: torch.dtype | None = None, no_flash_attn: bool = False
-) -> SavedTensorEstimate:
-    """Measure saved-tensor memory by running a real forward+backward on CPU.
-
-    The model and inputs must contain real tensors (not meta tensors). The
-    function deduplicates saved tensors by storage identity
-    (``id(t.untyped_storage())``) so that aliased views sharing the same
-    storage are counted once — the same semantics as
-    :func:`estimate_saved_tensors_meta`.  Each newly-deduplicated storage is
-    attributed to the leaf module whose forward is executing when the saving
-    op runs (a forward-hook stack), so ``per_layer`` holds the deduplicated
-    saved bytes per consuming module in forward execution order.
-
-    SDPA recompute awareness: the prediction target is a modern GPU running
-    a fused flash / mem-efficient attention kernel, which recomputes the
-    attention matrix in backward instead of keeping it alive. By default
-    (*no_flash_attn* False), storages produced by the SDPA math decomposition
-    (the ``_safe_softmax`` input/output) are excluded from the saved-tensor
-    count; on real devices those ops only fire when the model forces the math
-    backend (e.g. ``sdpa_kernel(SDPBackend.MATH)``). Pass *no_flash_attn*
-    True to count them (conservative math-path semantics).
-
-    Args:
-        model: A model with real CPU tensors.
-        inputs: Reconstructed inputs with real CPU tensors and
-            ``requires_grad=True``.
-        autocast_dtype: Optional mixed-precision dtype. When provided, only the
-            forward pass runs under ``torch.autocast(device_type="cpu", ...)``
-            so an fp32 model can consume fp32 inputs at the mp dtype (native
-            AMP). The backward pass stays outside autocast; saved-tensor
-            packing is unaffected.
-        no_flash_attn: When True, count the SDPA attention matrix as saved
-            (math-path semantics); when False (default), model flash /
-            mem-efficient kernels that recompute it.
-
-    Returns:
-        A :class:`SavedTensorEstimate` with the measured CPU value.
-    """
-    model = model.to("cpu").train()
-    grad_inputs = _to_cpu(_require_grad(inputs))
-    sdpa_marker = _SdpaRecomputeMarker(no_flash_attn)
-    collector = _SavedTensorCollector(model, sdpa_recompute_storages=sdpa_marker.recompute_storages)
-    # Detached refs pin the saved storages for the whole collection window so
-    # their ids cannot be recycled mid-forward (see _util.storage_key's
-    # identity contract); the collector's dedup keys stay valid while they live.
     saved_tensors: list[torch.Tensor] = []
 
     def pack_hook(tensor: torch.Tensor) -> torch.Tensor:
+        nonlocal total_bytes
         size = collector.pack(tensor)
-        if size:
+        if mode == "meta":
+            total_bytes += size
+        elif size:
             saved_tensors.append(tensor.detach())
         return tensor
 
@@ -326,33 +308,70 @@ def estimate_saved_tensors_cpu(
         return tensor
 
     try:
-        with torch.autograd.graph.saved_tensors_hooks(pack_hook, unpack_hook), sdpa_marker:
-            if autocast_dtype is not None:
-                with torch.autocast(device_type="cpu", dtype=autocast_dtype):
+        with _checkpointing_context(disable_checkpointing):
+            with torch.autograd.graph.saved_tensors_hooks(pack_hook, unpack_hook), sdpa_marker:
+                if mode == "cpu" and autocast_dtype is not None:
+                    with torch.autocast(device_type="cpu", dtype=autocast_dtype):
+                        output = run_forward(model, grad_inputs)
+                else:
                     output = run_forward(model, grad_inputs)
-            else:
-                output = run_forward(model, grad_inputs)
-            tensors = list(iter_output_tensors(output))
-            if not tensors:
-                return SavedTensorEstimate(bytes_used=0)
-            loss = torch.stack([t.sum().float() for t in tensors]).sum()
-            loss.backward()
+                if mode == "cpu":
+                    tensors = list(iter_output_tensors(output))
+                    if tensors:
+                        loss = torch.stack([t.sum().float() for t in tensors]).sum()
+                        loss.backward()
     finally:
         collector.detach()
 
-    total_bytes = sum(tensor_bytes(t) for t in saved_tensors)
-    return SavedTensorEstimate(bytes_used=total_bytes, per_layer=collector.per_layer)
-
-
-def _require_grad(obj: Any) -> Any:
-    """Return *obj* with every float or complex tensor marked as requiring gradients."""
-    return tree_map_only(
-        torch.Tensor,
-        lambda t: t.requires_grad_(True) if (t.is_floating_point() or t.is_complex()) else t,
-        obj,
+    return SavedTensorEstimate(
+        bytes_used=total_bytes if mode == "meta" else sum(tensor_bytes(t) for t in saved_tensors),
+        per_layer=collector.per_layer,
     )
 
 
-def _to_cpu(obj: Any) -> Any:
-    """Move every tensor in *obj* to the CPU, leaving the structure intact."""
-    return tree_map_only(torch.Tensor, lambda t: t.to("cpu"), obj)
+def compute_backward_peak(
+    forward_order: list[tuple[str, int]],
+    per_layer_gradient: dict[str, int],
+) -> int:
+    """Simulate the backward pass and return the peak memory in bytes.
+
+    ``forward_order`` maps modules to resident bytes **live at the backward
+    start** — typically the deduplicated saved-tensor residency per producing
+    layer (freed layer-by-layer as each layer's backward completes), or, as a
+    fallback, the tracker's live-at-forward-peak set (then absent layers are
+    skipped). The backward pass processes layers in reverse execution order: at
+    start all resident tensors coexist, then each step frees the current
+    layer's resident bytes and accumulates its gradient. The peak is the
+    maximum memory observed across all steps.
+
+    Args:
+        forward_order: Per-layer resident bytes live at the backward start, as
+            ``(module_name, bytes)`` pairs in forward execution order.
+        per_layer_gradient: Mapping from module name to gradient bytes for
+            that layer. Missing names contribute zero gradient bytes.
+
+    Returns:
+        Peak backward-pass memory in bytes. Zero when *forward_order* is empty.
+
+    Raises:
+        ValueError: If any activation or gradient byte value is negative.
+    """
+    for module_name, activation_bytes in forward_order:
+        if activation_bytes < 0:
+            raise ValueError(
+                f"activation bytes must be non-negative, got {activation_bytes} for module {module_name!r}"
+            )
+    for module_name, gradient_bytes in per_layer_gradient.items():
+        if gradient_bytes < 0:
+            raise ValueError(f"gradient bytes must be non-negative, got {gradient_bytes} for module {module_name!r}")
+
+    remaining_activations = sum(activation for _, activation in forward_order)
+    peak = remaining_activations
+    cumulative_gradients = 0
+    for module_name, activation_bytes in reversed(forward_order):
+        remaining_activations -= activation_bytes
+        cumulative_gradients += per_layer_gradient.get(module_name, 0)
+        current = remaining_activations + cumulative_gradients
+        if current > peak:
+            peak = current
+    return peak

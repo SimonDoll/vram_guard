@@ -1,0 +1,2 @@
+# PEP 561 marker: marks this package as inline-typed, so type checkers
+# (pyright, mypy) trust the source annotations when type-checking importers.

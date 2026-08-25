@@ -34,9 +34,7 @@ def build_model(factory_path: str, config_path: str | Path | None = None) -> nn.
     """Dynamically import a factory function and build a model.
 
     *factory_path* must be a colon-separated string of the form
-    ``"module.submodule:function_name"``.  The module is imported via
-    :func:`importlib.import_module` and the function is looked up with
-    :func:`getattr`.
+    ``"module.submodule:function_name"``.
 
     The factory is called with no arguments by default.  If *config_path*
     is provided, it is passed as a keyword argument only when the factory
