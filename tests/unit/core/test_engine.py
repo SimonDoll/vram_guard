@@ -210,6 +210,14 @@ def test_gradient_memory_frozen_quantized_params_excluded() -> None:
     assert gradient_memory(model) == 0
 
 
+class _QuantFp8Module(nn.Module):
+    """A module owning a single trainable fp8 parameter."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.weight = nn.Parameter(torch.empty(100, dtype=torch.float8_e4m3fn), requires_grad=True)
+
+
 def test_gradient_memory_mixed_quantized_and_fp32_params() -> None:
     with init_meta_weights():
         model = nn.Sequential(_QuantFp8Module(), nn.Linear(10, 20))
@@ -230,14 +238,6 @@ def test_gradient_memory_frozen_packed_4bit_excluded() -> None:
     with init_meta_weights():
         model = _Params4bit(packed_numel=50)
     assert gradient_memory(model) == 0
-
-
-class _QuantFp8Module(nn.Module):
-    """A module owning a single trainable fp8 parameter."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.weight = nn.Parameter(torch.empty(100, dtype=torch.float8_e4m3fn), requires_grad=True)
 
 
 def test_per_layer_gradient_memory_trainable_quantized_counts_fp32() -> None:

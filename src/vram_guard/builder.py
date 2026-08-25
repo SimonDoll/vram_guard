@@ -30,6 +30,20 @@ from typing import Any
 import torch.nn as nn
 
 
+def _call_factory(factory_func: Any, config_path: str | Path | None = None) -> Any:
+    sig = inspect.signature(factory_func)
+    accepts_config = "config_path" in sig.parameters or any(
+        p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+    )
+
+    if config_path is not None and not accepts_config:
+        raise ValueError("config_path was provided but the factory does not accept a 'config_path' argument")
+
+    if accepts_config:
+        return factory_func(config_path=str(Path(config_path)) if config_path is not None else None)
+    return factory_func()
+
+
 def build_model(factory_path: str, config_path: str | Path | None = None) -> nn.Module:
     """Dynamically import a factory function and build a model.
 
@@ -73,17 +87,3 @@ def build_model(factory_path: str, config_path: str | Path | None = None) -> nn.
         raise ValueError(f"Factory {factory_path!r} returned {type(model).__name__}, expected torch.nn.Module")
 
     return model
-
-
-def _call_factory(factory_func: Any, config_path: str | Path | None = None) -> Any:
-    sig = inspect.signature(factory_func)
-    accepts_config = "config_path" in sig.parameters or any(
-        p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
-    )
-
-    if config_path is not None and not accepts_config:
-        raise ValueError("config_path was provided but the factory does not accept a 'config_path' argument")
-
-    if accepts_config:
-        return factory_func(config_path=str(Path(config_path)) if config_path is not None else None)
-    return factory_func()

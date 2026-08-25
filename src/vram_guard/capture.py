@@ -20,6 +20,26 @@ from vram_guard._types import BatchSchema, primitive_marker
 _PRIMITIVE_TYPES = (int, float, str, bool, type(None))
 
 
+def _primitive_default(value: int | float | str | bool | None) -> int | float | str | bool | None:
+    """Return the default placeholder value for a primitive type.
+
+    :param value: The primitive value encountered in the batch.
+    :returns: ``0`` for ints, ``0.0`` for floats, ``""`` for strings,
+        ``False`` for booleans, and ``None`` for ``NoneType``.
+    """
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, int):
+        return 0
+    if isinstance(value, float):
+        return 0.0
+    if isinstance(value, str):
+        return ""
+    raise TypeError(f"Unsupported primitive type: {type(value).__name__}")
+
+
 def capture_batch_schema(batch: Any) -> Any:
     """Capture the schema (shapes and dtypes) of a training batch.
 
@@ -55,26 +75,6 @@ def capture_batch_schema(batch: Any) -> Any:
         f"Unsupported batch element type: {type(batch).__name__}. "
         "Expected torch.Tensor, dict, list, tuple, or primitive (int, float, str, bool, None)."
     )
-
-
-def _primitive_default(value: int | float | str | bool | None) -> int | float | str | bool | None:
-    """Return the default placeholder value for a primitive type.
-
-    :param value: The primitive value encountered in the batch.
-    :returns: ``0`` for ints, ``0.0`` for floats, ``""`` for strings,
-        ``False`` for booleans, and ``None`` for ``NoneType``.
-    """
-    if value is None:
-        return None
-    if isinstance(value, bool):
-        return False
-    if isinstance(value, int):
-        return 0
-    if isinstance(value, float):
-        return 0.0
-    if isinstance(value, str):
-        return ""
-    raise TypeError(f"Unsupported primitive type: {type(value).__name__}")
 
 
 def save_batch_schema(batch: Any, path: str | Path) -> None:

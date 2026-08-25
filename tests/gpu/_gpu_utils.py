@@ -51,19 +51,6 @@ def measure_peak_allocated(fn: Callable[[], Any]) -> int:
     return torch.cuda.max_memory_allocated()
 
 
-def device_vram_used() -> int:
-    """Return the device VRAM currently used, in bytes.
-
-    Dispatches to ``amdsmi`` on ROCm builds of PyTorch and to ``pynvml``
-    otherwise.  The vendor library is imported lazily inside the chosen
-    branch so this function never fails merely because the other vendor
-    library is absent.
-    """
-    if torch.version.hip is not None:
-        return _rocm_vram_used()
-    return _nvidia_vram_used()
-
-
 def _nvidia_vram_used() -> int:
     """Query the NVIDIA driver for device-0 VRAM usage via ``pynvml``."""
     import pynvml  # pyright: ignore[reportMissingImports]  # optional: only installed with the gpu_nvidia extra
@@ -95,3 +82,16 @@ def _rocm_vram_used() -> int:
         return int(info["vram_used"]) * 1024 * 1024
     finally:
         amdsmi.amdsmi_shut_down()
+
+
+def device_vram_used() -> int:
+    """Return the device VRAM currently used, in bytes.
+
+    Dispatches to ``amdsmi`` on ROCm builds of PyTorch and to ``pynvml``
+    otherwise.  The vendor library is imported lazily inside the chosen
+    branch so this function never fails merely because the other vendor
+    library is absent.
+    """
+    if torch.version.hip is not None:
+        return _rocm_vram_used()
+    return _nvidia_vram_used()

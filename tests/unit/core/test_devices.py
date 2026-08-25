@@ -13,6 +13,11 @@ from vram_guard.core.devices import (
 )
 
 
+def _tensors(model: nn.Module):
+    yield from model.parameters()
+    yield from model.buffers()
+
+
 def test_ensure_model_on_meta_noop_for_meta_model() -> None:
     with init_meta_weights():
         model = nn.Linear(4, 4)
@@ -27,8 +32,3 @@ def test_ensure_model_on_meta_moves_non_meta_and_warns() -> None:
     with pytest.warns(UserWarning, match="non-meta parameters/buffers"):
         ensure_model_on_meta(model)
     assert all(t.device.type == "meta" for t in _tensors(model))
-
-
-def _tensors(model: nn.Module):
-    yield from model.parameters()
-    yield from model.buffers()

@@ -90,14 +90,6 @@ def _parameter_gradient_bytes(
     return num_elements * 4
 
 
-def gradient_memory(model: nn.Module, dtype: torch.dtype | None = None) -> int:
-    """Compute memory required for gradients in bytes.
-
-    Only parameters with ``requires_grad=True`` are counted.
-    """
-    return sum(per_layer_gradient_memory(model, dtype=dtype).values())
-
-
 def per_layer_gradient_memory(model: nn.Module, dtype: torch.dtype | None = None) -> dict[str, int]:
     """Compute per-layer gradient memory in bytes."""
     per_layer: dict[str, int] = {}
@@ -109,6 +101,14 @@ def per_layer_gradient_memory(model: nn.Module, dtype: torch.dtype | None = None
         bytes_ = _parameter_gradient_bytes(p, name=name, owner=owner_mod, dtype=dtype)
         per_layer[owner_name] = per_layer.get(owner_name, 0) + bytes_
     return per_layer
+
+
+def gradient_memory(model: nn.Module, dtype: torch.dtype | None = None) -> int:
+    """Compute memory required for gradients in bytes.
+
+    Only parameters with ``requires_grad=True`` are counted.
+    """
+    return sum(per_layer_gradient_memory(model, dtype=dtype).values())
 
 
 def master_weights_memory(model: nn.Module) -> int:

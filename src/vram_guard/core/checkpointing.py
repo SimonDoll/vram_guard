@@ -19,6 +19,45 @@ import torch.utils.checkpoint
 _active_tracker: contextvars.ContextVar[Any] = contextvars.ContextVar("vram_guard_checkpoint_tracker", default=None)
 
 
+def _function_to_module(function: Any) -> torch.nn.Module | None:
+    """Return the ``nn.Module`` being checkpointed, if any."""
+    if isinstance(function, torch.nn.Module):
+        return function
+    if hasattr(function, "__self__") and isinstance(function.__self__, torch.nn.Module):
+        return function.__self__
+    return None
+
+
+def _wrap_checkpoint(original: Any) -> Any:
+    """Wrap a checkpoint function with activation-tracker scope bracketing."""
+
+    def patched(target: Any, *args: Any, **kwargs: Any) -> Any:
+        tracker = _active_tracker.get()
+        module = _function_to_module(target)
+        if tracker is not None and module is not None:
+            tracker.mark_checkpointed(module)
+            tracker.begin_checkpoint_block()
+        if "use_reentrant" not in kwargs:
+            kwargs["use_reentrant"] = False
+        result = None
+        try:
+            result = original(target, *args, **kwargs)
+        finally:
+            if tracker is not None and module is not None:
+                tracker.end_checkpoint_block(result)
+        return result
+
+    return patched
+
+
+def _make_patched_checkpoint(original: Any) -> Any:
+    return _wrap_checkpoint(original)
+
+
+def _make_patched_checkpoint_sequential(original: Any) -> Any:
+    return _wrap_checkpoint(original)
+
+
 class GradientCheckpointingContext:
     """Context manager that marks checkpointed modules for an activation tracker."""
 
@@ -59,42 +98,3 @@ class GradientCheckpointingContext:
         if self._token is not None:
             _active_tracker.reset(self._token)
             self._token = None
-
-
-def _wrap_checkpoint(original: Any) -> Any:
-    """Wrap a checkpoint function with activation-tracker scope bracketing."""
-
-    def patched(target: Any, *args: Any, **kwargs: Any) -> Any:
-        tracker = _active_tracker.get()
-        module = _function_to_module(target)
-        if tracker is not None and module is not None:
-            tracker.mark_checkpointed(module)
-            tracker.begin_checkpoint_block()
-        if "use_reentrant" not in kwargs:
-            kwargs["use_reentrant"] = False
-        result = None
-        try:
-            result = original(target, *args, **kwargs)
-        finally:
-            if tracker is not None and module is not None:
-                tracker.end_checkpoint_block(result)
-        return result
-
-    return patched
-
-
-def _make_patched_checkpoint(original: Any) -> Any:
-    return _wrap_checkpoint(original)
-
-
-def _make_patched_checkpoint_sequential(original: Any) -> Any:
-    return _wrap_checkpoint(original)
-
-
-def _function_to_module(function: Any) -> torch.nn.Module | None:
-    """Return the ``nn.Module`` being checkpointed, if any."""
-    if isinstance(function, torch.nn.Module):
-        return function
-    if hasattr(function, "__self__") and isinstance(function.__self__, torch.nn.Module):
-        return function.__self__
-    return None
