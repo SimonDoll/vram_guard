@@ -14,6 +14,13 @@ from omegaconf import DictConfig, OmegaConf
 from vram_guard._types import ProfileConfig
 
 
+def _rename_model_config(cfg: DictConfig) -> None:
+    """Move ``model_config`` to ``config_path`` so it maps to :class:`ProfileConfig`."""
+    if "model_config" in cfg:
+        cfg["config_path"] = cfg.model_config
+        del cfg["model_config"]
+
+
 def load_profile_config(path: str | Path | None, cli_overrides: dict[str, Any] | None = None) -> ProfileConfig:
     """Load a :class:`ProfileConfig` from a YAML file and CLI overrides.
 
@@ -68,10 +75,3 @@ def load_profile_config(path: str | Path | None, cli_overrides: dict[str, Any] |
         raise TypeError(f"Expected ProfileConfig, got {type(config_obj).__name__}")
 
     return config_obj
-
-
-def _rename_model_config(cfg: DictConfig) -> None:
-    """Move ``model_config`` to ``config_path`` so it maps to :class:`ProfileConfig`."""
-    if "model_config" in cfg:
-        cfg["config_path"] = cfg.model_config
-        del cfg["model_config"]

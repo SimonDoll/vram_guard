@@ -63,26 +63,12 @@ def human_readable_flops(n: int) -> str:
     return f"{value:.2f} {_FLOP_UNITS[unit_idx]}"
 
 
-def format_report(report: Report, format: str = "markdown") -> str:
-    """Format a profiling report for display.
+def _format_memory_cell(n: int) -> str:
+    return f"{n:,} B ({human_readable_bytes(n)})"
 
-    Args:
-        report: The report to format.
-        format: Output format — ``"markdown"`` or ``"json"``.
 
-    Returns:
-        Formatted report string.  When *format* is ``"json"`` the result is
-        valid JSON; when ``"markdown"`` it is a GH-flavoured Markdown table.
-
-    Raises:
-        ValueError: If *format* is not one of the supported values.
-    """
-    if format not in ("markdown", "json"):
-        raise ValueError(f"Unsupported format {format!r}; expected 'markdown' or 'json'")
-
-    if format == "json":
-        return _format_json(report)
-    return _format_markdown(report)
+def _format_flops_cell(n: int) -> str:
+    return f"{n:,} ({human_readable_flops(n)})"
 
 
 def _format_markdown(report: Report) -> str:
@@ -207,9 +193,23 @@ def _format_json(report: Report) -> str:
     return json.dumps(payload, indent=2)
 
 
-def _format_memory_cell(n: int) -> str:
-    return f"{n:,} B ({human_readable_bytes(n)})"
+def format_report(report: Report, format: str = "markdown") -> str:
+    """Format a profiling report for display.
 
+    Args:
+        report: The report to format.
+        format: Output format — ``"markdown"`` or ``"json"``.
 
-def _format_flops_cell(n: int) -> str:
-    return f"{n:,} ({human_readable_flops(n)})"
+    Returns:
+        Formatted report string.  When *format* is ``"json"`` the result is
+        valid JSON; when ``"markdown"`` it is a GH-flavoured Markdown table.
+
+    Raises:
+        ValueError: If *format* is not one of the supported values.
+    """
+    if format not in ("markdown", "json"):
+        raise ValueError(f"Unsupported format {format!r}; expected 'markdown' or 'json'")
+
+    if format == "json":
+        return _format_json(report)
+    return _format_markdown(report)

@@ -9,6 +9,13 @@ from contextlib import contextmanager
 import torch
 
 
+def _iter_named_tensors(model: torch.nn.Module):
+    for name, param in model.named_parameters():
+        yield name, param
+    for name, buffer in model.named_buffers():
+        yield name, buffer
+
+
 def ensure_model_on_meta(model: torch.nn.Module) -> None:
     """In place move every parameter and buffer onto the meta device, warning if any were not.
 
@@ -30,13 +37,6 @@ def ensure_model_on_meta(model: torch.nn.Module) -> None:
             stacklevel=2,
         )
         model.to("meta")
-
-
-def _iter_named_tensors(model: torch.nn.Module):
-    for name, param in model.named_parameters():
-        yield name, param
-    for name, buffer in model.named_buffers():
-        yield name, buffer
 
 
 @contextmanager

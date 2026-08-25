@@ -61,34 +61,6 @@ class UnsupportedOptimizerError(ValueError):
 
 
 # ---------------------------------------------------------------------------
-# Public API
-# ---------------------------------------------------------------------------
-
-
-def parse_optimizer(raw: str) -> Optimizer:
-    """Parse and normalize an optimizer name string."""
-    normalized = raw.strip().lower().replace("-", "_")
-    canonical = _OPTIMIZER_ALIASES.get(normalized, normalized)
-    try:
-        return Optimizer(canonical)
-    except ValueError as exc:
-        raise UnsupportedOptimizerError(raw, SUPPORTED_OPTIMIZERS) from exc
-
-
-def optimizer_memory(model: nn.Module, optimizer: str | Optimizer = Optimizer.ADAMW) -> int:
-    """Compute memory required for optimizer states in bytes."""
-    parsed = optimizer if isinstance(optimizer, Optimizer) else parse_optimizer(optimizer)
-    return _OPTIMIZER_SPECS[parsed].state_memory_fn(model)
-
-
-def optimizer_intermediate_memory(model: nn.Module, optimizer: str | Optimizer = Optimizer.ADAMW) -> int:
-    """Compute memory required for temporary optimizer intermediate buffers in bytes."""
-    parsed = optimizer if isinstance(optimizer, Optimizer) else parse_optimizer(optimizer)
-    factor = _OPTIMIZER_SPECS[parsed].intermediate_bytes_per_elem
-    return factor * _num_trainable_elements(model) if factor else 0
-
-
-# ---------------------------------------------------------------------------
 # Helpers & Registry
 # ---------------------------------------------------------------------------
 
@@ -139,3 +111,31 @@ _OPTIMIZER_SPECS: Final[dict[Optimizer, _OptimizerSpec]] = {
     Optimizer.ADAFACTOR: _OptimizerSpec(_adafactor_memory, intermediate_bytes_per_elem=4),
     Optimizer.ADAMW_8BIT: _OptimizerSpec(_adamw_8bit_memory, intermediate_bytes_per_elem=0),
 }
+
+
+# ---------------------------------------------------------------------------
+# Public API
+# ---------------------------------------------------------------------------
+
+
+def parse_optimizer(raw: str) -> Optimizer:
+    """Parse and normalize an optimizer name string."""
+    normalized = raw.strip().lower().replace("-", "_")
+    canonical = _OPTIMIZER_ALIASES.get(normalized, normalized)
+    try:
+        return Optimizer(canonical)
+    except ValueError as exc:
+        raise UnsupportedOptimizerError(raw, SUPPORTED_OPTIMIZERS) from exc
+
+
+def optimizer_memory(model: nn.Module, optimizer: str | Optimizer = Optimizer.ADAMW) -> int:
+    """Compute memory required for optimizer states in bytes."""
+    parsed = optimizer if isinstance(optimizer, Optimizer) else parse_optimizer(optimizer)
+    return _OPTIMIZER_SPECS[parsed].state_memory_fn(model)
+
+
+def optimizer_intermediate_memory(model: nn.Module, optimizer: str | Optimizer = Optimizer.ADAMW) -> int:
+    """Compute memory required for temporary optimizer intermediate buffers in bytes."""
+    parsed = optimizer if isinstance(optimizer, Optimizer) else parse_optimizer(optimizer)
+    factor = _OPTIMIZER_SPECS[parsed].intermediate_bytes_per_elem
+    return factor * _num_trainable_elements(model) if factor else 0
