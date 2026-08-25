@@ -1,10 +1,10 @@
 {
-	"name": "vram_guard devcontainer",
-	"image": "vram_guard:dev",
+	"name": "vram_guard devcontainer (CPU)",
 	"workspaceFolder": "/workspace",
 	"workspaceMount": "source=${localWorkspaceFolder},target=/workspace,type=bind,consistency=cached",
 	"remoteUser": "dev",
 	"updateRemoteUserUID": true,
+	"image": "vram_guard:dev-cpu",
 	"features": {
 		"ghcr.io/devcontainers/features/github-cli:1": {}
 	},
@@ -13,8 +13,8 @@
 		"source=${localEnv:HOME}/.netrc,target=/home/user/.netrc,type=bind,consistency=cached",
 		"source=${localEnv:HOME}/.cache/uv,target=/opt/uv-cache,type=bind,consistency=cached"
 	],
-	"postCreateCommand": "uv sync --extra cpu",
 	"postStartCommand": "bash .devcontainer/setup-gh-auth.sh; git config --local core.hooksPath .githooks",
+	"postCreateCommand": "uv sync --extra cpu",
 	"customizations": {
 		"vscode": {
 			"extensions": [
@@ -25,7 +25,8 @@
 			],
 			"settings": {
 				"jupyter.notebookFileRoot": "${workspaceFolder}",
-				"python.defaultInterpreterPath": "/opt/venv/bin/python"
+				"python.defaultInterpreterPath": "/opt/venv/bin/python",
+				"ruff.configuration": "${workspaceFolder}/pyproject.toml"
 			}
 		}
 	}

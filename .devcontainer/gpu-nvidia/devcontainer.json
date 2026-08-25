@@ -1,0 +1,36 @@
+{
+	"name": "vram_guard devcontainer (NVIDIA GPU)",
+	"workspaceFolder": "/workspace",
+	"workspaceMount": "source=${localWorkspaceFolder},target=/workspace,type=bind,consistency=cached",
+	"remoteUser": "dev",
+	"updateRemoteUserUID": true,
+	"image": "vram_guard:dev-nvidia",
+	"features": {
+		"ghcr.io/devcontainers/features/github-cli:1": {}
+	},
+	"initializeCommand": "mkdir -p ${localEnv:HOME}/.cache/uv && touch ${localEnv:HOME}/.netrc",
+	"mounts": [
+		"source=${localEnv:HOME}/.netrc,target=/home/user/.netrc,type=bind,consistency=cached",
+		"source=${localEnv:HOME}/.cache/uv,target=/opt/uv-cache,type=bind,consistency=cached"
+	],
+	"postStartCommand": "bash .devcontainer/setup-gh-auth.sh; git config --local core.hooksPath .githooks",
+	"postCreateCommand": "uv sync --extra gpu_nvidia",
+	"runArgs": [
+		"--gpus=all"
+	],
+	"customizations": {
+		"vscode": {
+			"extensions": [
+				"charliermarsh.ruff",
+				"tamasfe.even-better-toml",
+				"ms-python.python",
+				"ms-toolsai.jupyter"
+			],
+			"settings": {
+				"jupyter.notebookFileRoot": "${workspaceFolder}",
+				"python.defaultInterpreterPath": "/opt/venv/bin/python",
+				"ruff.configuration": "${workspaceFolder}/pyproject.toml"
+			}
+		}
+	}
+}

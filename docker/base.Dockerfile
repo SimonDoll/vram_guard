@@ -1,5 +1,11 @@
 # syntax=docker/dockerfile:1
-FROM python:3.13-slim-bookworm
+# BASE_IMAGE is selected by build_docker.sh per GPU_BACKEND:
+#   cpu/gpu_nvidia -> python:3.13-slim-bookworm
+#   gpu_amd        -> rocm/dev-ubuntu-24.04:7.1 (ships libamd_smi.so for the
+#                     amdsmi PyPI wrapper torch imports at startup, plus
+#                     libdrm_amdgpu.so.1; system python is 3.12 there)
+ARG BASE_IMAGE=python:3.13-slim-bookworm
+FROM ${BASE_IMAGE}
 
 # Pin uv for reproducible builds (bump deliberately).
 COPY --from=ghcr.io/astral-sh/uv:0.12.5 /uv /usr/local/bin/uv
@@ -26,8 +32,14 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     libgomp1 acl libatomic1 \
     && rm -rf /var/lib/apt/lists/*
 
-# Create base user/group (uid/gid 1000)
-RUN groupadd --gid "${USER_GID}" base \
+# Create base user/group (uid/gid 1000). Evict whatever occupies those ids
+# first: rocm/* ships its 'ubuntu' default account there, python:* nothing.
+# Keyed on ids, not names, so any future base image stays covered.
+RUN occ_user="$(getent passwd "${USER_UID}" | cut -d: -f1)"; \
+    if [ -n "$occ_user" ]; then userdel --remove "$occ_user"; fi; \
+    occ_group="$(getent group "${USER_GID}" | cut -d: -f1)"; \
+    if [ -n "$occ_group" ] && getent group "$occ_group" >/dev/null; then groupdel "$occ_group"; fi; \
+    groupadd --gid "${USER_GID}" base \
     && useradd --uid "${USER_UID}" --gid "${USER_GID}" -m -s /bin/bash user
 
 # Shared dirs owned by user:base, group-writable, setgid, ACLs for group base (/opt/venv, /opt/uv-cache, /workspace)

@@ -1,6 +1,9 @@
 # syntax=docker/dockerfile:1
 
-FROM vram_guard:base
+# Base image for the selected GPU backend (build_docker.sh passes
+# vram_guard:base-{cpu|nvidia|amd}); default keeps direct builds working.
+ARG BASE_IMAGE=vram_guard:base
+FROM ${BASE_IMAGE}
 
 # Map the host user into the image (see build_docker.sh).
 ARG USER_UID=1000
@@ -10,8 +13,7 @@ ARG USER_GID=1000
 ARG GPU_BACKEND=cpu
 
 ENV UV_PROJECT_ENVIRONMENT=/opt/venv \
-    BUN_INSTALL=/usr/local/bun \
-    PATH="/opt/venv/bin:/usr/local/bun/bin:${PATH}"
+    PATH="/opt/venv/bin:${PATH}"
 
 # ---- Install system dev tools ------------------------------------------
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
@@ -26,14 +28,18 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     ca-certificates \
     unzip \
     ripgrep \
-    # Bun (pinned; npm-compatible, used for the OpenCode plugin pre-cache)
-    && curl -fsSL https://bun.sh/install | bash -s -- bun-v1.3.14 \
     && curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
     | gpg --dearmor -o /usr/share/keyrings/githubcli-archive-keyring.gpg \
     && echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" \
     | tee /etc/apt/sources.list.d/github-cli.list > /dev/null \
     && apt-get update && apt-get install -y --no-install-recommends gh \
     && rm -rf /var/lib/apt/lists/*
+
+# ---- Bun pinned via official image (same pattern as uv in base.Dockerfile) ----
+# Digest = bit-reproducible. On version bump, refresh tag+digest together.
+COPY --from=oven/bun:1.3.14@sha256:e10577f0db68676a7024391c6e5cb4b879ebd17188ab750cf10024a6d700e5c4 \
+    /usr/local/bin/bun /usr/local/bin/bun
+RUN ln -sf bun /usr/local/bin/bunx
 
 # ---- Create dev user and hand over the shared venv ---------------------
 # Hand over the base user's account (uid/gid 1000) to 'dev', or create 'dev' with host ids.
@@ -68,7 +74,7 @@ USER dev
 RUN --mount=type=cache,target=/home/user/.bun,sharing=locked,uid=1000,gid=1000,mode=0777 \
     mkdir -p /home/user/.cache/opencode/packages/oh-my-openagent@latest \
     && cd /home/user/.cache/opencode/packages/oh-my-openagent@latest \
-    && printf '{"dependencies":{"oh-my-openagent":"latest"}}\n' > package.json \
+    && printf '{"dependencies":{"oh-my-openagent":"4.19.4"}}\n' > package.json \
     && bun install --ignore-scripts
 
 # ---- Convenience helpers for the dev user ------------------------------------
