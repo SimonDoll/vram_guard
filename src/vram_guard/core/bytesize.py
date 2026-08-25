@@ -22,6 +22,8 @@ _UNITS: Final[dict[str, int]] = {
     "TIB": 1024**4,
 }
 
+# Matches "<number>[ <unit>]" with optional surrounding whitespace;
+# group(1) = number, group(2) = unit (optional letters, case-insensitive).
 _PATTERN: Final = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*([A-Za-z]+)?\s*$", re.IGNORECASE)
 
 _MESSAGE: Final = (

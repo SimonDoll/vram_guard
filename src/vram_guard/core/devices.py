@@ -10,7 +10,7 @@ import torch
 
 
 def ensure_model_on_meta(model: torch.nn.Module) -> None:
-    """Move every parameter and buffer onto the meta device, warning if any were not.
+    """In place move every parameter and buffer onto the meta device, warning if any were not.
 
     The factory should build the model under ``torch.device("meta")``; if it
     hardcodes a real device, the profiler's shape-only simulation would break
