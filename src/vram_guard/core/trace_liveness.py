@@ -1,76 +1,63 @@
-"""Dispatch-level storage liveness tracker.
+"""Storage liveness tracker for the forward pass.
 
 A :class:`torch.utils._python_dispatch.TorchDispatchMode`-based engine that
-records every ATen operation dispatched during a forward pass and replays the
-trace post-hoc to compute the *exact* last-use liveness of each tensor storage.
+records every ATen op dispatched during a forward pass and replays the trace
+afterwards to compute the exact last-use liveness of each tensor storage.
+
+How it works
+------------
+A storage is live from the op that creates it until the last op that consumes
+it finishes. The tracker records one ``OpRecord`` per dispatched op, then
+replays the trace after the forward (root post-hook):
+
+1. Count the consumers of each storage.
+2. Walk the ops in order, tracking a live map keyed by storage.
+3. At every op-output boundary, measure the summed live bytes (the forward
+   peak) and free storages whose consumer count hits zero.
+4. The walk only knows about forward ops, so it frees at the last *forward*
+   use. Backward and the caller keep saved tensors, model outputs, and
+   registered inputs alive past that — pin them and re-measure, since the
+   retained-through-backward peak can exceed the forward peak.
+
+Each storage is attributed to the innermost module running when it was created
+(a leaf-module hook stack), so the peak snapshot keeps producer execution
+order, which the backward estimator relies on.
 
 Private torch APIs
 ------------------
-The tracker (and the backward estimator in :mod:`vram_guard.core.backward`)
-rely on underscore-prefixed, private PyTorch modules —
-``torch.utils._python_dispatch`` (``TorchDispatchMode``, ``_push_mode``,
-``_pop_mode``) and ``torch.utils._pytree`` (``tree_map_only``). These are not
-part of torch's public API and may change or move between releases; the test
-suite pins their behavior and all usage is isolated in this module and
-``core/backward.py``.
+This module and :mod:`vram_guard.core.backward` use private, underscore-
+prefixed PyTorch modules — ``torch.utils._python_dispatch``
+(``TorchDispatchMode``, ``_push_mode``, ``_pop_mode``) and
+``torch.utils._pytree``. They are not public API and may change between
+releases; the test suite pins their behavior and all usage stays in these two
+modules.
 
-Design
-------
-A storage is live from the op that produces it until the op that consumes it
-last completes.  The forward peak is the maximum sum of live storage bytes at
-any op-output boundary, where the op's inputs are still counted live (they are
-freed only after the op completes).  This is what makes a sequential chain peak
-at two layers rather than the cumulative sum of every layer output.
-
-The tracker records ``OpRecord`` entries in :meth:`TraceLivenessTracker.__torch_dispatch__`
-(one per dispatched ATen op) during the tracked forward.  After the forward
-finishes (root post-hook), it replays the trace:
-
-1. Build a per-storage consumer count from the full trace.
-2. Walk the ops in order; maintain a live map keyed by storage identity.
-3. At each op's output boundary measure the live sum; free each consumed
-   storage when its consumer count reaches zero.
-4. Pin saved tensors, model outputs, and registered model inputs, then
-   re-measure the peak.
-
-Per-layer attribution: each storage is attributed to the innermost module whose
-forward was executing when its producing op ran (a leaf-module forward-hook
-stack).  The peak snapshot therefore preserves producer execution order, which
-:func:`vram_guard.core.backward_peak.compute_backward_peak` depends on.
-
-Conservative non-negotiables (never under-predict)
---------------------------------------------------
-- Autograd saved tensors are pinned through the forward/backward boundary.
-- Model outputs (nested pytrees) are pinned until :meth:`finalize_forward`.
-- Parameters, buffers, and registered external inputs are NOT counted as
-  activation bytes.
-- View/transpose/expand/slice aliases share one storage entry, counted once at
-  the maximum bytes of the aliased storage.
-- In-place / custom / unsupported ops never silently lower the estimate: the
-  affected storages are retained conservatively and a note is recorded in
-  :attr:`conservative_notes`, with :attr:`used_conservative_fallback` set.
+Conservative guarantees (never under-predict)
+---------------------------------------------
+- Autograd saved tensors stay pinned through the forward/backward boundary.
+- Model outputs stay pinned until :meth:`finalize_forward`.
+- Parameters, buffers, and registered external inputs are not activation bytes.
+- Aliases (view/transpose/expand/slice) share one storage, counted once.
+- In-place, custom, or unsupported ops never silently lower the estimate:
+  their storages are kept alive and a note is recorded in
+  :attr:`conservative_notes` (:attr:`used_conservative_fallback` is set).
 
 SDPA recompute awareness
 ------------------------
-Flash / mem-efficient SDPA kernels recompute the ``[B,H,N,N]`` attention
-matrix in backward; the math decomposition saves it.  The tracker models SDPA
-as recomputed by default (the modern-GPU assumption, device-independent), so
-the attention-probability matrix is excluded from the saved-tensor pin
-(:attr:`used_sdpa_recompute` + :attr:`sdpa_notes` report the assumption).
-The tracker also pseudo-fuses the math decomposition during the forward
-liveness replay: the ``_safe_softmax`` window (score bmm → softmax → attn@V
-bmm) collapses into ONE synthetic record whose footprint is q/k/v projections
-+ attn_output, never the phantom ``[.., N, N]`` intermediates a fused kernel
-never allocates.  Any unexpected shape/order/scope change aborts the fusion
-and flushes the suppressed records back verbatim (conservative fallback note).
-``no_flash_attn=True`` disables both effects and keeps counting every math
-op.  Manual attention (matmul + softmax) never matches an SDPA op and is
-always counted per-op.
+Flash/mem-efficient SDPA kernels recompute the ``[B,H,N,N]`` attention matrix
+in backward; the math decomposition saves it. By default the tracker assumes
+recompute (:attr:`used_sdpa_recompute` / :attr:`sdpa_notes` report it) and
+pseudo-fuses the ``_safe_softmax`` window (score bmm → softmax → attn@V) into
+one record whose footprint is q/k/v + attn_output, never the phantom
+``[.., N, N]`` intermediates. Shape/order/scope surprises abort the fusion and
+replay the suppressed records verbatim (conservative note).
+``no_flash_attn=True`` disables both effects; manual attention is always
+counted per-op.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any
@@ -232,6 +219,7 @@ def _window_keys(rec: _OpRecord, q: int, k: int) -> set[int]:
 class _FusedWindow:
     """An open SDPA pseudo-fusion window awaiting its attn@V close."""
 
+    # slots=True: created per fusion window on the hot dispatch path, keep instances small.
     geom: tuple[int, int]  # (q, k) attention-matrix geometry of the window
     window_inputs: set[int]  # input storage keys collected from the popped score chain
     suppressed: list[_OpRecord]  # popped score records + softmax + suppressed ops, dispatch order
@@ -245,6 +233,7 @@ class _FusedWindow:
 class _OpRecord:
     """One dispatched ATen op captured during the tracked forward."""
 
+    # slots=True: one record per dispatched op (thousands per forward), keep instances small.
     inputs: list[int] = field(default_factory=list)  # input storage keys
     outputs: list[int] = field(default_factory=list)  # output storage keys
     output_refs: list[torch.Tensor] = field(default_factory=list)  # strong refs
@@ -303,6 +292,7 @@ class TraceLivenessTracker(TorchDispatchMode):
         self.detach()
         self.reset()
         self._model = model
+        # Storage keys of params and buffers: static model memory, never counted as activations.
         self._param_storages = {storage_key(p) for p in model.parameters()} | {storage_key(b) for b in model.buffers()}
         module_names = {id(m): name for name, m in model.named_modules()}
         self._all_module_names = module_names
@@ -316,6 +306,7 @@ class TraceLivenessTracker(TorchDispatchMode):
 
         # Root hooks to bracket each forward run.
         self._handles.append(model.register_forward_pre_hook(self._root_pre_hook))
+        # Always run this hook to clean up even if the forward raises an exception.
         self._handles.append(model.register_forward_hook(self._root_post_hook, always_call=True))
 
         _push_mode(self)
@@ -424,7 +415,7 @@ class TraceLivenessTracker(TorchDispatchMode):
         return tuple(self._sdpa_notes)
 
     @contextmanager
-    def saved_tensors_context(self) -> Iterator[None]:
+    def saved_tensors_context(self) -> Generator[None, None, None]:
         """Pin autograd saved tensors into the live set (union semantics)."""
 
         def pack(tensor: torch.Tensor) -> torch.Tensor:
@@ -513,7 +504,7 @@ class TraceLivenessTracker(TorchDispatchMode):
             self._abort_fused_window("sdpa fusion aborted: forward ended inside the window")
         if output is None:
             # Forward raised: wipe all state so a subsequent forward starts clean.
-            self._wipe_on_exception()
+            self.reset()
             return
         try:
             self._replay_trace()
@@ -812,6 +803,7 @@ class TraceLivenessTracker(TorchDispatchMode):
             self._notes.append(f"in-place mutation: {module}")
 
     def _pin_outputs(self, output: Any) -> None:
+        """Pin returned tensors in the live set until forward finalization."""
         for tensor in iter_output_tensors(output):
             key = storage_key(tensor)
             self._live[key] = max(self._live.get(key, 0), tensor_bytes(tensor))
@@ -819,6 +811,7 @@ class TraceLivenessTracker(TorchDispatchMode):
             self._live_module.setdefault(key, _ROOT_LABEL)
 
     def _refresh_peak(self) -> None:
+        """Update the peak bytes and per-module snapshot for the live set."""
         total = sum(self._live.values())
         if total > self._peak_bytes:
             self._peak_bytes = total
@@ -830,7 +823,16 @@ class TraceLivenessTracker(TorchDispatchMode):
             self._peak_live_by_module = grouped
 
     def _finalize_peak(self) -> None:
-        """Compute the retained-through-backward peak for saved-tensor runs."""
+        """Compute the retained-through-backward peak for saved-tensor runs.
+
+        The replayed trace measures forward liveness, but tensors saved by
+        autograd remain resident until backward consumes them.
+        Therefore the retained peak is the union of the forward peak, autograd-saved tensors,
+        and any external tensors still live at the end of the forward pass.
+        Storage keys make this a true union: aliases and duplicate references
+        are counted once. The result updates the peak only when this retained
+        set is larger than the forward peak.
+        """
         if not self._saved_sizes:
             return
         retained: dict[int, int] = {}
@@ -850,6 +852,3 @@ class TraceLivenessTracker(TorchDispatchMode):
                 module = self._live_module.get(key, _UNKNOWN_LABEL)
                 grouped[module] = grouped.get(module, 0) + bytes_
             self._peak_live_by_module = grouped
-
-    def _wipe_on_exception(self) -> None:
-        self.reset()
