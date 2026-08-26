@@ -5,3 +5,4 @@ batch_schema:
 input_mode: schema
 optimizer: adamw
 output_format: markdown
+platform_overhead_bytes: 0
