@@ -21,7 +21,7 @@ try:
 except ImportError:  # torch < 2.1
     FlopCounterMode = None
 
-from vram_guard._types import Report
+from vram_guard._types import _PRIMITIVE_MARKER_KEY, _PRIMITIVE_VALUE_KEY, Report
 from vram_guard.builder import build_model
 from vram_guard.capture import load_sample_input
 from vram_guard.core._util import run_forward
@@ -199,6 +199,10 @@ def _assemble_notes(
         )
 
     notes = [note for note in (flops_note, backward_note, checkpoint_note, sdpa_note) if note]
+    if config.input_mode == "sample":
+        notes.append(
+            "Sample input loaded from a pickle file; pickle can execute arbitrary code — only use trusted inputs."
+        )
     if tracker.used_conservative_fallback:
         notes.append(
             "Activation liveness handled uncertain dispatch (custom autograd "
@@ -211,9 +215,6 @@ def _assemble_notes(
 # ------------------------------------------------------------------
 #  Schema reconstruction helpers
 # ------------------------------------------------------------------
-
-
-_PRIMITIVE_MARKER_KEY = "__vram_guard_primitive__"
 
 
 def _parse_dtype(dtype_str: str) -> torch.dtype:
@@ -245,9 +246,10 @@ def _reconstruct_inputs(
 
     Mirrors :func:`vram_guard.capture.capture_batch_schema`: each
     ``{"shape": [...], "dtype": "..."}`` entry is converted to a tensor via
-    ``torch.empty(..., device=device)``, each primitive marker is
+    ``torch.zeros(..., device=device)``, each primitive marker is
     converted to its default value, and nested ``dict`` / ``list`` structures
-    are preserved.
+    are preserved. Zeros (not ``torch.empty``) avoid garbage values that
+    crash integer-indexed ops (e.g. ``nn.Embedding``) in CPU backward mode.
 
     Args:
         schema: A :class:`BatchSchema` — a recursive dict / list of
@@ -273,10 +275,10 @@ def _reconstruct_inputs(
         leaf_dtype = _parse_dtype(dtype_str)
         if dtype is not None:
             leaf_dtype = dtype
-        return torch.empty(*shape, dtype=leaf_dtype, device=device)
+        return torch.zeros(*shape, dtype=leaf_dtype, device=device)
     if isinstance(schema, dict) and _PRIMITIVE_MARKER_KEY in schema:
         # Leaf: primitive marker — {"__vram_guard_primitive__": {"value": 0}}
-        return schema[_PRIMITIVE_MARKER_KEY]["value"]
+        return schema[_PRIMITIVE_MARKER_KEY][_PRIMITIVE_VALUE_KEY]
     if isinstance(schema, dict):
         return {key: _reconstruct_inputs(value, dtype=dtype, device=device) for key, value in schema.items()}
     if isinstance(schema, list | tuple):

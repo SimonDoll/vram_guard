@@ -14,9 +14,9 @@ import pytest
 import torch
 
 import vram_guard.core.profiler as profiler_module
-from vram_guard._types import BatchSchema, ProfileConfig, Report
+from vram_guard._types import BatchSchema, ProfileConfig, Report, primitive_marker
 from vram_guard.capture import capture_batch_schema, create_batch_schema, save_sample_input
-from vram_guard.core.profiler import profile
+from vram_guard.core.profiler import _reconstruct_inputs, profile
 from vram_guard.core.trace_liveness import TraceLivenessTracker
 
 
@@ -508,6 +508,17 @@ class TestProfileSampleMode:
         assert len(report.formatted_output) > 0
         _assert_flops_or_note(report)
 
+    def test_sample_mode_report_notes_warn_about_pickle(self, tmp_path: Path) -> None:
+        sample_path = tmp_path / "sample.pkl"
+        save_sample_input(torch.randn(2, 10), sample_path)
+        config = ProfileConfig(
+            model_factory="tests._fixtures:build_simple_model",
+            input_mode="sample",
+            input_path=str(sample_path),
+        )
+        report = profile(config)
+        assert any("pickle" in note for note in report.notes)
+
 
 class TestProfileGradientCheckpointing:
     def test_checkpointed_model_counts_transient_block_activations(
@@ -936,3 +947,16 @@ class TestProfileNoFlashAttn:
         report: Report = profile(self._config(backward_mode="cpu"))
         assert report.breakdown.activations_backward > 0
         assert report.formatted_output is not None
+
+
+def test_schema_reconstruction_uses_shared_marker_keys() -> None:
+    schema = {"x": {"shape": [2, 3], "dtype": "torch.float32"}, "label": primitive_marker(5)}
+    reconstructed = _reconstruct_inputs(schema, device="meta")
+    assert reconstructed["label"] == 5
+    assert tuple(reconstructed["x"].shape) == (2, 3)
+
+
+def test_reconstruct_inputs_uses_zeros_on_cpu() -> None:
+    schema = {"input_ids": {"shape": [2, 10], "dtype": "torch.int64"}}
+    inputs = _reconstruct_inputs(schema, device="cpu")
+    assert torch.equal(inputs["input_ids"], torch.zeros(2, 10, dtype=torch.int64))

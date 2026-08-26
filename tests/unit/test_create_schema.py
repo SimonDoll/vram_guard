@@ -26,3 +26,8 @@ def test_create_batch_schema_named_tensors() -> None:
 def test_create_batch_schema_empty_raises() -> None:
     with pytest.raises(ValueError, match="Must provide either 'shape' or named tensor"):
         create_batch_schema()
+
+
+def test_create_batch_schema_shape_and_named_raises() -> None:
+    with pytest.raises(ValueError, match="not both"):
+        create_batch_schema(shape=[2, 10], input_ids=([2, 10], "int64"))

@@ -77,14 +77,25 @@ def build_model(factory_path: str, config_path: str | Path | None = None) -> nn.
 
     try:
         module = importlib.import_module(module_name)
-        factory_func = getattr(module, func_name)
-    except (ImportError, AttributeError) as exc:
+    except ImportError as exc:
+        if exc.name is not None and exc.name != module_name:
+            # The factory module's own body failed to import something else
+            # (e.g. `import transformers`): surface the REAL error, do not mask it.
+            raise
         message = (
             f"Failed to resolve factory '{factory_path}': {exc}. "
             "If PyTorch is not installed, install it with: "
             "uv pip install 'vram_guard[cpu]' (or gpu_nvidia / gpu_amd)."
         )
         raise ValueError(message) from exc
+
+    try:
+        factory_func = getattr(module, func_name)
+    except AttributeError as exc:
+        raise ValueError(
+            f"Failed to resolve factory '{factory_path}': module '{module_name}' "
+            f"has no attribute '{func_name}' ({exc})."
+        ) from exc
 
     model = _call_factory(factory_func, config_path)
 

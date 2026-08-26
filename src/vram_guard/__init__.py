@@ -20,7 +20,11 @@ from vram_guard.capture import (
 from vram_guard.core.profiler import profile
 from vram_guard.report import format_report
 
-__version__ = importlib.metadata.version("vram_guard")
+try:
+    __version__ = importlib.metadata.version("vram_guard")
+except importlib.metadata.PackageNotFoundError:
+    # Source-tree / non-installed development checkout: no distribution metadata.
+    __version__ = "0.0.0.dev0"
 
 __all__ = [
     "BatchSchema",

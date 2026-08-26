@@ -52,7 +52,7 @@ def parse_byte_size(value: str) -> int:
         raise ValueError(_MESSAGE.replace("<value>", value))
     number, unit = match.groups()
     if unit is None:
-        return int(number)
+        return round(float(number))
     factor = _UNITS.get(unit.upper())
     if factor is None:
         raise ValueError(_MESSAGE.replace("<value>", value))

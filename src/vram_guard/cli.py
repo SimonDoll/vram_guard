@@ -364,7 +364,9 @@ def profile_command(
             raise click.exceptions.Exit(1)
         except Exception as exc:  # noqa: BLE001
             message = f"Error loading schema file from '{config_obj.input_path}': {exc}"
-            if Path(config_obj.input_path).read_bytes()[:2].startswith(b"\x80"):
+            with open(config_obj.input_path, "rb") as f:
+                is_pickle = f.read(2).startswith(b"\x80")
+            if is_pickle:
                 message += " If this is a pickled sample input, use --mode sample."
             click.echo(message, err=True)
             raise click.exceptions.Exit(1)
@@ -377,6 +379,13 @@ def profile_command(
         raise click.exceptions.Exit(1)
 
     config_obj = replace(config_obj, output_format=fmt, optimizer=parsed_optimizer)
+
+    if config_obj.input_mode == "sample":
+        click.echo(
+            "Warning: --mode sample deserializes a pickle file, which can execute arbitrary code. "
+            "Only use trusted .pkl files.",
+            err=True,
+        )
 
     try:
         report = profile(config_obj)

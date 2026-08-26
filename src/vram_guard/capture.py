@@ -114,6 +114,9 @@ def load_batch_schema(path: str | Path) -> BatchSchema:
 def save_sample_input(batch: Any, path: str | Path) -> None:
     """Pickle a real input sample and write it to *path*.
 
+    The produced pickle can execute arbitrary code when loaded; treat it as
+    untrusted data.
+
     Args:
         batch: A training batch — tensors, primitives, dicts, lists,
             tuples, or nested combinations.
@@ -124,6 +127,9 @@ def save_sample_input(batch: Any, path: str | Path) -> None:
 
 def load_sample_input(path: str | Path) -> Any:
     """Load a pickled input sample from *path*.
+
+    WARNING: pickle can execute arbitrary code during deserialization. Only
+    load sample files you created or fully trust.
 
     Args:
         path: Filesystem path to the pickle file.
@@ -157,6 +163,9 @@ def create_batch_schema(
     def _normalize_dtype(d: str | torch.dtype) -> str:
         s = str(d)
         return s if s.startswith("torch.") else f"torch.{s}"
+
+    if shape is not None and named_tensors:
+        raise ValueError("Provide either 'shape' or named tensor keyword arguments, not both.")
 
     if named_tensors:
         return {

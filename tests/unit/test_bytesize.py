@@ -57,6 +57,11 @@ def test_whitespace_around_number_and_unit() -> None:
     assert parse_byte_size("6 GB") == parse_byte_size(" 6GB ") == 6 * 1024**3
 
 
+def test_bare_float_rounded_to_nearest_int() -> None:
+    assert parse_byte_size("3.5") == 4
+    assert parse_byte_size("6.4") == 6
+
+
 def test_fraction_rounded_to_nearest_int() -> None:
     assert parse_byte_size("1.5GB") == round(1.5 * 1024**3)
     # Fractions are rounded, not truncated: 6.5 GiB must not silently become 6 GiB.
