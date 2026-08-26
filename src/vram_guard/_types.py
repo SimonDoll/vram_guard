@@ -106,12 +106,14 @@ class MemoryBreakdown:
 
     @property
     def total(self) -> int:
-        """Sum of all model components in bytes.
+        """Sum of all model components in bytes, assuming worst-case simultaneous allocation.
 
         Adds parameters, gradients, optimizer states and intermediates,
-        forward/backward activations, and master weights. Excludes the
-        :attr:`platform_overhead` padding, which contributes only to
-        :attr:`peak_estimate`.
+        forward/backward activations, and master weights. Forward and
+        backward activations never coexist in a real training step, so
+        ``total`` is an upper bound — use :attr:`peak_estimate` for the
+        realistic peak. Excludes the :attr:`platform_overhead` padding,
+        which contributes only to :attr:`peak_estimate`.
         """
         return (
             self.parameters

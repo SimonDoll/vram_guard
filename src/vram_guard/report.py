@@ -23,7 +23,9 @@ _METHODOLOGY_NOTE = (
     "Realistic Peak is phase-based (max(forward activations, backward phase, optimizer step intermediates)) "
     "plus the configured platform-overhead padding (Platform Overhead row). "
     "Actual GPU VRAM may still be higher due to memory fragmentation or unmodeled workspace buffers; "
-    "raise --platform-overhead / platform_overhead_bytes to add headroom."
+    "raise --platform-overhead / platform_overhead_bytes to add headroom. "
+    "Total is the worst-case simultaneous sum of all components (forward and backward activations never coexist); "
+    "Realistic Peak is the phase-based estimate."
 )
 
 
@@ -109,7 +111,7 @@ def _report_rows(report: Report) -> list[tuple[str, str]]:
         rows.append(("Platform Overhead", _format_memory_cell(b.platform_overhead)))
     if b.flops is not None:
         rows.append(("FLOPs", _format_flops_cell(b.flops)))
-    rows.append(("**Total**", _format_memory_cell(b.total)))
+    rows.append(("**Total (worst-case sum)**", _format_memory_cell(b.total)))
     peak_cell = _format_memory_cell(b.peak_estimate)
     if b.peak_tolerance_pct is not None:
         peak_cell = f"{peak_cell} ±{b.peak_tolerance_pct}%"
