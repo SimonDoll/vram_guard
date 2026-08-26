@@ -71,6 +71,14 @@ model buffers, and FSDP wrapping units.
 - **float8 dtype sizes.** `_dtype_bytes` uses `dtype.itemsize` instead of
   `finfo`/`iinfo` bit arithmetic, and `_parse_dtype` accepts `torch.dtype`
   instances ([#67]).
+- **bnb uint8 8-bit detection.** A "bnb"-named parameter with a uint8
+  dtype is reported as int8 (bnb `Int8Params` may store `uint8`), not
+  halved as int4 ([#69]).
+- **FSDP wrapping-unit overestimate.** `_max_layer_parameter_bytes` counts
+  each candidate unit at depth 2 (own direct parameters plus each direct
+  child's direct parameters), so a container such as a `ModuleList` of
+  transformer blocks no longer sums all sibling blocks into one wrapping
+  unit ([#69]).
 
 ## [0.3.0] - 2026-08-25
 **Clean-break rewrite of activation liveness with fused-kernel-aware forward
@@ -224,6 +232,7 @@ validation, and agent-friendly usage.
 [0.2.0]: https://github.com/SimonDoll/vram_guard/releases/tag/v0.2.0
 [0.3.0]: https://github.com/SimonDoll/vram_guard/releases/tag/v0.3.0
 [#67]: https://github.com/SimonDoll/vram_guard/pull/67
+[#69]: https://github.com/SimonDoll/vram_guard/pull/69
 [#50]: https://github.com/SimonDoll/vram_guard/pull/50
 [#49]: https://github.com/SimonDoll/vram_guard/pull/49
 [#48]: https://github.com/SimonDoll/vram_guard/pull/48

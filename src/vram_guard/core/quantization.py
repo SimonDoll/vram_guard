@@ -60,10 +60,11 @@ def detect_format(name: str, dtype: torch.dtype) -> QuantizationFormat | None:
 
     Detection is dtype-first (fp8 dtypes), then an explicit 4-bit name heuristic
     (``"4bit"``/``"int4"``/``"awq"``/``"gptq"`` in the lowercased parameter
-    name), then a ``"bnb"`` name check that maps to INT8 only for int8 dtypes,
-    and finally the int8/uint8 dtype default. The ``"bnb"`` token alone does
-    NOT imply 4-bit: a bnb int8 parameter whose name contains ``"bnb"`` is
-    INT8; bnb ``Params4bit`` parameters are classified INT4 by the caller
+    name), then a ``"bnb"`` name check that maps to INT8 for int8/uint8
+    dtypes, and finally the int8/uint8 dtype default. The ``"bnb"`` token
+    alone does NOT imply 4-bit: a bnb int8/uint8 parameter whose name
+    contains ``"bnb"`` is INT8; bnb ``Params4bit`` parameters are classified
+    INT4 by the caller
     (the engine), authoritatively, from the parameter type rather than the name.
 
     Args:
@@ -81,7 +82,7 @@ def detect_format(name: str, dtype: torch.dtype) -> QuantizationFormat | None:
     if any(token in lowered for token in ("4bit", "int4", "awq", "gptq")):
         return QuantizationFormat.INT4
     if "bnb" in lowered:
-        return QuantizationFormat.INT8 if dtype is torch.int8 else QuantizationFormat.INT4
+        return QuantizationFormat.INT8 if dtype in (torch.int8, torch.uint8) else QuantizationFormat.INT4
     if dtype in (torch.int8, torch.uint8):
         return QuantizationFormat.INT8
     return None

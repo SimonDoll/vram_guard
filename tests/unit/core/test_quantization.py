@@ -95,9 +95,9 @@ def test_detect_format_bnb_int8_is_int8() -> None:
     assert detect_format("layer.weight_bnb", torch.int8) is QuantizationFormat.INT8
 
 
-def test_detect_format_bnb_uint8_is_int4() -> None:
-    # bnb uint8 (packed 4-bit) parameters still map to INT4.
-    assert detect_format("layer.weight_bnb", torch.uint8) is QuantizationFormat.INT4
+def test_detect_format_bnb_uint8_is_int8() -> None:
+    # bnb Int8Params may store uint8; uint8 must map to INT8, not INT4.
+    assert detect_format("layer.weight_bnb", torch.uint8) is QuantizationFormat.INT8
 
 
 def test_parameter_memory_auto_detect_quantization() -> None:
@@ -108,6 +108,17 @@ def test_parameter_memory_auto_detect_quantization() -> None:
 
     model = QuantizedModel()
     assert parameter_memory(model) == 1056  # 1024 bytes + 32 bytes scale
+
+
+def test_parameter_memory_bnb_uint8_is_8bit() -> None:
+    class BnbUint8Model(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            # bnb Int8Params may be uint8; the "bnb" name marks 8-bit.
+            self.weight_bnb = nn.Parameter(torch.empty(1024, dtype=torch.uint8), requires_grad=False)
+
+    model = BnbUint8Model()
+    assert parameter_memory(model) == 1056  # 1024 data + 32 scale bytes
 
 
 def test_parameter_memory_fp8_auto_detect() -> None:
