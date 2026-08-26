@@ -479,6 +479,15 @@ class TraceLivenessTracker(TorchDispatchMode):
         """
 
         def pack(tensor: torch.Tensor) -> torch.Tensor:
+            """Pin a saved tensor into the live set unless it is static.
+
+            Args:
+                tensor: Tensor saved by autograd for the backward pass.
+
+            Returns:
+                The tensor unchanged (required by the saved-tensor hook
+                contract).
+            """
             key = storage_key(tensor)
             # SDPA attention matrices modeled as recomputed are not saved for
             # backward: the flash/mem-efficient kernel recomputes them, so they
@@ -492,6 +501,15 @@ class TraceLivenessTracker(TorchDispatchMode):
             return tensor
 
         def unpack(tensor: torch.Tensor) -> torch.Tensor:
+            """Return a saved tensor unchanged.
+
+            Args:
+                tensor: Tensor being unpacked for the backward pass.
+
+            Returns:
+                The tensor unchanged (required by the saved-tensor hook
+                contract).
+            """
             return tensor
 
         with torch.autograd.graph.saved_tensors_hooks(pack, unpack):

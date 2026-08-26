@@ -32,6 +32,19 @@ def _wrap_checkpoint(original: Any) -> Any:
     """Wrap a checkpoint function with activation-tracker scope bracketing."""
 
     def patched(target: Any, *args: Any, **kwargs: Any) -> Any:
+        """Call *original* under activation-tracker scope bracketing.
+
+        Marks the target module as checkpointed and brackets the call with
+        checkpoint block begin/end when an active tracker is present, and
+        forces ``use_reentrant=False`` unless the caller already set it.
+
+        Args:
+            target: The function or module passed to the checkpoint call.
+            *args: Positional arguments forwarded to the original checkpoint
+                function.
+            **kwargs: Keyword arguments forwarded to the original checkpoint
+                function.
+        """
         tracker = _active_tracker.get()
         module = _function_to_module(target)
         if tracker is not None and module is not None:

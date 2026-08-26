@@ -33,7 +33,20 @@ _MESSAGE: Final = (
 
 
 def parse_byte_size(value: str) -> int:
-    """Parse ``value`` into an integer byte count, rounding any fraction."""
+    """Parse ``value`` into an integer byte count, rounding any fraction.
+
+    Args:
+        value: Human-readable size such as ``"6GB"``, ``"7000MB"``, or
+            ``"3000000"``. Units are binary (KB=2^10, MB=2^20, GB=2^30,
+            TB=2^40); a bare number is raw bytes.
+
+    Returns:
+        The parsed byte count as an integer.
+
+    Raises:
+        ValueError: If *value* is not a valid size string or uses an unknown
+            unit.
+    """
     match = _PATTERN.match(value)
     if match is None:
         raise ValueError(_MESSAGE.replace("<value>", value))
