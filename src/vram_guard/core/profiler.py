@@ -21,7 +21,7 @@ try:
 except ImportError:  # torch < 2.1
     FlopCounterMode = None
 
-from vram_guard._types import Report
+from vram_guard._types import _PRIMITIVE_MARKER_KEY, _PRIMITIVE_VALUE_KEY, Report
 from vram_guard.builder import build_model
 from vram_guard.capture import load_sample_input
 from vram_guard.core._util import run_forward
@@ -213,9 +213,6 @@ def _assemble_notes(
 # ------------------------------------------------------------------
 
 
-_PRIMITIVE_MARKER_KEY = "__vram_guard_primitive__"
-
-
 def _parse_dtype(dtype_str: str) -> torch.dtype:
     """Parse a dtype string into a :class:`torch.dtype`.
 
@@ -276,7 +273,7 @@ def _reconstruct_inputs(
         return torch.empty(*shape, dtype=leaf_dtype, device=device)
     if isinstance(schema, dict) and _PRIMITIVE_MARKER_KEY in schema:
         # Leaf: primitive marker — {"__vram_guard_primitive__": {"value": 0}}
-        return schema[_PRIMITIVE_MARKER_KEY]["value"]
+        return schema[_PRIMITIVE_MARKER_KEY][_PRIMITIVE_VALUE_KEY]
     if isinstance(schema, dict):
         return {key: _reconstruct_inputs(value, dtype=dtype, device=device) for key, value in schema.items()}
     if isinstance(schema, list | tuple):

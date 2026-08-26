@@ -14,9 +14,9 @@ import pytest
 import torch
 
 import vram_guard.core.profiler as profiler_module
-from vram_guard._types import BatchSchema, ProfileConfig, Report
+from vram_guard._types import BatchSchema, ProfileConfig, Report, primitive_marker
 from vram_guard.capture import capture_batch_schema, create_batch_schema, save_sample_input
-from vram_guard.core.profiler import profile
+from vram_guard.core.profiler import _reconstruct_inputs, profile
 from vram_guard.core.trace_liveness import TraceLivenessTracker
 
 
@@ -936,3 +936,10 @@ class TestProfileNoFlashAttn:
         report: Report = profile(self._config(backward_mode="cpu"))
         assert report.breakdown.activations_backward > 0
         assert report.formatted_output is not None
+
+
+def test_schema_reconstruction_uses_shared_marker_keys() -> None:
+    schema = {"x": {"shape": [2, 3], "dtype": "torch.float32"}, "label": primitive_marker(5)}
+    reconstructed = _reconstruct_inputs(schema, device="meta")
+    assert reconstructed["label"] == 5
+    assert tuple(reconstructed["x"].shape) == (2, 3)
