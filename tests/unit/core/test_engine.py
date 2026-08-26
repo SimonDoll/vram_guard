@@ -354,3 +354,12 @@ def test_memory_breakdown_master_weights_requires_mp_dtype(dtype: torch.dtype | 
         model = nn.Linear(10, 20)
     with pytest.raises(ValueError, match="master_weights=True requires"):
         memory_breakdown(model, dtype=dtype, master_weights=True)
+
+
+def test_max_layer_parameter_bytes_uses_non_leaf_wrapping_units() -> None:
+    from vram_guard.core.engine import _max_layer_parameter_bytes
+
+    model = nn.Sequential(nn.Linear(10, 20), nn.Linear(20, 20))
+    # Largest leaf Linear(20,20) = 420 elems (1680 B); the Sequential subtree
+    # is 220 + 420 = 640 elems (2560 B) — the FSDP wrap unit size.
+    assert _max_layer_parameter_bytes(model) == 2560

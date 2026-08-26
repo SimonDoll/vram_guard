@@ -147,12 +147,18 @@ def master_weights_memory(model: nn.Module) -> int:
 
 
 def _max_layer_parameter_bytes(model: nn.Module, dtype: torch.dtype | None = None) -> int:
-    """Return the largest leaf module's parameter memory in bytes."""
+    """Return the largest module's recursive parameter memory in bytes.
+
+    FSDP wrapping units are typically non-leaf modules (e.g. Transformer
+    blocks), so the transient re-materialization overhead is the largest
+    module's total parameter bytes (recursive over its subtree), not the
+    largest leaf's.
+    """
     return max(
         (
             sum(p.numel() * (p.element_size() if dtype is None else _dtype_bytes(dtype)) for p in module.parameters())
             for module in model.modules()
-            if next(module.children(), None) is None and next(module.parameters(recurse=False), None) is not None
+            if next(module.parameters(), None) is not None
         ),
         default=0,
     )
