@@ -109,6 +109,9 @@ fixable = ["ALL"]
 known-first-party = ["vram_guard"]
 extra-standard-library = []
 
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+
 [tool.ruff.format]
 quote-style = "double"
 indent-style = "space"
