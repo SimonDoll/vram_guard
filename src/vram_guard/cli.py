@@ -380,6 +380,13 @@ def profile_command(
 
     config_obj = replace(config_obj, output_format=fmt, optimizer=parsed_optimizer)
 
+    if config_obj.input_mode == "sample":
+        click.echo(
+            "Warning: --mode sample deserializes a pickle file, which can execute arbitrary code. "
+            "Only use trusted .pkl files.",
+            err=True,
+        )
+
     try:
         report = profile(config_obj)
     except Exception as exc:  # noqa: BLE001

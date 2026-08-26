@@ -199,6 +199,10 @@ def _assemble_notes(
         )
 
     notes = [note for note in (flops_note, backward_note, checkpoint_note, sdpa_note) if note]
+    if config.input_mode == "sample":
+        notes.append(
+            "Sample input loaded from a pickle file; pickle can execute arbitrary code — only use trusted inputs."
+        )
     if tracker.used_conservative_fallback:
         notes.append(
             "Activation liveness handled uncertain dispatch (custom autograd "

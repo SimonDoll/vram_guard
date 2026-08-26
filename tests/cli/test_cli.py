@@ -93,6 +93,13 @@ class TestProfileSampleMode:
         assert "Parameters" in result.stdout  # type: ignore[union-attr]
         assert "Total" in result.stdout  # type: ignore[union-attr]
 
+    def test_sample_mode_emits_pickle_warning(self, script_runner: ScriptRunner, tmp_path: Path) -> None:
+        sample_path = tmp_path / "sample.pkl"
+        save_sample_input(torch.randn(2, 10), sample_path)
+        result = _run_profile(script_runner, mode="sample", input_path=sample_path)
+        assert result.returncode == 0  # type: ignore[union-attr]
+        assert "pickle" in result.stderr  # type: ignore[union-attr]
+
 
 class TestProfileShapeOverride:
     def test_shape_overrides_profile_config_batch_schema(self, script_runner: ScriptRunner, tmp_path: Path) -> None:

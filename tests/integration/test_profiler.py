@@ -508,6 +508,17 @@ class TestProfileSampleMode:
         assert len(report.formatted_output) > 0
         _assert_flops_or_note(report)
 
+    def test_sample_mode_report_notes_warn_about_pickle(self, tmp_path: Path) -> None:
+        sample_path = tmp_path / "sample.pkl"
+        save_sample_input(torch.randn(2, 10), sample_path)
+        config = ProfileConfig(
+            model_factory="tests._fixtures:build_simple_model",
+            input_mode="sample",
+            input_path=str(sample_path),
+        )
+        report = profile(config)
+        assert any("pickle" in note for note in report.notes)
+
 
 class TestProfileGradientCheckpointing:
     def test_checkpointed_model_counts_transient_block_activations(
