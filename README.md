@@ -155,6 +155,7 @@ they work identically on NVIDIA CUDA and AMD ROCm.
 
 ## Documentation
 
+- [docs/architecture.md](docs/architecture.md) Architecture overview: pipeline diagram, public API, and engine internals.
 - [docs/vram-computation.md](docs/vram-computation.md) Memory accounting methodology.
 - [docs/per-layer-and-peft.md](docs/per-layer-and-peft.md) Per-layer breakdowns, PEFT/LoRA, and HF models.
 - [docs/docker.md](docs/docker.md) Docker images and GPU backend setup.
