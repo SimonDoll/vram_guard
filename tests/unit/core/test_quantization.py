@@ -22,6 +22,11 @@ class Params4bit(torch.nn.Parameter):
     def __new__(cls, packed_elements: int) -> "Params4bit":
         return super().__new__(cls, torch.empty(packed_elements, dtype=torch.uint8), requires_grad=False)
 
+    def __init__(self, packed_elements: int) -> None:
+        # The tensor is fully constructed in __new__; Parameter.__init__ would
+        # re-validate a `data` argument we do not pass.
+        del packed_elements
+
 
 class Linear4bit(nn.Module):
     """Stand-in for bnb Linear4bit: weight IS a Params4bit parameter."""
