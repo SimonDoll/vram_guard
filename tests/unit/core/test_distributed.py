@@ -205,6 +205,30 @@ def test_memory_breakdown_fsdp_full_shard_uses_wrapping_unit() -> None:
     assert bd.parameters == (total_elems * 4) // 2 + 48800
 
 
+def test_memory_breakdown_fsdp_deep_model_wrap_unit_is_single_block() -> None:
+    class Block(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.ln1 = nn.Linear(10, 10)  # 110 elems
+            self.fc = nn.Linear(10, 20)  # 220 elems
+            self.ln2 = nn.Linear(20, 10)  # 210 elems
+
+    class DeepModel(nn.Module):
+        def __init__(self, num_blocks: int) -> None:
+            super().__init__()
+            self.embed = nn.Linear(10, 10)  # 110 elems
+            self.layers = nn.ModuleList([Block() for _ in range(num_blocks)])
+            self.head = nn.Linear(10, 10)  # 110 elems
+
+    # Same structure as the test_engine deep-model test: embed 110 + 3 blocks
+    # (540 each) + head 110 = 1840 elems. The wrap unit is one block
+    # (2160 B), not all 3 sibling blocks (6480 B).
+    model = DeepModel(num_blocks=3)
+    total_elems = 110 + 3 * 540 + 110  # 1840
+    bd = memory_breakdown(model, distributed_strategy="fsdp_full_shard", world_size=2)
+    assert bd.parameters == (total_elems * 4) // 2 + 2160  # 3680 + 2160 = 5840
+
+
 def test_apply_sharding_tensor_parallelism() -> None:
     bd = _simple_breakdown()
     result = apply_sharding(bd, DistributedStrategy.TENSOR_PARALLELISM, world_size=4)

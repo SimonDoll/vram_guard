@@ -374,6 +374,29 @@ def test_max_layer_parameter_bytes_single_unit_uses_root() -> None:
     assert _max_layer_parameter_bytes(model) == 880
 
 
+def test_max_layer_parameter_bytes_deep_model_uses_single_block() -> None:
+    class Block(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.ln1 = nn.Linear(10, 10)  # 110 elems
+            self.fc = nn.Linear(10, 20)  # 220 elems
+            self.ln2 = nn.Linear(20, 10)  # 210 elems
+
+    class DeepModel(nn.Module):
+        def __init__(self, num_blocks: int) -> None:
+            super().__init__()
+            self.embed = nn.Linear(10, 10)  # 110 elems
+            self.layers = nn.ModuleList([Block() for _ in range(num_blocks)])
+            self.head = nn.Linear(10, 10)  # 110 elems
+
+    # 3 sibling blocks of 540 elems each (ln1 110 + fc 220 + ln2 210 = 2160 B).
+    # The outer `layers` ModuleList must NOT be the wrapping unit: recursive
+    # counting would sum all 3 sibling blocks (6480 B); depth-2 counting caps
+    # the unit at a single block (2160 B).
+    model = DeepModel(num_blocks=3)
+    assert _max_layer_parameter_bytes(model) == 2160
+
+
 def test_dtype_bytes_matches_itemsize() -> None:
     assert _dtype_bytes(torch.bool) == 1
     assert _dtype_bytes(torch.float32) == 4

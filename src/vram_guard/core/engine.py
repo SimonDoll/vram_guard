@@ -145,16 +145,22 @@ def _max_layer_parameter_bytes(model: nn.Module, dtype: torch.dtype | None = Non
 
     FSDP wrapping units are typically non-leaf modules (e.g. Transformer
     blocks), so the transient re-materialization overhead is the largest
-    non-root module's total parameter bytes (recursive over its subtree).
-    The root is excluded: wrapping the whole model at the root is not the
-    typical configuration, and including it would always select the entire
-    model. When no non-root module owns parameters (a single-unit model),
-    the root itself is the wrapping unit and its bytes are returned.
+    non-root module's parameter bytes. Each candidate unit is counted at
+    depth 2 (the module's own direct parameters plus each direct child's
+    direct parameters), so a container such as a ``ModuleList`` of blocks
+    no longer sums every sibling block into a single unit. The root is
+    excluded: wrapping the whole model at the root is not the typical
+    configuration, and including it would always select the entire model.
+    When no non-root module owns parameters (a single-unit model), the root
+    itself is the wrapping unit and its bytes are returned.
     """
 
     def unit_bytes(module: nn.Module) -> int:
-        return sum(
-            p.numel() * (p.element_size() if dtype is None else _dtype_bytes(dtype)) for p in module.parameters()
+        def param_bytes(param: nn.Parameter) -> int:
+            return param.numel() * (param.element_size() if dtype is None else _dtype_bytes(dtype))
+
+        return sum(param_bytes(p) for p in module.parameters(recurse=False)) + sum(
+            param_bytes(p) for child in module.children() for p in child.parameters(recurse=False)
         )
 
     return max(
