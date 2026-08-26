@@ -364,7 +364,9 @@ def profile_command(
             raise click.exceptions.Exit(1)
         except Exception as exc:  # noqa: BLE001
             message = f"Error loading schema file from '{config_obj.input_path}': {exc}"
-            if Path(config_obj.input_path).read_bytes()[:2].startswith(b"\x80"):
+            with open(config_obj.input_path, "rb") as f:
+                is_pickle = f.read(2).startswith(b"\x80")
+            if is_pickle:
                 message += " If this is a pickled sample input, use --mode sample."
             click.echo(message, err=True)
             raise click.exceptions.Exit(1)

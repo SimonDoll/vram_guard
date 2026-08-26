@@ -131,6 +131,13 @@ class TestProfilePickleHint:
         assert result.returncode != 0
         assert "--mode sample" in result.stderr
 
+    def test_empty_schema_file_has_no_pickle_hint(self, script_runner: ScriptRunner, tmp_path: Path) -> None:
+        empty = tmp_path / "empty.json"
+        empty.write_bytes(b"")
+        result = script_runner.run(["vguard", "profile", "--factory", _FACTORY, "--input", str(empty)])
+        assert result.returncode != 0
+        assert "--mode sample" not in result.stderr
+
 
 class TestProfileOptimizer:
     def test_sgd_optimizer_is_accepted(self, script_runner: ScriptRunner) -> None:
