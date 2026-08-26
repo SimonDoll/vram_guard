@@ -14,7 +14,7 @@ and a CI gate keeps it that way. No runtime behavior changes.
 
 - Docstring style gate in CI: `uv run ruff check src --select D` (ruff pydocstyle
   rules with the Google convention) runs in `ci.sh`, the GitHub Actions CI
-  workflow, and the release workflow.
+  workflow, the release workflow, and the pre-commit hooks.
 
 ### Changed
 
