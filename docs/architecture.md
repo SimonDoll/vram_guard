@@ -13,34 +13,27 @@ the estimation phases, and the CLI (or the Python API) renders the result and
 enforces the budget gate.
 
 ```mermaid
-flowchart LR
+flowchart TB
     subgraph USER["User code"]
-        direction LR
         F["Model factory<br/><code>MODULE:ATTR</code><br/>e.g. <code>train.model:build_model</code>"]
         S["Batch schema<br/>JSON file or<br/><code>create_batch_schema()</code>"]
         X["Sample input<br/>pickle for<br/>exotic inputs"]
         C["Profile config<br/><code>ProfileConfig</code><br/>or YAML + CLI flags"]
-        F ~~~ S ~~~ X ~~~ C
     end
 
     subgraph API["Public API (vram_guard)"]
-        direction LR
         B["build_model()<br/>dynamic import +<br/>factory invocation"]
         CS["create_batch_schema()<br/>capture / load / save<br/>schema + sample helpers"]
         PR["profile(config)<br/>orchestrates the<br/>whole run"]
         FR["format_report()<br/>Markdown / JSON /<br/>HTML rendering"]
-        B ~~~ CS ~~~ PR ~~~ FR
     end
 
     subgraph CLI["Command line"]
-        direction LR
         C1["cli.py<br/>vguard profile<br/>--max-peak budget gate"]
         OUT["exit 0: fits<br/>exit 1: over budget"]
-        C1 ~~~ OUT
     end
 
     subgraph ENG["Engine internals"]
-        direction TB
         DEV["core/devices.py<br/>init_meta_weights()<br/>builds the model on meta"]
         TR["core/trace_liveness.py<br/>ATen dispatch trace<br/>+ storage-liveness replay<br/>forward peak, per-layer"]
         BW["core/backward.py<br/>saved-tensor estimate<br/>+ backward peak simulation"]
@@ -49,8 +42,6 @@ flowchart LR
         CK["core/checkpointing.py<br/>gradient-checkpoint<br/>scope tracking"]
         DEV -->|"meta model"| TR
         TR -->|"forward trace"| BW
-        PR -->|"runs"| DEV
-        PR -->|"static components"| EN
         SD -.->|"recompute policy"| TR
         SD -.->|"recompute policy"| BW
         CK -.->|"scope brackets"| TR
@@ -60,20 +51,25 @@ flowchart LR
     S --> CS
     X --> CS
     C -->|"drives"| PR
-    B -->|"model instance"| PR
-    CS -->|"input spec"| PR
+    PR -->|"renders"| FR
     FR -->|"rendered report"| C1
     C1 -->|"budget gate"| OUT
+    PR -->|"runs"| DEV
+    PR -->|"static components"| EN
+    OUT ~~~ DEV
+    OUT ~~~ EN
+    DEV ~~~ SD
+    DEV ~~~ CK
 ```
 
-The pipeline reads left to right; the engine internals sit on the right:
+The pipeline reads top to bottom:
 
 - **User code**: the only parts of a training project `vram_guard` ever
   touches. Everything else runs on reconstructed shapes, never on real
   tensors.
-- **Public API**: the symbols exported from the `vram_guard` package (and the
-  `vguard` console script). Each entry point owns one responsibility: resolve
-  the factory, describe the input, orchestrate the run, render the report.
+- **Public API**: the symbols exported from the `vram_guard` package. Each
+  entry point owns one responsibility: resolve the factory, describe the
+  input, orchestrate the run, render the report.
 - **Command line**: `vguard profile` drives the same pipeline from a terminal
   and enforces the `--max-peak` budget gate.
 - **Engine internals**: the estimation machinery, reached only through
