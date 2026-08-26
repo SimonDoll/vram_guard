@@ -1,12 +1,13 @@
 """Report formatting utilities.
 
-Formats a :class:`~vram_guard._types.Report` as Markdown or JSON
+Formats a :class:`~vram_guard._types.Report` as Markdown, JSON, or HTML
 with human-readable byte sizes using binary units (GB / MB / KB)
 and scaled FLOP counts (MFLOPs / GFLOPs / TFLOPs).
 """
 
 from __future__ import annotations
 
+import html
 import json
 import math
 from typing import Any
@@ -15,6 +16,15 @@ from vram_guard._types import Report
 
 _BINARY_UNITS = ("B", "KB", "MB", "GB", "TB")
 _FLOP_UNITS = ("FLOPs", "KFLOPs", "MFLOPs", "GFLOPs", "TFLOPs")
+
+# Shared by the Markdown, JSON, and HTML renderers so every format carries
+# the same caveats.
+_METHODOLOGY_NOTE = (
+    "Realistic Peak is phase-based (max(forward activations, backward phase, optimizer step intermediates)) "
+    "plus the configured platform-overhead padding (Platform Overhead row). "
+    "Actual GPU VRAM may still be higher due to memory fragmentation or unmodeled workspace buffers; "
+    "raise --platform-overhead / platform_overhead_bytes to add headroom."
+)
 
 
 def human_readable_bytes(n: int) -> str:
@@ -71,9 +81,17 @@ def _format_flops_cell(n: int) -> str:
     return f"{n:,} ({human_readable_flops(n)})"
 
 
-def _format_markdown(report: Report) -> str:
+def _report_rows(report: Report) -> list[tuple[str, str]]:
+    """Return the component-table rows shared by every renderer.
+
+    Args:
+        report: The report to render.
+
+    Returns:
+        A list of ``(label, value)`` pairs. The ``Total`` and ``Realistic
+        Peak`` labels carry Markdown ``**bold**`` markers.
+    """
     b = report.breakdown
-    distributed = b.world_size > 1
     rows: list[tuple[str, str]] = [
         ("Parameters", _format_memory_cell(b.parameters)),
         ("Gradients", _format_memory_cell(b.gradients)),
@@ -96,10 +114,21 @@ def _format_markdown(report: Report) -> str:
     if b.peak_tolerance_pct is not None:
         peak_cell = f"{peak_cell} ±{b.peak_tolerance_pct}%"
     rows.append(("**Realistic Peak**", peak_cell))
+    return rows
 
+
+def _report_notes(report: Report) -> list[str]:
+    notes = list(report.notes)
+    notes.append(_METHODOLOGY_NOTE)
+    return notes
+
+
+def _format_markdown(report: Report) -> str:
+    b = report.breakdown
+    distributed = b.world_size > 1
     vram_header = "Per-Device VRAM" if distributed else "VRAM"
     lines = [f"| Component | {vram_header} |", "|---|---|"]
-    for label, value in rows:
+    for label, value in _report_rows(report):
         lines.append(f"| {label} | {value} |")
 
     if distributed:
@@ -115,17 +144,9 @@ def _format_markdown(report: Report) -> str:
         for module_name, layer_bytes in b.per_layer_memory.items():
             lines.append(f"| {module_name} | {_format_memory_cell(layer_bytes)} |")
 
-    notes = list(report.notes)
-    notes.append(
-        "Realistic Peak is phase-based (max(forward activations, backward phase, optimizer step intermediates)) "
-        "plus the configured platform-overhead padding (Platform Overhead row). "
-        "Actual GPU VRAM may still be higher due to memory fragmentation or unmodeled workspace buffers; "
-        "raise --platform-overhead / platform_overhead_bytes to add headroom."
-    )
-
     lines.append("")
     lines.append("### Notes")
-    for note in notes:
+    for note in _report_notes(report):
         lines.append(f"- {note}")
 
     return "\n".join(lines)
@@ -177,20 +198,63 @@ def _format_json(report: Report) -> str:
         human_readable["cluster_total"] = human_readable_bytes(b.cluster_total)
         human_readable["cluster_peak_estimate"] = human_readable_bytes(b.cluster_peak_estimate)
 
-    notes = list(report.notes)
-    notes.append(
-        "Realistic Peak is phase-based (max(forward activations, backward phase, optimizer step intermediates)) "
-        "plus the configured platform-overhead padding (Platform Overhead row). "
-        "Actual GPU VRAM may still be higher due to memory fragmentation or unmodeled workspace buffers; "
-        "raise --platform-overhead / platform_overhead_bytes to add headroom."
-    )
-
     payload = {
         "breakdown": breakdown,
         "human_readable": human_readable,
-        "notes": notes,
+        "notes": _report_notes(report),
     }
     return json.dumps(payload, indent=2)
+
+
+def _format_html(report: Report) -> str:
+    """Render the report as a self-contained HTML table fragment."""
+    b = report.breakdown
+    distributed = b.world_size > 1
+    vram_header = "Per-Device VRAM" if distributed else "VRAM"
+
+    def row(label: str, value: str) -> str:
+        strong = label.startswith("**") and label.endswith("**")
+        label_html = html.escape(label[2:-2] if strong else label)
+        if strong:
+            label_html = f"<strong>{label_html}</strong>"
+        return (
+            f'<tr><td>{label_html}</td><td style="text-align:right; white-space:nowrap;">{html.escape(value)}</td></tr>'
+        )
+
+    lines = [
+        "<table>",
+        "<thead>",
+        f'<tr><th>Component</th><th style="text-align:right;">{html.escape(vram_header)}</th></tr>',
+        "</thead>",
+        "<tbody>",
+    ]
+    for label, value in _report_rows(report):
+        lines.append(row(label, value))
+    if distributed:
+        lines.append(f'<tr><td>World Size</td><td style="text-align:right;">{b.world_size}</td></tr>')
+        lines.append(row("**Cluster Realistic Peak**", _format_memory_cell(b.cluster_peak_estimate)))
+        lines.append(row("**Cluster Total**", _format_memory_cell(b.cluster_total)))
+    lines.append("</tbody>")
+    lines.append("</table>")
+
+    parts = ["\n".join(lines)]
+
+    if b.per_layer_memory is not None:
+        per_layer = [
+            "<table>",
+            "<thead>",
+            '<tr><th>Module</th><th style="text-align:right;">Bytes</th></tr>',
+            "</thead>",
+            "<tbody>",
+        ]
+        for module_name, layer_bytes in b.per_layer_memory.items():
+            per_layer.append(row(module_name, _format_memory_cell(layer_bytes)))
+        per_layer.append("</tbody>")
+        per_layer.append("</table>")
+        parts.append("\n".join(per_layer))
+
+    parts.append("<ul>" + "".join(f"<li>{html.escape(note)}</li>" for note in _report_notes(report)) + "</ul>")
+    return "\n\n".join(parts)
 
 
 def format_report(report: Report, format: str = "markdown") -> str:
@@ -198,18 +262,22 @@ def format_report(report: Report, format: str = "markdown") -> str:
 
     Args:
         report: The report to format.
-        format: Output format — ``"markdown"`` or ``"json"``.
+        format: Output format — ``"markdown"``, ``"json"``, or ``"html"``.
 
     Returns:
         Formatted report string.  When *format* is ``"json"`` the result is
-        valid JSON; when ``"markdown"`` it is a GH-flavoured Markdown table.
+        valid JSON; when ``"markdown"`` it is a GH-flavoured Markdown table;
+        when ``"html"`` it is a self-contained HTML table fragment suitable
+        for ``IPython.display.HTML``.
 
     Raises:
         ValueError: If *format* is not one of the supported values.
     """
-    if format not in ("markdown", "json"):
-        raise ValueError(f"Unsupported format {format!r}; expected 'markdown' or 'json'")
+    if format not in ("markdown", "json", "html"):
+        raise ValueError(f"Unsupported format {format!r}; expected 'markdown', 'json', or 'html'")
 
     if format == "json":
         return _format_json(report)
+    if format == "html":
+        return _format_html(report)
     return _format_markdown(report)

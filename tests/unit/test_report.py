@@ -210,3 +210,61 @@ def test_json_omits_per_layer_key_when_absent(base_breakdown: MemoryBreakdown) -
     output = format_report(report, format="json")
     parsed = json.loads(output)
     assert "per_layer" not in parsed["breakdown"]
+
+
+# ------------------------------------------------------------------
+#  HTML format
+# ------------------------------------------------------------------
+
+
+def test_html_format_renders_main_table(base_breakdown: MemoryBreakdown) -> None:
+    report = Report(breakdown=base_breakdown)
+    output = format_report(report, format="html")
+    assert "<table>" in output
+    assert "<th>Component</th>" in output
+    assert "Parameters" in output
+    assert "<strong>Realistic Peak</strong>" in output
+
+
+def test_html_format_rows_match_markdown_rows(base_breakdown: MemoryBreakdown) -> None:
+    report = Report(breakdown=base_breakdown)
+    html_output = format_report(report, format="html")
+    for line in format_report(report, format="markdown").splitlines():
+        if line.startswith("| ") and " | " in line:
+            label, value = line.strip("|").split("|")
+            assert label.strip().strip("*") in html_output
+            assert value.strip() in html_output
+
+
+def test_html_format_includes_conditional_rows() -> None:
+    breakdown = MemoryBreakdown(
+        parameters=100,
+        gradients=100,
+        optimizer_states=200,
+        activations_forward=50,
+        flops=1_234_567,
+        peak_tolerance_pct=20,
+    )
+    output = format_report(Report(breakdown=breakdown), format="html")
+    assert "1,234,567 (1.23 MFLOPs)" in output
+    assert "±20%" in output
+
+
+def test_html_format_escapes_per_layer_module_names() -> None:
+    breakdown = MemoryBreakdown(
+        parameters=100,
+        gradients=100,
+        optimizer_states=200,
+        activations_forward=50,
+        per_layer_memory={"<attn>": 160},
+    )
+    output = format_report(Report(breakdown=breakdown), format="html")
+    assert "&lt;attn&gt;" in output
+    assert "160 B (160.00 B)" in output
+
+
+def test_html_format_includes_notes(base_breakdown: MemoryBreakdown) -> None:
+    report = Report(breakdown=base_breakdown, notes=["checkpointing enabled"])
+    output = format_report(report, format="html")
+    assert "checkpointing enabled" in output
+    assert "Realistic Peak is phase-based" in output
