@@ -15,7 +15,7 @@ places; it now lives here only.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from typing import Any
 
 import torch
@@ -57,7 +57,9 @@ def iter_output_tensors(output: Any) -> Iterator[torch.Tensor]:
     """Yield every tensor leaf in *output*, skipping non-tensor values.
 
     Args:
-        output: A tensor, dict, list, or tuple (possibly nested) to traverse.
+        output: A tensor, dict, list, tuple, set, frozenset, namedtuple, or
+            any other iterable container (non-iterables are skipped) to
+            traverse.
 
     Yields:
         Every tensor leaf found in *output*, in traversal order.
@@ -67,7 +69,12 @@ def iter_output_tensors(output: Any) -> Iterator[torch.Tensor]:
     elif isinstance(output, dict):
         for value in output.values():
             yield from iter_output_tensors(value)
-    elif isinstance(output, list | tuple):
+    elif isinstance(output, (list, tuple, set, frozenset)):
+        for item in output:
+            yield from iter_output_tensors(item)
+    elif isinstance(output, Iterable) and not isinstance(
+        output, (str, bytes, bytearray)
+    ):
         for item in output:
             yield from iter_output_tensors(item)
 
