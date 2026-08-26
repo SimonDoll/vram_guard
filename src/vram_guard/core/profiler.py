@@ -299,15 +299,24 @@ def _resolve_inputs(
 ) -> Any:
     """Resolve and validate the profiling inputs based on *config.input_mode*.
 
-    :param config: A frozen :class:`ProfileConfig`.
-    :param dtype: Optional mixed-precision dtype. When provided, schema inputs
-        are reconstructed with this dtype and sample inputs are cast to it.
-    :param device: Device for reconstructed tensors (``"meta"`` by default;
-        use ``"cpu"`` for real forward/backward estimation).
-    :returns: The reconstructed inputs (meta tensors for schema mode, or
-        a sample with tensors moved to the meta device for sample mode).
-    :raises ValueError: If the input mode is unknown or required fields
-        are missing.
+    Schema mode reconstructs the batch schema as tensors; sample mode loads
+    the sample input from disk and moves its tensors to *device*.
+
+    Args:
+        config: A frozen :class:`ProfileConfig`.
+        dtype: Optional mixed-precision dtype. When provided, schema inputs
+            are reconstructed with this dtype and sample inputs are cast to
+            it.
+        device: Device for reconstructed tensors (``"meta"`` by default;
+            use ``"cpu"`` for real forward/backward estimation).
+
+    Returns:
+        The reconstructed inputs (meta tensors for schema mode, or a sample
+        with tensors moved to the meta device for sample mode).
+
+    Raises:
+        ValueError: If the input mode is unknown or required fields are
+            missing.
     """
     if config.input_mode == "schema":
         if config.batch_schema is None:
@@ -366,7 +375,25 @@ def _parse_mixed_precision(value: str | None) -> torch.dtype | None:
 
 
 def profile(config: ProfileConfig) -> Report:
-    """Profile a model's VRAM usage for a given batch configuration."""
+    """Profile a model's VRAM usage for a given batch configuration.
+
+    Validates the configuration, builds the model on the ``meta`` device,
+    runs a forward pass with activation tracking, estimates backward
+    saved-tensor memory (meta or CPU mode), and assembles a
+    :class:`Report` with the memory breakdown, FLOPs, and notes.
+
+    Args:
+        config: Fully populated :class:`ProfileConfig` describing the model
+            factory, batch inputs, optimizer, and profiling options.
+
+    Returns:
+        A :class:`Report` with the memory breakdown and formatted output.
+
+    Raises:
+        ValueError: If *config* combines invalid precision modes (e.g.,
+            ``master_weights`` without a mixed-precision dtype), uses an
+            unknown input mode, or requests an unsupported backward mode.
+    """
     # 1. Validate configuration and determine precision modes.
     validate_output_format(config.output_format)
     validate_backward_mode(config.backward_mode)

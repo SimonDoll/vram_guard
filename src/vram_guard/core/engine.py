@@ -91,7 +91,19 @@ def _parameter_gradient_bytes(
 
 
 def per_layer_gradient_memory(model: nn.Module, dtype: torch.dtype | None = None) -> dict[str, int]:
-    """Compute per-layer gradient memory in bytes."""
+    """Compute per-layer gradient memory in bytes.
+
+    Only parameters with ``requires_grad=True`` are counted; each layer's
+    memory is keyed by its owning module name (the empty string for the root
+    model).
+
+    Args:
+        model: A PyTorch module (typically on the ``meta`` device).
+        dtype: Optional dtype override to assume for gradient memory.
+
+    Returns:
+        A mapping of owning-module name to gradient memory in bytes.
+    """
     per_layer: dict[str, int] = {}
     for name, p in model.named_parameters():
         if not p.requires_grad:
@@ -107,12 +119,26 @@ def gradient_memory(model: nn.Module, dtype: torch.dtype | None = None) -> int:
     """Compute memory required for gradients in bytes.
 
     Only parameters with ``requires_grad=True`` are counted.
+
+    Args:
+        model: A PyTorch module (typically on the ``meta`` device).
+        dtype: Optional dtype override to assume for gradient memory.
+
+    Returns:
+        Total gradient memory in bytes.
     """
     return sum(per_layer_gradient_memory(model, dtype=dtype).values())
 
 
 def master_weights_memory(model: nn.Module) -> int:
-    """Compute float32 master-weight memory for mixed-precision training."""
+    """Compute float32 master-weight memory for mixed-precision training.
+
+    Args:
+        model: A PyTorch module (typically on the ``meta`` device).
+
+    Returns:
+        Total master-weight memory in bytes (4 bytes per trainable element).
+    """
     return sum(p.numel() * 4 for p in model.parameters() if p.requires_grad)
 
 

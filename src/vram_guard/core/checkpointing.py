@@ -76,6 +76,13 @@ class GradientCheckpointingContext:
         self._token: contextvars.Token[Any] | None = None
 
     def __enter__(self) -> None:
+        """Enter the context, activating the tracker and patching checkpoint functions.
+
+        Sets the tracker contextvar and replaces the
+        ``torch.utils.checkpoint`` functions with patched wrappers that
+        bracket checkpoint segments. If patching fails partway, the
+        contextvar is rolled back and the error is re-raised.
+        """
         self._token = _active_tracker.set(self.tracker)
         try:
             torch.utils.checkpoint.checkpoint = _make_patched_checkpoint(self._original_checkpoint)
@@ -90,6 +97,7 @@ class GradientCheckpointingContext:
             raise
 
     def __exit__(self, *args: object) -> None:
+        """Exit the context, restoring the original checkpoint functions."""
         self._restore()
 
     def _restore(self) -> None:

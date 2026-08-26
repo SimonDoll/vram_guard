@@ -20,6 +20,13 @@ from torch import nn
 
 
 class QuantizationFormat(str, Enum):
+    """Quantization formats supported by the memory accounting.
+
+    The enum values double as the canonical string names (e.g., ``"int8"``)
+    accepted by :func:`bits_per_element`, :func:`detect_format`, and
+    :func:`quantized_parameter_bytes`.
+    """
+
     INT8 = "int8"
     INT4 = "int4"
     FP8_E4M3 = "fp8_e4m3"
@@ -28,6 +35,13 @@ class QuantizationFormat(str, Enum):
 
 def bits_per_element(fmt: QuantizationFormat | str) -> float:
     """Return effective bits per element for a quantization format.
+
+    Args:
+        fmt: A :class:`QuantizationFormat` or its canonical string name.
+
+    Returns:
+        Effective bits per element (``4.0`` for int4, ``8.0`` for int8 and
+        fp8).
 
     Raises:
         ValueError: If *fmt* is not a recognized quantization format.
@@ -51,8 +65,14 @@ def detect_format(name: str, dtype: torch.dtype) -> QuantizationFormat | None:
     before the int8/uint8 dtype default so uint8-packed 4-bit tensors that carry
     a 4-bit marker are not misclassified as int8.
 
-    Returns ``None`` for any format this module does not recognize — it never
-    guesses a byte size.
+    Args:
+        name: Parameter name used by the name heuristic for 4-bit formats.
+        dtype: Parameter dtype; fp8 dtypes map directly to FP8 formats and
+            int8/uint8 to INT8 (unless the name heuristic matches first).
+
+    Returns:
+        The detected :class:`QuantizationFormat`, or ``None`` for any format
+        this module does not recognize — it never guesses a byte size.
     """
     if dtype in (torch.float8_e4m3fn, torch.float8_e5m2):
         return QuantizationFormat.FP8_E4M3 if dtype is torch.float8_e4m3fn else QuantizationFormat.FP8_E5M2
@@ -70,6 +90,12 @@ def is_packed_4bit(module: nn.Module) -> bool:
     bnb 4-bit parameters are stored already 2x-packed: the tensor's ``numel`` is
     half the original element count and each packed byte holds two 4-bit values.
     GPTQ/AWQ 4-bit tensors are not pre-packed.
+
+    Args:
+        module: The module owning the parameter.
+
+    Returns:
+        True when the module type name is ``Params4bit``, False otherwise.
     """
     return type(module).__name__ == "Params4bit"
 
@@ -84,6 +110,14 @@ def quantized_parameter_bytes(num_elements: int, fmt: QuantizationFormat | str) 
     Includes block scale metadata overhead (1 float32 scale per 128 elements) for
     INT4 and INT8. Native FP8 (float8_e4m3fn / float8_e5m2) is a real 1-byte dtype
     with no block-scale metadata, so no scale overhead is added for FP8 formats.
+
+    Args:
+        num_elements: Number of ORIGINAL (unpacked) elements.
+        fmt: A :class:`QuantizationFormat` or its canonical string name.
+
+    Returns:
+        Memory in bytes, including block-scale metadata overhead for INT4 and
+        INT8 formats.
 
     Raises:
         ValueError: If *fmt* is not a recognized quantization format.
