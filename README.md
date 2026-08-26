@@ -107,7 +107,8 @@ A DETR-style detector (about 109 MB of parameters) at a `1,3,800,800` batch:
 ```
 
 Use `--format json` for machine-readable output and `--output report.json` to
-write it to a file.
+write it to a file. `--format html` renders a self-contained HTML table
+fragment (also available via the Python API).
 
 ## Python API
 

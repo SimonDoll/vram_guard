@@ -67,7 +67,7 @@ class TestProfileSimpleModelMarkdown:
         # Markdown table markers
         assert "| Component | VRAM |" in output
         assert "|---|---|" in output
-        assert "**Total**" in output
+        assert "**Total (worst-case sum)**" in output
 
 
 # ------------------------------------------------------------------

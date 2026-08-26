@@ -155,9 +155,9 @@ def cli() -> None:
     "--format",
     "output_format",
     default=None,
-    type=click.Choice(["markdown", "json"]),
+    type=click.Choice(["markdown", "json", "html"]),
     metavar="FMT",
-    help="Output format: 'markdown' or 'json' (default: 'markdown').",
+    help="Output format: 'markdown', 'json', or 'html' (default: 'markdown').",
 )
 @click.option(
     "--platform-overhead",
@@ -247,8 +247,8 @@ def profile_command(
             scaled_dot_product_attention as saved for backward (math-path
             semantics); by default the flash/mem-efficient kernel assumption
             models it as recomputed.
-        output_format: Output format: ``"markdown"`` or ``"json"`` (default
-            ``"markdown"``).
+        output_format: Output format: ``"markdown"``, ``"json"``, or
+            ``"html"`` (default ``"markdown"``).
         output: Write output to this path instead of stdout.
         platform_overhead: Padding added to the realistic peak for the
             always-resident per-device platform workspace (CUDA context,

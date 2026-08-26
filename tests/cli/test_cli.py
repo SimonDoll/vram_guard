@@ -68,6 +68,13 @@ class TestProfileJson:
             assert data["notes"]
 
 
+class TestProfileHtml:
+    def test_html_format_exit_zero(self, script_runner: ScriptRunner) -> None:
+        result = script_runner.run(["vguard", "profile", "--factory", _FACTORY, "--shape", "2,10", "--format", "html"])
+        assert result.returncode == 0  # type: ignore[union-attr]
+        assert "<table>" in result.stdout  # type: ignore[union-attr]
+
+
 class TestProfileOutputFile:
     def test_output_written_to_file(self, script_runner: ScriptRunner, tmp_path: Path) -> None:
         out_file = tmp_path / "report.md"
