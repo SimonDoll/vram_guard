@@ -4,13 +4,13 @@
   <img src="assets/logo.svg" alt="VRAM Guard" width="100%">
 </p>
 
-> **TLDR**: vram_guard estimates PyTorch training VRAM (parameters, gradients,
-> optimizer states, peak activations) on CPU via `torch.device("meta")` with
-> near-zero real RAM. No GPU needed. One command: `vguard profile --factory
-> mymodule:build_model --shape 2,512`. Exit code 1 when the budget is exceeded.
+> **TLDR**: Tired of queuing a training job only to watch it OOM in the first steps?
+> VRAM Guard estimates the real VRAM usage of your model training from your
+> model config without the need for a GPU.
+>One command: `vguard profile --factory mymodule:build_model --shape 2,512` to get the vram usage of your model
 
-Fast, zero-GPU PyTorch VRAM profiler. Estimates training memory requirements on
-CPU via `torch.device("meta")` with near-zero real RAM.
+Fast, GPU-free PyTorch VRAM profiler. Estimates training memory requirements on
+CPU via `torch.device("meta")` with near-zero real RAM usage.
 
 ## Features
 
@@ -33,7 +33,7 @@ CPU via `torch.device("meta")` with near-zero real RAM.
 ## Installation
 
 Requires Python 3.10+ and PyTorch 2.0+. vram_guard is distributed as a GitHub
-release artifact (not on PyPI). Install the prebuilt wheel from the latest
+release artifact (not yet on PyPI). Install the prebuilt wheel from the latest
 release, picking the extra that matches your torch build:
 
 ```bash
@@ -42,15 +42,13 @@ uv pip install 'vram_guard[gpu_nvidia] @ https://github.com/SimonDoll/vram_guard
 uv pip install 'vram_guard[gpu_amd] @ https://github.com/SimonDoll/vram_guard/releases/latest/download/vram_guard-0.3.1-py3-none-any.whl'  # ROCm torch (rocm7.1 wheels)
 ```
 
-The extras are mutually exclusive; install exactly one. For development or the
-latest `main`, use the git checkout instead:
+or use latest `main`:
 
 ```bash
 uv pip install 'vram_guard[cpu] @ git+https://github.com/SimonDoll/vram_guard.git'
 ```
 
-To contribute, see [CONTRIBUTING.md](CONTRIBUTING.md) for the dev setup
-(`uv sync`, notebooks, checks).
+For a development setup (local or docker) see [CONTRIBUTING.md](CONTRIBUTING.md)
 
 ## Quick Start
 
