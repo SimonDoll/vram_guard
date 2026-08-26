@@ -38,17 +38,43 @@ vguard profile \
 {
   "breakdown": {
     "parameters": 964,
+    "buffers": 0,
+    "gradients": 964,
+    "optimizer_states": 1928,
     "optimizer_intermediates": 964,
     "activations_forward": 320,
+    "master_weights": 0,
+    "platform_overhead": 0,
+    "total": 5380,
+    "peak_estimate": 4820,
+    "activations_backward": 240,
+    "peak_tolerance_pct": 20,
+    "backward_peak": 964,
+    "flops": 880,
     "per_layer": {
       "0": 160,
       "1": 160,
       "2": 8
-    },
-    "total": 6420,
-    "peak_estimate": 4820,
-    "flops": 880
-  }
+    }
+  },
+  "human_readable": {
+    "parameters": "964.00 B",
+    "buffers": "0.00 B",
+    "gradients": "964.00 B",
+    "optimizer_states": "1.88 KB",
+    "optimizer_intermediates": "964.00 B",
+    "activations_forward": "320.00 B",
+    "master_weights": "0.00 B",
+    "platform_overhead": "0.00 B",
+    "total": "5.25 KB",
+    "peak_estimate": "4.71 KB",
+    "activations_backward": "240.00 B",
+    "backward_peak": "964.00 B",
+    "flops": "880.00 FLOPs"
+  },
+  "notes": [
+    "Realistic Peak is phase-based (max(forward activations, backward phase, optimizer step intermediates)) plus the configured platform-overhead padding (Platform Overhead row). Actual GPU VRAM may still be higher due to memory fragmentation or unmodeled workspace buffers; raise --platform-overhead / platform_overhead_bytes to add headroom. Total is the worst-case simultaneous sum of all components (forward and backward activations never coexist); Realistic Peak is the phase-based estimate."
+  ]
 }
 ```
 

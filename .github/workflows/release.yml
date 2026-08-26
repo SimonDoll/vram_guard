@@ -9,7 +9,7 @@ name: Release
 # body (failing if the entry is missing), and publishes a GitHub release with
 # the artifacts attached. Install straight from a release URL:
 #
-#   uv pip install 'vram_guard[cpu] @ https://github.com/SimonDoll/vram_guard/releases/download/v0.3.0/vram_guard-0.3.0-py3-none-any.whl'
+#   uv pip install 'vram_guard[cpu] @ https://github.com/SimonDoll/vram_guard/releases/download/v0.3.1/vram_guard-0.3.1-py3-none-any.whl'
 #
 # "Latest" needs no bookkeeping: GitHub automatically flags the newest
 # published non-prerelease release as Latest, which is always the one this

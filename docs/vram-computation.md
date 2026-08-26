@@ -229,6 +229,9 @@ When using `--distributed-strategy` with `world_size > 1`, reported metrics are 
 
 - **Backward Peak**: Re-simulated on sharded tensors rather than scaled down linearly.
 - **Cluster Aggregates**: `cluster_total = total * world_size` and `cluster_peak_estimate = peak_estimate * world_size`.
+- **Communication Buffer**: ZeRO-1/2/3 add a fixed 16 MiB communication buffer (`_COMMUNICATION_BUFFER_BYTES`) to the per-rank `optimizer_states` for gradient/state all-reduces.
+- **FSDP Transient Overhead**: FSDP full-shard adds back the largest module's parameter bytes (recursive over its subtree) to `parameters` as the transient re-materialization overhead of unsharding each wrap unit during forward/backward.
+- **Model Buffers**: Buffers are per-rank and never sharded by any strategy.
 
 ---
 

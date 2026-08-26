@@ -26,7 +26,6 @@ when torch is already installed):
 ```bash
 # Latest release wheel (recommended). Bump the version in the URL on each release.
 uv pip install 'vram_guard[cpu] @ https://github.com/SimonDoll/vram_guard/releases/latest/download/vram_guard-0.3.1-py3-none-any.whl'
-uv pip install 'vram_guard[cpu] @ https://github.com/SimonDoll/vram_guard/releases/latest/download/vram_guard-0.3.1-py3-none-any.whl'  # torch absent: CPU wheels
 uv pip install 'vram_guard[gpu_nvidia] @ https://github.com/SimonDoll/vram_guard/releases/latest/download/vram_guard-0.3.1-py3-none-any.whl'  # CUDA torch (cu126 wheels)
 uv pip install 'vram_guard[gpu_amd] @ https://github.com/SimonDoll/vram_guard/releases/latest/download/vram_guard-0.3.1-py3-none-any.whl'  # ROCm torch (rocm7.1 wheels)
 

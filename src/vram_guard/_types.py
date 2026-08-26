@@ -46,6 +46,23 @@ class ProfileConfig:
     """Configuration for a profiling run.
 
     Attributes:
+        model_factory: Dotted ``module:attribute`` path to the model factory callable.
+        batch_schema: JSON-serializable schema describing the model input.
+        input_mode: Input mode, one of ``"schema"`` or ``"sample"``.
+        input_path: Path to the input file for the selected mode.
+        input_sample: In-memory sample input used when ``input_mode`` is ``"sample"``.
+        config_path: Optional model config file passed to the factory.
+        optimizer: Optimizer name used to size optimizer states (default: ``"adamw"``).
+        output_format: Report format, one of ``"markdown"``, ``"json"``, or ``"html"``.
+        mixed_precision: Mixed-precision dtype (``"bf16"``, ``"fp16"``, or ``"fp32"``).
+        master_weights: Keep an fp32 master copy alongside mixed-precision parameters.
+        distributed_strategy: Sharding strategy (e.g. ``"deepspeed_zero_3"``) or ``None``.
+        world_size: Number of data-parallel ranks (default: ``1``).
+        detect_checkpointing: Whether to auto-detect gradient-checkpointing segments.
+        backward_mode: Backward saved-tensor estimation, ``"meta"`` or ``"cpu"``.
+        per_layer: Include a per-layer activation memory breakdown in the report.
+        include_input_in_peak: Count the model's input tensors in the forward activation peak.
+        no_flash_attn: Force conservative SDPA accounting instead of the flash/mem-efficient kernel assumption.
         platform_overhead_bytes: Padding added to ``peak_estimate`` for the
             always-resident per-device platform workspace (CUDA context /
             kernel workspaces). Configurable per platform; ``0`` disables it.
