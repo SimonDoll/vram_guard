@@ -158,6 +158,9 @@ def create_batch_schema(
         s = str(d)
         return s if s.startswith("torch.") else f"torch.{s}"
 
+    if shape is not None and named_tensors:
+        raise ValueError("Provide either 'shape' or named tensor keyword arguments, not both.")
+
     if named_tensors:
         return {
             name: {"shape": list(tensor_spec[0]), "dtype": _normalize_dtype(tensor_spec[1])}
