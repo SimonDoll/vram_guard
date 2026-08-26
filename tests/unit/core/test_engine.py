@@ -8,6 +8,8 @@ import torch.nn as nn
 
 from vram_guard.core.devices import init_meta_weights
 from vram_guard.core.engine import (
+    _dtype_bytes,
+    _max_layer_parameter_bytes,
     gradient_memory,
     memory_breakdown,
     parameter_memory,
@@ -357,17 +359,23 @@ def test_memory_breakdown_master_weights_requires_mp_dtype(dtype: torch.dtype | 
 
 
 def test_max_layer_parameter_bytes_uses_non_leaf_wrapping_units() -> None:
-    from vram_guard.core.engine import _max_layer_parameter_bytes
+<<<<<<< HEAD
+    model = nn.Sequential(
+        nn.Linear(10, 20),  # 220 elems
+        nn.Sequential(nn.Linear(20, 100), nn.Linear(100, 100)),  # 2100 + 10100 = 12200 elems
+        nn.Linear(100, 10),  # 1010 elems
+    )
+    # Largest non-root wrapping unit is the inner Sequential (12200 elems = 48800 B),
+    # larger than any leaf (Linear(100,100) = 10100 elems = 40400 B).
+    assert _max_layer_parameter_bytes(model) == 48800
 
-    model = nn.Sequential(nn.Linear(10, 20), nn.Linear(20, 20))
-    # Largest leaf Linear(20,20) = 420 elems (1680 B); the Sequential subtree
-    # is 220 + 420 = 640 elems (2560 B) — the FSDP wrap unit size.
-    assert _max_layer_parameter_bytes(model) == 2560
+
+def test_max_layer_parameter_bytes_single_unit_uses_root() -> None:
+    model = nn.Linear(10, 20)  # 220 elems = 880 B; the root IS the wrap unit
+    assert _max_layer_parameter_bytes(model) == 880
 
 
 def test_dtype_bytes_matches_itemsize() -> None:
-    from vram_guard.core.engine import _dtype_bytes
-
     assert _dtype_bytes(torch.bool) == 1
     assert _dtype_bytes(torch.float32) == 4
     assert _dtype_bytes(torch.bfloat16) == 2

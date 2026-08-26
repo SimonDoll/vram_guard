@@ -194,10 +194,15 @@ def test_memory_breakdown_none_strategy_ignores_world_size() -> None:
 
 
 def test_memory_breakdown_fsdp_full_shard_uses_wrapping_unit() -> None:
-    model = nn.Sequential(nn.Linear(10, 20), nn.Linear(20, 20))
+    model = nn.Sequential(
+        nn.Linear(10, 20),
+        nn.Sequential(nn.Linear(20, 100), nn.Linear(100, 100)),
+        nn.Linear(100, 10),
+    )
+    total_elems = 220 + 2100 + 10100 + 1010  # 13430
     bd = memory_breakdown(model, distributed_strategy="fsdp_full_shard", world_size=2)
-    # params sharded (640*4 // 2) + largest wrapping unit added back (2560)
-    assert bd.parameters == (640 * 4) // 2 + 2560
+    # params sharded (13430*4 // 2) + largest non-root wrapping unit (48800)
+    assert bd.parameters == (total_elems * 4) // 2 + 48800
 
 
 def test_apply_sharding_tensor_parallelism() -> None:
