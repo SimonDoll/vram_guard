@@ -954,3 +954,9 @@ def test_schema_reconstruction_uses_shared_marker_keys() -> None:
     reconstructed = _reconstruct_inputs(schema, device="meta")
     assert reconstructed["label"] == 5
     assert tuple(reconstructed["x"].shape) == (2, 3)
+
+
+def test_reconstruct_inputs_uses_zeros_on_cpu() -> None:
+    schema = {"input_ids": {"shape": [2, 10], "dtype": "torch.int64"}}
+    inputs = _reconstruct_inputs(schema, device="cpu")
+    assert torch.equal(inputs["input_ids"], torch.zeros(2, 10, dtype=torch.int64))

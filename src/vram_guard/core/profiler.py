@@ -246,9 +246,10 @@ def _reconstruct_inputs(
 
     Mirrors :func:`vram_guard.capture.capture_batch_schema`: each
     ``{"shape": [...], "dtype": "..."}`` entry is converted to a tensor via
-    ``torch.empty(..., device=device)``, each primitive marker is
+    ``torch.zeros(..., device=device)``, each primitive marker is
     converted to its default value, and nested ``dict`` / ``list`` structures
-    are preserved.
+    are preserved. Zeros (not ``torch.empty``) avoid garbage values that
+    crash integer-indexed ops (e.g. ``nn.Embedding``) in CPU backward mode.
 
     Args:
         schema: A :class:`BatchSchema` — a recursive dict / list of
@@ -274,7 +275,7 @@ def _reconstruct_inputs(
         leaf_dtype = _parse_dtype(dtype_str)
         if dtype is not None:
             leaf_dtype = dtype
-        return torch.empty(*shape, dtype=leaf_dtype, device=device)
+        return torch.zeros(*shape, dtype=leaf_dtype, device=device)
     if isinstance(schema, dict) and _PRIMITIVE_MARKER_KEY in schema:
         # Leaf: primitive marker — {"__vram_guard_primitive__": {"value": 0}}
         return schema[_PRIMITIVE_MARKER_KEY][_PRIMITIVE_VALUE_KEY]
