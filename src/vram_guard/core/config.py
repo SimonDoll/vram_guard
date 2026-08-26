@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from vram_guard._types import ProfileConfig
 
-VALID_OUTPUT_FORMATS = ("markdown", "json")
+VALID_OUTPUT_FORMATS = ("markdown", "json", "html")
 """Supported output formats for profiling reports."""
 
 VALID_BACKWARD_MODES = ("meta", "cpu")
