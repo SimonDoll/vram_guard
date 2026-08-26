@@ -7,17 +7,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.3.1] - 2026-08-26
 
-Docstring-only release: every docstring in the package now follows Google style,
-and a CI gate keeps it that way. No runtime behavior changes.
+Docstring overhaul plus new GPU comparison examples and release-based install
+docs. Every docstring in the package now follows Google style with a CI gate,
+and the example suite gains real-device estimate-vs-measured notebooks that run
+on both NVIDIA CUDA and AMD ROCm.
 
 ### Added
 
-- Docstring style gate in CI: `uv run ruff check src --select D` (ruff pydocstyle
-  rules with the Google convention) runs in `ci.sh`, the GitHub Actions CI
-  workflow, the release workflow, and the pre-commit hooks.
+- Self-contained DETR-style and ViT-style example models
+  (`examples/model_detr_style.py`, `examples/model_vit_style.py`) with no
+  external model dependencies and meta-device-safe factories.
+- GPU estimate-vs-measured example notebooks (`examples/profile_gpu_detr.ipynb`,
+  `examples/profile_gpu_vit.ipynb`) that profile a model offline, run a real
+  training step on a CUDA or ROCm GPU, and compare the estimated peak against
+  the measured peak. They raise with setup instructions when no GPU is present.
+- A CLI example notebook (`examples/profile_cli.ipynb`) and a cross-vendor GPU
+  measurement helper (`examples/_gpu_measure.py`).
+- Unit tests locking the example-model factory contracts
+  (`tests/unit/test_example_models.py`).
+- Docstring style gate in CI: `uv run ruff check src --select D` (ruff
+  pydocstyle rules with the Google convention) runs in `ci.sh`, the GitHub
+  Actions CI workflow, the release workflow, and the pre-commit hooks.
 
 ### Changed
 
+- README rewritten: TLDR summary up front, installation from the GitHub release
+  wheel (vram_guard is not on PyPI), an overhead-free example output table that
+  also shows a real-world DETR-style model, and an index of all example
+  notebooks.
+- CONTRIBUTING expanded with notebook development, the full check suite, and
+  the pull-request and release flow.
+- AGENTS.md and the example schema now install or profile with platform
+  overhead disabled where appropriate; the examples set
+  `platform_overhead_bytes: 0`.
 - All docstrings unified to Google style: remaining reST-style docstrings
   converted, missing public API docstrings created, and public dataclass field
   comments folded into `Attributes:` sections. Sphinx cross-reference roles are
