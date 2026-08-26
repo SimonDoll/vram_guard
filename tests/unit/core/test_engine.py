@@ -359,7 +359,6 @@ def test_memory_breakdown_master_weights_requires_mp_dtype(dtype: torch.dtype | 
 
 
 def test_max_layer_parameter_bytes_uses_non_leaf_wrapping_units() -> None:
-<<<<<<< HEAD
     model = nn.Sequential(
         nn.Linear(10, 20),  # 220 elems
         nn.Sequential(nn.Linear(20, 100), nn.Linear(100, 100)),  # 2100 + 10100 = 12200 elems
