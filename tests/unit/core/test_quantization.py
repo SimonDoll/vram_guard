@@ -19,7 +19,7 @@ from vram_guard.core.quantization import (
 class Params4bit(torch.nn.Parameter):
     """Stand-in for bitsandbytes Params4bit (a Parameter subclass, packed uint8)."""
 
-    def __new__(cls, packed_elements: int) -> "Params4bit":
+    def __new__(cls, packed_elements: int) -> Params4bit:
         return super().__new__(cls, torch.empty(packed_elements, dtype=torch.uint8), requires_grad=False)
 
     def __init__(self, packed_elements: int) -> None:

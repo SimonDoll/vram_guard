@@ -16,7 +16,6 @@ import math
 from enum import Enum
 
 import torch
-from torch import nn
 
 
 class QuantizationFormat(str, Enum):
