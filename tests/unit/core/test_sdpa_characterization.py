@@ -185,14 +185,17 @@ _PROFILE_CASES: dict[str, tuple[str, BatchSchema]] = {
 # backward_peak, peak_estimate), all in bytes. The SDPA models' rows differ
 # between the flags: the flag toggles the SDPA recompute marking of the
 # _safe_softmax storages, which changes what the forward liveness pins.
+# backward_peak values reflect the M2 fix (gradient-only layers interleaved by
+# registration order, commit 59237fc): k_proj/v_proj layers that save no
+# tensors no longer inflate the backward peak.
 FROZEN: dict[str, dict[bool, tuple[int, int, int | None, int]]] = {
     "sdpa_encoder": {
-        False: (327_840_000, 308_640_000, 310_745_344, 365_923_584),
-        True: (812_480_000, 708_640_000, 710_745_344, 850_563_584),
+        False: (327_840_000, 308_640_000, 308_640_000, 365_923_584),
+        True: (812_480_000, 708_640_000, 708_640_000, 850_563_584),
     },
     "vit_like": {
-        False: (113_850_240, 113_825_664, 115_605_120, 149_381_760),
-        True: (179_764_864, 173_436_288, 175_215_744, 213_541_504),
+        False: (113_850_240, 113_825_664, 113_825_664, 147_626_880),
+        True: (179_764_864, 173_436_288, 173_436_288, 213_541_504),
     },
     "mlp_control": {
         False: (320, 240, 964, 4_820),

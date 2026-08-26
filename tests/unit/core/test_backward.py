@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 import torch
 import torch.nn as nn
+import torch.utils.checkpoint
 
 from vram_guard.builder import build_model
 from vram_guard.core.backward import SavedTensorEstimate, estimate_saved_tensors
@@ -290,3 +291,100 @@ def test_cpu_mode_disable_checkpointing_neutralizes_segment() -> None:
     estimate = estimate_saved_tensors(model, inputs, mode="cpu", disable_checkpointing=True)
 
     assert estimate.bytes_used == 480
+
+
+class _KwargCheckpointModel(nn.Module):
+    """A model whose checkpointed block takes a keyword argument."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.stem = nn.Linear(10, 10)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        def block(y: torch.Tensor, scale: float = 1.0) -> torch.Tensor:
+            return y * scale
+
+        x = self.stem(x)
+        return torch.utils.checkpoint.checkpoint(block, x, scale=2.0, use_reentrant=False)
+
+
+class _KwargCheckpointTwin(nn.Module):
+    """Architectural twin of _KwargCheckpointModel without the checkpoint call."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.stem = nn.Linear(10, 10)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        x = self.stem(x)
+        return x * 2.0
+
+
+def test_disable_checkpointing_forwards_function_kwargs() -> None:
+    """The checkpoint noop must forward kwargs to the wrapped function.
+
+    Pre-fix the noop called ``function(*args)`` and dropped ``**kwargs``, so
+    ``block(x)`` was invoked without ``scale`` and raised a TypeError. With
+    the fix the estimate must not raise and must match the plain twin.
+    """
+    with init_meta_weights():
+        model = _KwargCheckpointModel()
+        twin = _KwargCheckpointTwin()
+        inputs = torch.empty(2, 10, dtype=torch.float32, device="meta")
+
+    estimate = estimate_saved_tensors(model, inputs, mode="meta", disable_checkpointing=True)
+    twin_estimate = estimate_saved_tensors(twin, inputs, mode="meta")
+
+    assert estimate.bytes_used > 0
+    assert estimate.bytes_used == twin_estimate.bytes_used
+
+
+class _SequentialCheckpointModel(nn.Module):
+    """A model that checkpoints a chain of modules via checkpoint_sequential."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.stem = nn.Linear(10, 10)
+        self.lin1 = nn.Linear(10, 20)
+        self.lin2 = nn.Linear(20, 20)
+        self.head = nn.Linear(20, 1)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        x = self.stem(x)
+        x = torch.utils.checkpoint.checkpoint_sequential([self.lin1, self.lin2], 1, x)
+        return self.head(x)
+
+
+class _SequentialCheckpointTwin(nn.Module):
+    """Architectural twin of _SequentialCheckpointModel without checkpointing."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.stem = nn.Linear(10, 10)
+        self.lin1 = nn.Linear(10, 20)
+        self.lin2 = nn.Linear(20, 20)
+        self.head = nn.Linear(20, 1)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        x = self.stem(x)
+        x = self.lin2(self.lin1(x))
+        return self.head(x)
+
+
+def test_disable_checkpointing_applies_sequential_chain() -> None:
+    """The checkpoint_sequential noop must apply every function in order.
+
+    Pre-fix the noop called ``functions(input)`` on a list, raising a
+    TypeError. With the fix the estimate must not raise and must match the
+    plain un-checkpointed twin.
+    """
+    with init_meta_weights():
+        model = _SequentialCheckpointModel()
+        twin = _SequentialCheckpointTwin()
+        inputs = torch.empty(2, 10, dtype=torch.float32, device="meta")
+
+    estimate = estimate_saved_tensors(model, inputs, mode="meta", disable_checkpointing=True)
+    twin_estimate = estimate_saved_tensors(twin, inputs, mode="meta")
+
+    assert estimate.bytes_used > 0
+    assert estimate.bytes_used == twin_estimate.bytes_used

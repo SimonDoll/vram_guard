@@ -194,7 +194,15 @@ class SavedTensorEstimate:
 
 @contextmanager
 def _checkpointing_context(disable: bool) -> Any:
-    """Temporarily neutralize checkpoint calls when requested."""
+    """Temporarily neutralize checkpoint calls when requested.
+
+    When enabled, ``torch.utils.checkpoint.checkpoint`` is replaced with a
+    noop that simply calls the wrapped function, and
+    ``checkpoint_sequential`` with a noop that applies every function in the
+    segment chain in order. Both noops forward any keyword arguments, so
+    functions that take kwargs (e.g. ``scale=``) behave exactly as they would
+    without checkpointing.
+    """
     if not disable:
         yield
         return
@@ -202,11 +210,20 @@ def _checkpointing_context(disable: bool) -> Any:
     original_checkpoint = torch.utils.checkpoint.checkpoint
     original_checkpoint_sequential = torch.utils.checkpoint.checkpoint_sequential
 
+    # Keyword-only options of torch.utils.checkpoint.checkpoint that must not
+    # be forwarded to the wrapped function.
+    checkpoint_options = frozenset({"use_reentrant", "context_fn", "determinism_check", "debug", "early_stop"})
+
     def _noop_checkpoint(function: Any, *args: Any, **kwargs: Any) -> Any:
-        return function(*args)
+        fn_kwargs = {k: v for k, v in kwargs.items() if k not in checkpoint_options}
+        return function(*args, **fn_kwargs)
 
     def _noop_checkpoint_sequential(functions: Any, segments: int, input: Any, **kwargs: Any) -> Any:
-        return functions(input)
+        del segments
+        del kwargs  # checkpoint-call options (use_reentrant etc.) are irrelevant to the noop
+        for fn in functions:
+            input = fn(input)
+        return input
 
     torch.utils.checkpoint.checkpoint = _noop_checkpoint
     torch.utils.checkpoint.checkpoint_sequential = _noop_checkpoint_sequential
@@ -366,6 +383,11 @@ def compute_backward_peak(
     layer's resident bytes and accumulates its gradient. The peak is the
     maximum memory observed across all steps.
 
+    A module appearing multiple times in ``forward_order`` (shared/tied
+    weights, loops) frees its resident bytes on each occurrence, but its
+    gradient is counted once: shared parameters allocate a single gradient
+    tensor.
+
     Args:
         forward_order: Per-layer resident bytes live at the backward start, as
             ``(module_name, bytes)`` pairs in forward execution order.
@@ -390,9 +412,12 @@ def compute_backward_peak(
     remaining_activations = sum(activation for _, activation in forward_order)
     peak = remaining_activations
     cumulative_gradients = 0
+    seen_grads: set[str] = set()
     for module_name, activation_bytes in reversed(forward_order):
         remaining_activations -= activation_bytes
-        cumulative_gradients += per_layer_gradient.get(module_name, 0)
+        if module_name not in seen_grads:
+            cumulative_gradients += per_layer_gradient.get(module_name, 0)
+            seen_grads.add(module_name)
         current = remaining_activations + cumulative_gradients
         if current > peak:
             peak = current

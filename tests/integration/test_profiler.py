@@ -16,7 +16,8 @@ import torch
 import vram_guard.core.profiler as profiler_module
 from vram_guard._types import BatchSchema, ProfileConfig, Report, primitive_marker
 from vram_guard.capture import capture_batch_schema, create_batch_schema, save_sample_input
-from vram_guard.core.profiler import _reconstruct_inputs, profile
+from vram_guard.core.backward import SavedTensorEstimate
+from vram_guard.core.profiler import _reconstruct_inputs, _simulate_backward_peak, profile
 from vram_guard.core.trace_liveness import TraceLivenessTracker
 
 
@@ -960,3 +961,30 @@ def test_reconstruct_inputs_uses_zeros_on_cpu() -> None:
     schema = {"input_ids": {"shape": [2, 10], "dtype": "torch.int64"}}
     inputs = _reconstruct_inputs(schema, device="cpu")
     assert torch.equal(inputs["input_ids"], torch.zeros(2, 10, dtype=torch.int64))
+
+
+def test_simulate_backward_peak_interleaves_gradient_only_layers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Gradient-only layers are placed by registration order, not appended last.
+
+    Layer "1" owns parameters but saved no tensors, so it is absent from
+    ``estimate.per_layer``. The backward pass walks the residency in reverse,
+    so appending it at the end (the old behavior) would simulate it executing
+    first. The merge must interleave it between "0" and "2" instead.
+    """
+    model = torch.nn.Sequential(torch.nn.Linear(10, 10), torch.nn.Linear(10, 10), torch.nn.Linear(10, 1))
+    estimate = SavedTensorEstimate(bytes_used=240, per_layer={"0": 160, "2": 80})
+    grads = {"0": 400, "1": 400, "2": 40}
+    captured: list[list[tuple[str, int]]] = []
+
+    def fake_compute_backward_peak(
+        forward_order: list[tuple[str, int]],
+        per_layer_gradient: dict[str, int],
+    ) -> int:
+        captured.append(list(forward_order))
+        return 0
+
+    monkeypatch.setattr(profiler_module, "compute_backward_peak", fake_compute_backward_peak)
+    _simulate_backward_peak(estimate, grads, 1, model)
+    assert captured[0] == [("0", 160), ("1", 0), ("2", 80)]

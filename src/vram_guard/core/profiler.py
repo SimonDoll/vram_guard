@@ -98,13 +98,36 @@ def _simulate_backward_peak(
     estimate: SavedTensorEstimate,
     sharded_per_layer_grads: dict[str, int],
     activation_divisor: int,
+    model: nn.Module,
 ) -> int:
+    """Simulate the backward pass peak, interleaving gradient-only layers.
+
+    Layers that saved tensors keep their exact forward-execution order in the
+    residency list. Layers that own parameters but saved no tensors
+    (gradient-only) carry no residency and are placed by module-registration
+    order relative to the saved-tensor layers, so the reversed backward pass
+    processes them in the same relative order as the forward pass.
+    """
     residency = [(name, bytes_ // activation_divisor) for name, bytes_ in estimate.per_layer.items()]
-    present = {name for name, _ in residency}
-    for name in sharded_per_layer_grads:
-        if name not in present:
-            residency.append((name, 0))
-    return compute_backward_peak(residency, sharded_per_layer_grads)
+    saved_names = {name for name, _ in residency}
+    grad_only = [name for name in sharded_per_layer_grads if name not in saved_names]
+    if not grad_only:
+        return compute_backward_peak(residency, sharded_per_layer_grads)
+    registration = {name: idx for idx, (name, _m) in enumerate(model.named_modules())}
+
+    def reg_key(name: str) -> int:
+        return registration.get(name, len(registration))
+
+    grad_only.sort(key=reg_key)
+    merged: list[tuple[str, int]] = []
+    gi = 0
+    for name, bytes_ in residency:
+        while gi < len(grad_only) and reg_key(grad_only[gi]) < reg_key(name):
+            merged.append((grad_only[gi], 0))
+            gi += 1
+        merged.append((name, bytes_))
+    merged.extend((name, 0) for name in grad_only[gi:])
+    return compute_backward_peak(merged, sharded_per_layer_grads)
 
 
 def _estimate_saved_tensors_or_analytic(
@@ -466,7 +489,7 @@ def profile(config: ProfileConfig) -> Report:
     act_factors = activation_shard_factors(config.distributed_strategy, config.world_size)
     sharded_per_layer_grads = {name: bytes_ // act_factors.gradient_divisor for name, bytes_ in per_layer_grads.items()}
 
-    backward_peak = _simulate_backward_peak(estimate, sharded_per_layer_grads, act_factors.activation_divisor)
+    backward_peak = _simulate_backward_peak(estimate, sharded_per_layer_grads, act_factors.activation_divisor, model)
     tracker.finalize_forward()
 
     if per_layer_mem is not None:

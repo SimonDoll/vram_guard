@@ -47,8 +47,9 @@ def _wrap_checkpoint(original: Any) -> Any:
         """
         tracker = _active_tracker.get()
         module = _function_to_module(target)
-        if tracker is not None and module is not None:
-            tracker.mark_checkpointed(module)
+        if tracker is not None:
+            if module is not None:
+                tracker.mark_checkpointed(module)
             tracker.begin_checkpoint_block()
         if "use_reentrant" not in kwargs:
             kwargs["use_reentrant"] = False
@@ -56,7 +57,7 @@ def _wrap_checkpoint(original: Any) -> Any:
         try:
             result = original(target, *args, **kwargs)
         finally:
-            if tracker is not None and module is not None:
+            if tracker is not None:
                 tracker.end_checkpoint_block(result)
         return result
 
