@@ -114,7 +114,10 @@ def _simulate_backward_peak(
     if not grad_only:
         return compute_backward_peak(residency, sharded_per_layer_grads)
     registration = {name: idx for idx, (name, _m) in enumerate(model.named_modules())}
-    reg_key = lambda name: registration.get(name, len(registration))
+
+    def reg_key(name: str) -> int:
+        return registration.get(name, len(registration))
+
     grad_only.sort(key=reg_key)
     merged: list[tuple[str, int]] = []
     gi = 0

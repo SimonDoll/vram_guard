@@ -950,7 +950,6 @@ class TestProfileNoFlashAttn:
         assert report.formatted_output is not None
 
 
-<<<<<<< HEAD
 def test_schema_reconstruction_uses_shared_marker_keys() -> None:
     schema = {"x": {"shape": [2, 3], "dtype": "torch.float32"}, "label": primitive_marker(5)}
     reconstructed = _reconstruct_inputs(schema, device="meta")
