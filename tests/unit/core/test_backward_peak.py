@@ -182,6 +182,13 @@ def test_missing_gradient_key_contributes_zero() -> None:
     assert result == 300
 
 
+def test_shared_module_gradient_counted_once() -> None:
+    # "tied" appears twice (shared weights used at two points in the forward).
+    # Its gradient is allocated once: peak = 250 resident - 100 freed + 200 grad = 350.
+    result = compute_backward_peak([("tied", 100), ("a", 50), ("tied", 100)], {"tied": 200, "a": 10})
+    assert result == 350
+
+
 def test_zero_byte_activation_allowed() -> None:
     # A zero-byte live activation is legal; it frees nothing and contributes
     # nothing to the peak.
