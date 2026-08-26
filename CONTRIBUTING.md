@@ -28,19 +28,6 @@ The repo ships GPU devcontainer variants for both backends
 way to run the real-device example notebooks. See [docs/docker.md](docs/docker.md)
 for details.
 
-### Notebooks
-
-The example notebooks live in `examples/`. The devcontainer has Jupyter
-installed; execute a notebook and re-bake its outputs with:
-
-```bash
-uv run jupyter nbconvert --to notebook --execute --inplace examples/profile_gpu_detr.ipynb
-```
-
-If the `python3` kernel is unavailable, pass
-`--ExecutePreprocessor.kernel_name=vram-guard`. The two GPU notebooks
-(`profile_gpu_detr.ipynb`, `profile_gpu_vit.ipynb`) require a CUDA or ROCm GPU;
-they raise with setup instructions when none is present.
 
 ## Checks
 
