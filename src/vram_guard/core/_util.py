@@ -72,9 +72,7 @@ def iter_output_tensors(output: Any) -> Iterator[torch.Tensor]:
     elif isinstance(output, (list, tuple, set, frozenset)):
         for item in output:
             yield from iter_output_tensors(item)
-    elif isinstance(output, Iterable) and not isinstance(
-        output, (str, bytes, bytearray)
-    ):
+    elif isinstance(output, Iterable) and not isinstance(output, (str, bytes, bytearray)):
         for item in output:
             yield from iter_output_tensors(item)
 

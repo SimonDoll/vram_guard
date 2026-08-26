@@ -110,9 +110,7 @@ def test_factory_module_internal_import_error_propagates(tmp_path, monkeypatch) 
     # original ImportError, not a masked ValueError with the PyTorch hint.
     mod_dir = tmp_path / "mod"
     mod_dir.mkdir()
-    (mod_dir / "broken_factory.py").write_text(
-        "import totally_missing_pkg_xyz\n\ndef factory():\n    return None\n"
-    )
+    (mod_dir / "broken_factory.py").write_text("import totally_missing_pkg_xyz\n\ndef factory():\n    return None\n")
     monkeypatch.syspath_prepend(str(mod_dir))
     with pytest.raises(ImportError, match="totally_missing_pkg_xyz"):
         build_model("broken_factory:factory")
