@@ -138,9 +138,16 @@ def test_nested_checkpoint_scopes() -> None:
     tracker.attach(model)
     with GradientCheckpointingContext(tracker):
         model(torch.empty(2, 10, device="meta"))
-    # Exercise only: nested scopes must not raise or under-count.  inner
-    # (2,20)=160 plus outer (2,20)=160 plus stem (2,10)=80 -> 400.
-    assert tracker.get_activation_memory() == 400
+    # The outer checkpoint target is a lambda (plain function), now bracketed
+    # by the M7 fix: the outer segment's transient internals (outer.0 (2,20)=160,
+    # outer.1 (2,20)=160) are released at scope end, while the inner
+    # checkpoint's boundary output (2,20)=160 is retained through the outer
+    # segment.  Peak = stem (2,10)=80 + inner boundary 160 + outer.0 160 +
+    # outer.1 160 = 560.  Pre-fix the un-bracketed lambda let the inner
+    # boundary be freed by consumer cleanup right after outer.0, under-counting
+    # at 400; the bracketed accounting is strictly higher, not lower.
+    assert tracker.get_activation_memory() == 560
+    assert tracker.get_activation_memory() > 400  # M7 fix: full nested materialization
     tracker.detach()
 
 
