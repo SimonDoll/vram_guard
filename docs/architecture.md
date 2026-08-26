@@ -13,13 +13,14 @@ the estimation phases, and the CLI (or the Python API) renders the result and
 enforces the budget gate.
 
 ```mermaid
-flowchart TB
+flowchart LR
     subgraph USER["User code"]
         direction LR
         F["Model factory<br/><code>MODULE:ATTR</code><br/>e.g. <code>train.model:build_model</code>"]
         S["Batch schema<br/>JSON file or<br/><code>create_batch_schema()</code>"]
         X["Sample input<br/>pickle for<br/>exotic inputs"]
         C["Profile config<br/><code>ProfileConfig</code><br/>or YAML + CLI flags"]
+        F ~~~ S ~~~ X ~~~ C
     end
 
     subgraph API["Public API (vram_guard)"]
@@ -28,6 +29,14 @@ flowchart TB
         CS["create_batch_schema()<br/>capture / load / save<br/>schema + sample helpers"]
         PR["profile(config)<br/>orchestrates the<br/>whole run"]
         FR["format_report()<br/>Markdown / JSON /<br/>HTML rendering"]
+        B ~~~ CS ~~~ PR ~~~ FR
+    end
+
+    subgraph CLI["Command line"]
+        direction LR
+        C1["cli.py<br/>vguard profile<br/>--max-peak budget gate"]
+        OUT["exit 0: fits<br/>exit 1: over budget"]
+        C1 ~~~ OUT
     end
 
     subgraph ENG["Engine internals"]
@@ -38,12 +47,13 @@ flowchart TB
         EN["core/engine.py<br/>params, grads, optimizer state,<br/>quantization, sharding"]
         SD["core/sdpa.py<br/>SDPA recompute policy<br/>+ pseudo-fusion"]
         CK["core/checkpointing.py<br/>gradient-checkpoint<br/>scope tracking"]
-    end
-
-    subgraph CLI["Command line"]
-        direction LR
-        C1["cli.py<br/>vguard profile<br/>--max-peak budget gate"]
-        OUT["exit 0: fits<br/>exit 1: over budget"]
+        DEV -->|"meta model"| TR
+        TR -->|"forward trace"| BW
+        PR -->|"runs"| DEV
+        PR -->|"static components"| EN
+        SD -.->|"recompute policy"| TR
+        SD -.->|"recompute policy"| BW
+        CK -.->|"scope brackets"| TR
     end
 
     F -->|"imported and invoked"| B
@@ -52,21 +62,11 @@ flowchart TB
     C -->|"drives"| PR
     B -->|"model instance"| PR
     CS -->|"input spec"| PR
-    PR -->|"runs"| DEV
-    DEV -->|"meta model"| TR
-    TR -->|"forward trace"| BW
-    PR -->|"static components"| EN
-    SD -.->|"recompute policy"| TR
-    SD -.->|"recompute policy"| BW
-    CK -.->|"scope brackets"| TR
-    TR -->|"forward peak, per-layer"| FR
-    BW -->|"saved tensors, backward peak"| FR
-    EN -->|"params, grads, optimizer state"| FR
     FR -->|"rendered report"| C1
     C1 -->|"budget gate"| OUT
 ```
 
-Three layers, read top to bottom:
+The pipeline reads left to right; the engine internals sit on the right:
 
 - **User code**: the only parts of a training project `vram_guard` ever
   touches. Everything else runs on reconstructed shapes, never on real
@@ -74,6 +74,8 @@ Three layers, read top to bottom:
 - **Public API**: the symbols exported from the `vram_guard` package (and the
   `vguard` console script). Each entry point owns one responsibility: resolve
   the factory, describe the input, orchestrate the run, render the report.
+- **Command line**: `vguard profile` drives the same pipeline from a terminal
+  and enforces the `--max-peak` budget gate.
 - **Engine internals**: the estimation machinery, reached only through
   `profile()`. Cross-cutting concerns (SDPA kernel policy, gradient
   checkpointing) are dashed because they feed the forward and backward
