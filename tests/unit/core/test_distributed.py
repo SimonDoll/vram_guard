@@ -114,6 +114,18 @@ def test_apply_sharding_fsdp_full_shard_adds_transient_overhead() -> None:
     assert result.optimizer_states == 600 // 4
 
 
+def test_apply_sharding_buffers_never_sharded() -> None:
+    bd = MemoryBreakdown(
+        parameters=1000,
+        buffers=40,
+        gradients=800,
+        optimizer_states=600,
+        activations_forward=200,
+    )
+    result = apply_sharding(bd, DistributedStrategy.FSDP_FULL_SHARD, world_size=4, max_layer_parameter_bytes=300)
+    assert result.buffers == 40  # buffers are per-rank, never sharded
+
+
 def test_apply_sharding_fsdp_shard_grad_op_parameters_replicated() -> None:
     bd = _simple_breakdown()
     result = apply_sharding(bd, DistributedStrategy.FSDP_SHARD_GRAD_OP, world_size=4)
@@ -179,6 +191,18 @@ def test_memory_breakdown_none_strategy_ignores_world_size() -> None:
     bd = memory_breakdown(model, distributed_strategy="none", world_size=4)
     assert bd.parameters == 880
     assert bd.world_size == 1
+
+
+def test_memory_breakdown_fsdp_full_shard_uses_wrapping_unit() -> None:
+    model = nn.Sequential(
+        nn.Linear(10, 20),
+        nn.Sequential(nn.Linear(20, 100), nn.Linear(100, 100)),
+        nn.Linear(100, 10),
+    )
+    total_elems = 220 + 2100 + 10100 + 1010  # 13430
+    bd = memory_breakdown(model, distributed_strategy="fsdp_full_shard", world_size=2)
+    # params sharded (13430*4 // 2) + largest non-root wrapping unit (48800)
+    assert bd.parameters == (total_elems * 4) // 2 + 48800
 
 
 def test_apply_sharding_tensor_parallelism() -> None:

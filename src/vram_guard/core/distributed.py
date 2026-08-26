@@ -157,8 +157,10 @@ def apply_sharding(
     states, optimizer intermediates, master weights) by the world size
     according to the strategy's sharding policy, and adds the per-strategy
     communication buffer to the optimizer states. Strategies that shard
-    parameters transiently (FSDP full shard) add the largest leaf module's
-    parameters back as the transient re-materialization overhead.
+    parameters transiently (FSDP full shard) add the largest module's
+    parameters (recursive over its subtree) back as the transient
+    re-materialization overhead. Model buffers are per-rank and never sharded
+    by any strategy.
 
     Args:
         breakdown: The unsharded (full-model) :class:`MemoryBreakdown`.
@@ -166,9 +168,9 @@ def apply_sharding(
             name (e.g., ``"deepspeed_zero_3"``).
         world_size: Number of data-parallel ranks. A world size of ``1``
             (or a no-op strategy) returns *breakdown* unchanged.
-        max_layer_parameter_bytes: Size in bytes of the largest leaf
-            module's parameters, used when the strategy shards parameters
-            transiently (FSDP full shard).
+        max_layer_parameter_bytes: Size in bytes of the largest module's
+            parameters (recursive over its subtree), used when the strategy
+            shards parameters transiently (FSDP full shard).
 
     Returns:
         A new :class:`MemoryBreakdown` with per-device byte counts and the

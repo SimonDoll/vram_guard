@@ -23,6 +23,23 @@ class TestMemoryBreakdown:
         )
         assert bd.total == 100 + 100 + 200 + 50 + 25 + 10
 
+    def test_total_and_peak_include_buffers(self) -> None:
+        bd = MemoryBreakdown(
+            parameters=100,
+            buffers=100,
+            gradients=100,
+            optimizer_states=200,
+            optimizer_intermediates=50,
+            activations_forward=25,
+            activations_backward=10,
+        )
+        # total = 100 + 100 + 100 + 200 + 50 + 25 + 10 = 585
+        assert bd.total == 585
+        # peak = static (100 + 100 + 200) + max(forward 25, backward 125,
+        # step 150) = 550; buffers are always-resident so they are included.
+        assert bd.peak_estimate == 550
+        assert bd.peak_estimate <= bd.total
+
     def test_peak_estimate_uses_forward_phase_peak_when_larger(self) -> None:
         bd = MemoryBreakdown(
             parameters=100,

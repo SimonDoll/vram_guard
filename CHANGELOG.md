@@ -8,9 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.3.1] - 2026-08-26
 
 Docstring overhaul plus new GPU comparison examples and release-based install
-docs. Every docstring in the package now follows Google style with a CI gate,
-and the example suite gains real-device estimate-vs-measured notebooks that run
-on both NVIDIA CUDA and AMD ROCm.
+docs, and a set of VRAM memory-accounting fixes. Every docstring in the
+package now follows Google style with a CI gate, the example suite gains
+real-device estimate-vs-measured notebooks that run on both NVIDIA CUDA and
+AMD ROCm, and the static memory math is corrected for quantized parameters,
+model buffers, and FSDP wrapping units.
 
 ### Added
 
@@ -28,6 +30,12 @@ on both NVIDIA CUDA and AMD ROCm.
 - Docstring style gate in CI: `uv run ruff check src --select D` (ruff
   pydocstyle rules with the Google convention) runs in `ci.sh`, the GitHub
   Actions CI workflow, the release workflow, and the pre-commit hooks.
+- **Buffer memory accounting.** `MemoryBreakdown` gains a `buffers` field
+  covering model buffers (BatchNorm running statistics, RoPE frequency
+  tables, position embeddings registered via `register_buffer`), included in
+  `total` and `peak_estimate` and exposed in the report and JSON output.
+  Buffers are per-rank and never sharded by any distributed strategy
+  ([#67]).
 
 ### Changed
 
@@ -47,6 +55,22 @@ on both NVIDIA CUDA and AMD ROCm.
 - `[tool.ruff.lint.pydocstyle] convention = "google"` added to `pyproject.toml`,
   used by the CI docstring gate.
 - Version bumped to 0.3.1.
+
+### Fixed
+
+- **4-bit bitsandbytes parameter detection.** `is_packed_4bit` now checks
+  the parameter type instead of the owning module (bnb `Params4bit` is a
+  `torch.nn.Parameter` subclass), so packed 4-bit weights are counted at
+  their true size instead of 2x too small ([#67]).
+- **bnb int8 misclassification.** A "bnb"-named parameter with an int8
+  dtype is reported as int8, not int4 ([#67]).
+- **FSDP transient overhead.** `_max_layer_parameter_bytes` returns the
+  largest non-root module's recursive parameter bytes (the FSDP wrapping
+  unit) instead of the largest leaf, with a root fallback for single-unit
+  models ([#67]).
+- **float8 dtype sizes.** `_dtype_bytes` uses `dtype.itemsize` instead of
+  `finfo`/`iinfo` bit arithmetic, and `_parse_dtype` accepts `torch.dtype`
+  instances ([#67]).
 
 ## [0.3.0] - 2026-08-25
 **Clean-break rewrite of activation liveness with fused-kernel-aware forward
@@ -199,6 +223,7 @@ validation, and agent-friendly usage.
 [0.3.1]: https://github.com/SimonDoll/vram_guard/releases/tag/v0.3.1
 [0.2.0]: https://github.com/SimonDoll/vram_guard/releases/tag/v0.2.0
 [0.3.0]: https://github.com/SimonDoll/vram_guard/releases/tag/v0.3.0
+[#67]: https://github.com/SimonDoll/vram_guard/pull/67
 [#50]: https://github.com/SimonDoll/vram_guard/pull/50
 [#49]: https://github.com/SimonDoll/vram_guard/pull/49
 [#48]: https://github.com/SimonDoll/vram_guard/pull/48

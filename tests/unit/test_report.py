@@ -41,6 +41,48 @@ def test_markdown_omits_flops_row_when_unavailable(base_breakdown: MemoryBreakdo
     assert "| FLOPs |" not in output
 
 
+def test_markdown_includes_buffers_row_when_present() -> None:
+    breakdown = MemoryBreakdown(
+        parameters=100,
+        buffers=40,
+        gradients=100,
+        optimizer_states=200,
+        activations_forward=50,
+    )
+    report = Report(breakdown=breakdown)
+    output = format_report(report, format="markdown")
+    assert "| Buffers | 40 B (40.00 B) |" in output
+
+
+def test_markdown_omits_buffers_row_when_zero(base_breakdown: MemoryBreakdown) -> None:
+    report = Report(breakdown=base_breakdown)
+    output = format_report(report, format="markdown")
+    assert "Buffers" not in output
+
+
+def test_json_includes_buffers_key_when_present() -> None:
+    breakdown = MemoryBreakdown(
+        parameters=100,
+        buffers=40,
+        gradients=100,
+        optimizer_states=200,
+        activations_forward=50,
+    )
+    report = Report(breakdown=breakdown)
+    output = format_report(report, format="json")
+    parsed = json.loads(output)
+    assert parsed["breakdown"]["buffers"] == 40
+    assert parsed["human_readable"]["buffers"] == "40.00 B"
+
+
+def test_json_includes_buffers_key_when_zero(base_breakdown: MemoryBreakdown) -> None:
+    report = Report(breakdown=base_breakdown)
+    output = format_report(report, format="json")
+    parsed = json.loads(output)
+    assert parsed["breakdown"]["buffers"] == 0
+    assert parsed["human_readable"]["buffers"] == "0.00 B"
+
+
 def test_json_includes_flops_when_available() -> None:
     breakdown = MemoryBreakdown(
         parameters=100,

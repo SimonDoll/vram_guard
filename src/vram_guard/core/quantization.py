@@ -16,7 +16,6 @@ import math
 from enum import Enum
 
 import torch
-from torch import nn
 
 
 class QuantizationFormat(str, Enum):
@@ -59,16 +58,18 @@ def bits_per_element(fmt: QuantizationFormat | str) -> float:
 def detect_format(name: str, dtype: torch.dtype) -> QuantizationFormat | None:
     """Detect the quantization format of a parameter from its name and dtype.
 
-    Detection is dtype-first (fp8 dtypes, then int8/uint8), then a name
-    heuristic (``"4bit"``/``"int4"``/``"bnb"``/``"awq"``/``"gptq"`` in the
-    lowercased parameter name) that maps to INT4. The name heuristic is checked
-    before the int8/uint8 dtype default so uint8-packed 4-bit tensors that carry
-    a 4-bit marker are not misclassified as int8.
+    Detection is dtype-first (fp8 dtypes), then an explicit 4-bit name heuristic
+    (``"4bit"``/``"int4"``/``"awq"``/``"gptq"`` in the lowercased parameter
+    name), then a ``"bnb"`` name check that maps to INT8 only for int8 dtypes,
+    and finally the int8/uint8 dtype default. The ``"bnb"`` token alone does
+    NOT imply 4-bit: a bnb int8 parameter whose name contains ``"bnb"`` is
+    INT8; bnb ``Params4bit`` parameters are classified INT4 by the caller
+    (the engine), authoritatively, from the parameter type rather than the name.
 
     Args:
         name: Parameter name used by the name heuristic for 4-bit formats.
         dtype: Parameter dtype; fp8 dtypes map directly to FP8 formats and
-            int8/uint8 to INT8 (unless the name heuristic matches first).
+            int8/uint8 to INT8 (unless a name heuristic matches first).
 
     Returns:
         The detected :class:`QuantizationFormat`, or ``None`` for any format
@@ -77,27 +78,31 @@ def detect_format(name: str, dtype: torch.dtype) -> QuantizationFormat | None:
     if dtype in (torch.float8_e4m3fn, torch.float8_e5m2):
         return QuantizationFormat.FP8_E4M3 if dtype is torch.float8_e4m3fn else QuantizationFormat.FP8_E5M2
     lowered = name.lower()
-    if any(token in lowered for token in ("4bit", "int4", "bnb", "awq", "gptq")):
+    if any(token in lowered for token in ("4bit", "int4", "awq", "gptq")):
         return QuantizationFormat.INT4
+    if "bnb" in lowered:
+        return QuantizationFormat.INT8 if dtype is torch.int8 else QuantizationFormat.INT4
     if dtype in (torch.int8, torch.uint8):
         return QuantizationFormat.INT8
     return None
 
 
-def is_packed_4bit(module: nn.Module) -> bool:
-    """Return True when *module* is a bitsandbytes ``Params4bit``.
+def is_packed_4bit(param: torch.Tensor) -> bool:
+    """Return True when *param* is a bitsandbytes ``Params4bit``.
 
     bnb 4-bit parameters are stored already 2x-packed: the tensor's ``numel`` is
     half the original element count and each packed byte holds two 4-bit values.
     GPTQ/AWQ 4-bit tensors are not pre-packed.
 
     Args:
-        module: The module owning the parameter.
+        param: The parameter tensor (bnb ``Params4bit`` is a
+            :class:`torch.nn.Parameter` subclass, not an ``nn.Module``, so the
+            type check runs on the parameter itself).
 
     Returns:
-        True when the module type name is ``Params4bit``, False otherwise.
+        True when the parameter type name is ``Params4bit``, False otherwise.
     """
-    return type(module).__name__ == "Params4bit"
+    return type(param).__name__ == "Params4bit"
 
 
 def quantized_parameter_bytes(num_elements: int, fmt: QuantizationFormat | str) -> int:

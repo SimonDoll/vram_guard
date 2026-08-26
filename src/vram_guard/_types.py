@@ -108,6 +108,7 @@ class MemoryBreakdown:
     """
 
     parameters: int = 0
+    buffers: int = 0
     gradients: int = 0
     optimizer_states: int = 0
     optimizer_intermediates: int = 0
@@ -125,15 +126,16 @@ class MemoryBreakdown:
     def total(self) -> int:
         """Sum of all model components in bytes, assuming worst-case simultaneous allocation.
 
-        Adds parameters, gradients, optimizer states and intermediates,
-        forward/backward activations, and master weights. Forward and
-        backward activations never coexist in a real training step, so
-        ``total`` is an upper bound — use :attr:`peak_estimate` for the
-        realistic peak. Excludes the :attr:`platform_overhead` padding,
+        Adds parameters, buffers, gradients, optimizer states and
+        intermediates, forward/backward activations, and master weights.
+        Forward and backward activations never coexist in a real training
+        step, so ``total`` is an upper bound — use :attr:`peak_estimate` for
+        the realistic peak. Excludes the :attr:`platform_overhead` padding,
         which contributes only to :attr:`peak_estimate`.
         """
         return (
             self.parameters
+            + self.buffers
             + self.gradients
             + self.optimizer_states
             + self.optimizer_intermediates
@@ -147,9 +149,9 @@ class MemoryBreakdown:
         """Realistic peak VRAM during a training step.
 
         Uses the HuggingFace/PyTorch phase model: the always-resident static
-        components (parameters, optimizer state, and master weights) plus the
-        maximum over the three phases that never peak simultaneously — the
-        forward phase (:attr:`activations_forward`, the peak forward
+        components (parameters, buffers, optimizer state, and master weights)
+        plus the maximum over the three phases that never peak simultaneously —
+        the forward phase (:attr:`activations_forward`, the peak forward
         allocation including autograd-pinned saved tensors), the backward
         phase, and the optimizer step phase (gradients plus step-transient
         intermediates).
@@ -176,6 +178,7 @@ class MemoryBreakdown:
         )
         return (
             self.parameters
+            + self.buffers
             + self.master_weights
             + self.optimizer_states
             + max(

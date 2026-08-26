@@ -18,25 +18,11 @@ from vram_guard.core.quantization import QuantizationFormat, detect_format, is_p
 def _dtype_bytes(dtype: torch.dtype) -> int:
     """Return the element size of a PyTorch dtype in bytes.
 
-    Uses :func:`torch.finfo` for floating-point dtypes,
-    :func:`torch.iinfo` for integer dtypes, ``itemsize`` for complex
-    dtypes, and 1 for ``torch.bool``.
+    ``dtype.itemsize`` is authoritative for every dtype, including bool (1),
+    complex (16 for complex128), and float8 (1) — no finfo/iinfo fallback
+    needed.
     """
-    if dtype is torch.bool:
-        return 1
-    if dtype.is_complex:
-        return dtype.itemsize
-    if dtype.is_floating_point:
-        return torch.finfo(dtype).bits // 8
-    return torch.iinfo(dtype).bits // 8
-
-
-def _owning_module(model: nn.Module, name: str) -> nn.Module:
-    """Return the module that directly owns the parameter named *name*."""
-    if "." in name:
-        module_name, _ = name.rsplit(".", 1)
-        return model.get_submodule(module_name)
-    return model
+    return dtype.itemsize
 
 
 def parameter_memory(model: nn.Module, dtype: torch.dtype | None = None) -> int:
@@ -55,7 +41,8 @@ def parameter_memory(model: nn.Module, dtype: torch.dtype | None = None) -> int:
     """
     total = 0
     for name, p in model.named_parameters():
-        fmt = detect_format(name, p.dtype)
+        packed = is_packed_4bit(p)
+        fmt = QuantizationFormat.INT4 if packed else detect_format(name, p.dtype)
         if fmt is None:
             # Non-quantized parameter: standard path (dtype override, then element size).
             if dtype is not None:
@@ -63,30 +50,42 @@ def parameter_memory(model: nn.Module, dtype: torch.dtype | None = None) -> int:
             else:
                 total += p.numel() * p.element_size()
             continue
-        num_elements = p.numel()
-        if fmt is QuantizationFormat.INT4 and is_packed_4bit(_owning_module(model, name)):
-            # bnb Params4bit tensors are already 2x-packed: numel is half the
-            # original element count.
-            num_elements *= 2
+        # bnb Params4bit tensors are already 2x-packed: numel is half the
+        # original element count.
+        num_elements = p.numel() * 2 if packed else p.numel()
         total += quantized_parameter_bytes(num_elements, fmt)
     return total
+
+
+def buffer_memory(model: nn.Module) -> int:
+    """Compute total memory occupied by model buffers in bytes.
+
+    Buffers (e.g. BatchNorm running statistics, RoPE frequency tables,
+    position embeddings registered via ``register_buffer``) are always-resident
+    static memory on the device. They are counted at their storage size.
+
+    Args:
+        model: A PyTorch module (typically on the ``meta`` device).
+
+    Returns:
+        Total buffer memory in bytes.
+    """
+    return sum(b.numel() * b.element_size() for b in model.buffers())
 
 
 def _parameter_gradient_bytes(
     param: nn.Parameter,
     name: str,
-    owner: nn.Module,
     dtype: torch.dtype | None = None,
 ) -> int:
     """Return the gradient memory in bytes for a single parameter."""
     if dtype is not None:
         return param.numel() * _dtype_bytes(dtype)
-    fmt = detect_format(name, param.dtype)
+    packed = is_packed_4bit(param)
+    fmt = QuantizationFormat.INT4 if packed else detect_format(name, param.dtype)
     if fmt is None:
         return param.numel() * param.element_size()
-    num_elements = param.numel()
-    if fmt is QuantizationFormat.INT4 and is_packed_4bit(owner):
-        num_elements *= 2
+    num_elements = param.numel() * 2 if packed else param.numel()
     return num_elements * 4
 
 
@@ -109,8 +108,7 @@ def per_layer_gradient_memory(model: nn.Module, dtype: torch.dtype | None = None
         if not p.requires_grad:
             continue
         owner_name = name.rsplit(".", 1)[0] if "." in name else ""
-        owner_mod = model.get_submodule(owner_name) if owner_name else model
-        bytes_ = _parameter_gradient_bytes(p, name=name, owner=owner_mod, dtype=dtype)
+        bytes_ = _parameter_gradient_bytes(p, name=name, dtype=dtype)
         per_layer[owner_name] = per_layer.get(owner_name, 0) + bytes_
     return per_layer
 
@@ -143,14 +141,29 @@ def master_weights_memory(model: nn.Module) -> int:
 
 
 def _max_layer_parameter_bytes(model: nn.Module, dtype: torch.dtype | None = None) -> int:
-    """Return the largest leaf module's parameter memory in bytes."""
+    """Return the largest FSDP wrapping unit's parameter memory in bytes.
+
+    FSDP wrapping units are typically non-leaf modules (e.g. Transformer
+    blocks), so the transient re-materialization overhead is the largest
+    non-root module's total parameter bytes (recursive over its subtree).
+    The root is excluded: wrapping the whole model at the root is not the
+    typical configuration, and including it would always select the entire
+    model. When no non-root module owns parameters (a single-unit model),
+    the root itself is the wrapping unit and its bytes are returned.
+    """
+
+    def unit_bytes(module: nn.Module) -> int:
+        return sum(
+            p.numel() * (p.element_size() if dtype is None else _dtype_bytes(dtype)) for p in module.parameters()
+        )
+
     return max(
         (
-            sum(p.numel() * (p.element_size() if dtype is None else _dtype_bytes(dtype)) for p in module.parameters())
+            unit_bytes(module)
             for module in model.modules()
-            if next(module.children(), None) is None and next(module.parameters(recurse=False), None) is not None
+            if module is not model and next(module.parameters(), None) is not None
         ),
-        default=0,
+        default=unit_bytes(model),
     )
 
 
@@ -213,6 +226,7 @@ def memory_breakdown(
     mw = master_weights_memory(model) if master_weights else 0
     breakdown = MemoryBreakdown(
         parameters=params,
+        buffers=buffer_memory(model),
         gradients=grads,
         optimizer_states=opt,
         optimizer_intermediates=opt_inter,

@@ -8,6 +8,8 @@ import torch.nn as nn
 
 from vram_guard.core.devices import init_meta_weights
 from vram_guard.core.engine import (
+    _dtype_bytes,
+    _max_layer_parameter_bytes,
     gradient_memory,
     memory_breakdown,
     parameter_memory,
@@ -131,6 +133,20 @@ def test_memory_breakdown_exact_values() -> None:
     assert bd.optimizer_states == 1760
     assert bd.activations_forward == 0
     assert bd.total == 880 + 880 + 1760 + 880 + 0
+
+
+def test_memory_breakdown_counts_buffers() -> None:
+    class BufferModel(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.linear = nn.Linear(10, 20)
+            self.register_buffer("running_var", torch.ones(10))
+
+    model = BufferModel()
+    bd = memory_breakdown(model)
+    assert bd.buffers == 40  # 10 float32 elements
+    assert bd.total == bd.parameters + bd.gradients + bd.optimizer_states + bd.optimizer_intermediates + bd.buffers
+    assert bd.peak_estimate >= bd.parameters + bd.buffers + bd.optimizer_states
 
 
 def test_optimizer_intermediates_vit_b8_scale_matches_measured() -> None:
@@ -340,3 +356,27 @@ def test_memory_breakdown_master_weights_requires_mp_dtype(dtype: torch.dtype | 
         model = nn.Linear(10, 20)
     with pytest.raises(ValueError, match="master_weights=True requires"):
         memory_breakdown(model, dtype=dtype, master_weights=True)
+
+
+def test_max_layer_parameter_bytes_uses_non_leaf_wrapping_units() -> None:
+    model = nn.Sequential(
+        nn.Linear(10, 20),  # 220 elems
+        nn.Sequential(nn.Linear(20, 100), nn.Linear(100, 100)),  # 2100 + 10100 = 12200 elems
+        nn.Linear(100, 10),  # 1010 elems
+    )
+    # Largest non-root wrapping unit is the inner Sequential (12200 elems = 48800 B),
+    # larger than any leaf (Linear(100,100) = 10100 elems = 40400 B).
+    assert _max_layer_parameter_bytes(model) == 48800
+
+
+def test_max_layer_parameter_bytes_single_unit_uses_root() -> None:
+    model = nn.Linear(10, 20)  # 220 elems = 880 B; the root IS the wrap unit
+    assert _max_layer_parameter_bytes(model) == 880
+
+
+def test_dtype_bytes_matches_itemsize() -> None:
+    assert _dtype_bytes(torch.bool) == 1
+    assert _dtype_bytes(torch.float32) == 4
+    assert _dtype_bytes(torch.bfloat16) == 2
+    assert _dtype_bytes(torch.complex128) == 16
+    assert _dtype_bytes(torch.float8_e4m3fn) == 1
