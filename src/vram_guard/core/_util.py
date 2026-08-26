@@ -15,7 +15,7 @@ places; it now lives here only.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from typing import Any
 
 import torch
@@ -66,7 +66,7 @@ def iter_output_tensors(output: Any) -> Iterator[torch.Tensor]:
     """
     if isinstance(output, torch.Tensor):
         yield output
-    elif isinstance(output, dict):
+    elif isinstance(output, Mapping):
         for value in output.values():
             yield from iter_output_tensors(value)
     elif isinstance(output, (list, tuple, set, frozenset)):

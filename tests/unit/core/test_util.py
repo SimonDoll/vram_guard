@@ -7,6 +7,7 @@ non-iterables, plus the dict/list/tuple regression paths.
 
 from __future__ import annotations
 
+from collections import OrderedDict
 from typing import NamedTuple
 
 import torch
@@ -77,3 +78,9 @@ def test_dict_still_works() -> None:
     t3 = torch.empty(4)
     output = {"a": t1, "b": {"c": [t2, {"d": t3}]}}
     assert list(iter_output_tensors(output)) == [t1, t2, t3]
+
+
+def test_custom_mapping_traverses_values() -> None:
+    t1, t2 = torch.zeros(1), torch.zeros(1)
+    mapping = OrderedDict([("a", t1), ("b", t2)])
+    assert list(iter_output_tensors(mapping)) == [t1, t2]
