@@ -17,25 +17,30 @@ No GPU is needed to run it.
 
 ## 2. Install into a target project
 
-vram_guard runs in the same environment as your model code: install it into
-the venv where `train.model` is already importable and runnable, then run
-`vguard`. torch is NOT a base dependency, so pick the extra that matches the
-target environment (or none when torch is already installed):
+vram_guard is distributed as a GitHub release artifact, not on PyPI. Install
+the prebuilt wheel from the latest release into the venv where `train.model`
+is already importable and runnable, then run `vguard`. torch is NOT a base
+dependency, so pick the extra that matches the target environment (or none
+when torch is already installed):
 
 ```bash
-uv add vram_guard                       # declare as a project dependency
+# Latest release wheel (recommended). Bump the version in the URL on each release.
+uv pip install 'vram_guard[cpu] @ https://github.com/SimonDoll/vram_guard/releases/latest/download/vram_guard-0.3.1-py3-none-any.whl'
+uv pip install 'vram_guard[cpu] @ https://github.com/SimonDoll/vram_guard/releases/latest/download/vram_guard-0.3.1-py3-none-any.whl'  # torch absent: CPU wheels
+uv pip install 'vram_guard[gpu_nvidia] @ https://github.com/SimonDoll/vram_guard/releases/latest/download/vram_guard-0.3.1-py3-none-any.whl'  # CUDA torch (cu126 wheels)
+uv pip install 'vram_guard[gpu_amd] @ https://github.com/SimonDoll/vram_guard/releases/latest/download/vram_guard-0.3.1-py3-none-any.whl'  # ROCm torch (rocm7.1 wheels)
+
+# Or the bleeding-edge git checkout, for development:
 uv pip install 'vram_guard[cpu] @ git+https://github.com/SimonDoll/vram_guard.git'
-uv pip install 'vram_guard[cpu]'        # torch absent: CPU wheels
-uv pip install vram_guard               # torch already installed: no extra needed
-uv pip install 'vram_guard[gpu_nvidia]' # CUDA torch (cu126 wheels)
-uv pip install 'vram_guard[gpu_amd]'    # ROCm torch (rocm7.1 wheels)
 ```
 
 Or declare it in the project's `pyproject.toml` and let `uv sync` handle it:
 
 ```toml
 [project]
-dependencies = ["vram_guard[cpu]"]  # or plain "vram_guard" when torch is already a dependency
+dependencies = [
+    "vram_guard[cpu] @ https://github.com/SimonDoll/vram_guard/releases/latest/download/vram_guard-0.3.1-py3-none-any.whl",
+]
 ```
 
 The extras are mutually exclusive; install exactly one. Requires Python >= 3.10
