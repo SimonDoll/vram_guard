@@ -31,16 +31,25 @@ _PRIMITIVE_VALUE_KEY = "value"
 def primitive_marker(value: int | float | str | bool | None) -> dict[str, Any]:
     """Return a JSON-serializable marker for a non-tensor primitive leaf.
 
-    :param value: A primitive value (``int``, ``float``, ``str``, ``bool``,
-        or ``None``).
-    :returns: A dict of the form ``{"__vram_guard_primitive__": {"value": 0}}``.
+    Args:
+        value: A primitive value (``int``, ``float``, ``str``, ``bool``,
+            or ``None``).
+
+    Returns:
+        A dict of the form ``{"__vram_guard_primitive__": {"value": 0}}``.
     """
     return {_PRIMITIVE_MARKER_KEY: {_PRIMITIVE_VALUE_KEY: value}}
 
 
 @dataclass(frozen=True)
 class ProfileConfig:
-    """Configuration for a profiling run."""
+    """Configuration for a profiling run.
+
+    Attributes:
+        platform_overhead_bytes: Padding added to ``peak_estimate`` for the
+            always-resident per-device platform workspace (CUDA context /
+            kernel workspaces). Configurable per platform; ``0`` disables it.
+    """
 
     model_factory: str
     batch_schema: BatchSchema | None = None
@@ -59,9 +68,6 @@ class ProfileConfig:
     per_layer: bool = False
     include_input_in_peak: bool = False
     no_flash_attn: bool = False
-    # Padding added to peak_estimate for the always-resident per-device
-    # platform workspace (CUDA context / kernel workspaces). Configurable per
-    # platform; 0 disables it.
     platform_overhead_bytes: int = 256 * 1024**2
 
 
@@ -72,6 +78,16 @@ class MemoryBreakdown:
     When ``world_size`` is greater than 1, the component values are per-device
     (per-rank) estimates. Use :attr:`cluster_total` for the aggregate memory
     across all ranks.
+
+    Attributes:
+        peak_tolerance_pct: Tolerance of the final realistic peak estimate
+            (:attr:`peak_estimate`), as a percentage. Set by the profiler
+            from validated over-prediction bounds per backward mode; ``None``
+            when no tolerance applies.
+        platform_overhead: Always-resident per-device platform workspace
+            padding (see ``ProfileConfig.platform_overhead_bytes``). Included
+            in :attr:`peak_estimate` only; ``total`` stays the pure
+            model-component sum.
     """
 
     parameters: int = 0
@@ -80,22 +96,23 @@ class MemoryBreakdown:
     optimizer_intermediates: int = 0
     activations_forward: int = 0
     activations_backward: int = 0
-    # Tolerance of the final realistic peak estimate (:attr:`peak_estimate`),
-    # as a percentage. Set by the profiler from validated over-prediction
-    # bounds per backward mode; None when no tolerance applies.
     peak_tolerance_pct: int | None = None
     master_weights: int = 0
     flops: int | None = None
     world_size: int = 1
     per_layer_memory: dict[str, int] | None = None
     backward_peak: int | None = None
-    # Always-resident per-device platform workspace padding (see
-    # ProfileConfig.platform_overhead_bytes). Included in peak_estimate only;
-    # total stays the pure model-component sum.
     platform_overhead: int = 0
 
     @property
     def total(self) -> int:
+        """Sum of all model components in bytes.
+
+        Adds parameters, gradients, optimizer states and intermediates,
+        forward/backward activations, and master weights. Excludes the
+        :attr:`platform_overhead` padding, which contributes only to
+        :attr:`peak_estimate`.
+        """
         return (
             self.parameters
             + self.gradients
@@ -163,7 +180,15 @@ class MemoryBreakdown:
 
 @dataclass(frozen=True)
 class Report:
-    """Profiling report for a model + batch configuration."""
+    """Profiling report for a model + batch configuration.
+
+    Attributes:
+        breakdown: The :class:`MemoryBreakdown` computed for the profiled
+            model.
+        formatted_output: Rendered report text (Markdown or JSON), or
+            ``None``.
+        notes: Human-readable notes attached to the profiling run.
+    """
 
     breakdown: MemoryBreakdown = field(default_factory=MemoryBreakdown)
     formatted_output: str | None = None

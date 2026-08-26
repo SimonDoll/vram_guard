@@ -23,9 +23,15 @@ _PRIMITIVE_TYPES = (int, float, str, bool, type(None))
 def _primitive_default(value: int | float | str | bool | None) -> int | float | str | bool | None:
     """Return the default placeholder value for a primitive type.
 
-    :param value: The primitive value encountered in the batch.
-    :returns: ``0`` for ints, ``0.0`` for floats, ``""`` for strings,
+    Args:
+        value: The primitive value encountered in the batch.
+
+    Returns:
+        ``0`` for ints, ``0.0`` for floats, ``""`` for strings,
         ``False`` for booleans, and ``None`` for ``NoneType``.
+
+    Raises:
+        TypeError: If *value* is not a supported primitive type.
     """
     if value is None:
         return None
@@ -49,14 +55,19 @@ def capture_batch_schema(batch: Any) -> Any:
     replaced with a JSON-serializable marker and a warning is emitted.
     Custom types raise a ``TypeError``.
 
-    :param batch: A training batch — a tensor, dict, list, tuple, or
-        nested combination thereof.
-    :returns: A ``BatchSchema`` (recursive dict/list) describing the
+    Args:
+        batch: A training batch — a tensor, dict, list, tuple, or
+            nested combination thereof.
+
+    Returns:
+        A ``BatchSchema`` (recursive dict/list) describing the
         structure, where each tensor is replaced by
         ``{"shape": [...], "dtype": "..."}`` and each primitive is
         replaced by a marker dict.
-    :raises TypeError: When a non-primitive, non-tensor leaf value is
-        encountered.
+
+    Raises:
+        TypeError: When a non-primitive, non-tensor leaf value is
+            encountered.
     """
     if isinstance(batch, torch.Tensor):
         return {"shape": list(batch.shape), "dtype": str(batch.dtype)}
@@ -80,8 +91,9 @@ def capture_batch_schema(batch: Any) -> Any:
 def save_batch_schema(batch: Any, path: str | Path) -> None:
     """Capture the schema of *batch* and write it as JSON to *path*.
 
-    :param batch: A training batch (see :func:`capture_batch_schema`).
-    :param path: Filesystem path for the output JSON file.
+    Args:
+        batch: A training batch (see :func:`capture_batch_schema`).
+        path: Filesystem path for the output JSON file.
     """
     schema = capture_batch_schema(batch)
     Path(path).write_text(json.dumps(schema, indent=2), encoding="utf-8")
@@ -90,8 +102,11 @@ def save_batch_schema(batch: Any, path: str | Path) -> None:
 def load_batch_schema(path: str | Path) -> BatchSchema:
     """Load a previously saved batch schema from a JSON file at *path*.
 
-    :param path: Filesystem path to the JSON file.
-    :returns: The deserialized ``BatchSchema``.
+    Args:
+        path: Filesystem path to the JSON file.
+
+    Returns:
+        The deserialized ``BatchSchema``.
     """
     return json.loads(Path(path).read_text(encoding="utf-8"))
 
@@ -99,9 +114,10 @@ def load_batch_schema(path: str | Path) -> BatchSchema:
 def save_sample_input(batch: Any, path: str | Path) -> None:
     """Pickle a real input sample and write it to *path*.
 
-    :param batch: A training batch — tensors, primitives, dicts, lists,
-        tuples, or nested combinations.
-    :param path: Filesystem path for the output pickle file.
+    Args:
+        batch: A training batch — tensors, primitives, dicts, lists,
+            tuples, or nested combinations.
+        path: Filesystem path for the output pickle file.
     """
     Path(path).write_bytes(pickle.dumps(batch, protocol=pickle.HIGHEST_PROTOCOL))
 
@@ -109,8 +125,11 @@ def save_sample_input(batch: Any, path: str | Path) -> None:
 def load_sample_input(path: str | Path) -> Any:
     """Load a pickled input sample from *path*.
 
-    :param path: Filesystem path to the pickle file.
-    :returns: The deserialized sample batch.
+    Args:
+        path: Filesystem path to the pickle file.
+
+    Returns:
+        The deserialized sample batch.
     """
     return pickle.loads(Path(path).read_bytes())
 

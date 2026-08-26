@@ -50,21 +50,26 @@ def build_model(factory_path: str, config_path: str | Path | None = None) -> nn.
     *factory_path* must be a colon-separated string of the form
     ``"module.submodule:function_name"``.
 
-    The factory is called with no arguments by default.  If *config_path*
+    The factory is called with no arguments by default. If *config_path*
     is provided, it is passed as a keyword argument only when the factory
-    declares a ``config_path`` parameter.  The function *must* return a
+    declares a ``config_path`` parameter. The function *must* return a
     :class:`torch.nn.Module`; otherwise :exc:`ValueError` is raised.
 
-    :param factory_path: Fully-qualified factory reference, e.g.
-        ``"tests._fixtures:build_simple_model"``.
-    :param config_path: Optional path to a config file (YAML / JSON) that
-        the factory function knows how to parse.
-    :returns: The constructed :class:`torch.nn.Module`.
-    :raises ValueError: If *config_path* is provided but the factory does
-        not accept a ``config_path`` argument, if the module or function named
-        in *factory_path* cannot be imported/resolved (e.g. when PyTorch is
-        missing), or if the factory does not return a
-        :class:`torch.nn.Module` instance.
+    Args:
+        factory_path: Fully-qualified factory reference, e.g.
+            ``"tests._fixtures:build_simple_model"``.
+        config_path: Optional path to a config file (YAML / JSON) that
+            the factory function knows how to parse.
+
+    Returns:
+        The constructed :class:`torch.nn.Module`.
+
+    Raises:
+        ValueError: If *config_path* is provided but the factory does not
+            accept a ``config_path`` argument, if the module or function
+            named in *factory_path* cannot be imported/resolved (e.g. when
+            PyTorch is missing), or if the factory does not return a
+            :class:`torch.nn.Module` instance.
     """
     module_name, _, func_name = factory_path.rpartition(":")
     if not module_name or not func_name:
