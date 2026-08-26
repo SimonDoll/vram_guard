@@ -158,7 +158,8 @@ def apply_sharding(
     according to the strategy's sharding policy, and adds the per-strategy
     communication buffer to the optimizer states. Strategies that shard
     parameters transiently (FSDP full shard) add the largest leaf module's
-    parameters back as the transient re-materialization overhead.
+    parameters back as the transient re-materialization overhead. Model
+    buffers are per-rank and never sharded by any strategy.
 
     Args:
         breakdown: The unsharded (full-model) :class:`MemoryBreakdown`.

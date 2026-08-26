@@ -101,6 +101,8 @@ def _report_rows(report: Report) -> list[tuple[str, str]]:
         ("Optimizer Intermediates", _format_memory_cell(b.optimizer_intermediates)),
         ("Activations (Forward)", _format_memory_cell(b.activations_forward)),
     ]
+    if b.buffers > 0:
+        rows.insert(1, ("Buffers", _format_memory_cell(b.buffers)))
     if b.activations_backward > 0:
         rows.append(("Activations (Backward)", _format_memory_cell(b.activations_backward)))
     if b.backward_peak is not None:
@@ -158,6 +160,7 @@ def _format_json(report: Report) -> str:
     b = report.breakdown
     breakdown: dict[str, Any] = {
         "parameters": b.parameters,
+        "buffers": b.buffers,
         "gradients": b.gradients,
         "optimizer_states": b.optimizer_states,
         "optimizer_intermediates": b.optimizer_intermediates,
@@ -169,6 +172,7 @@ def _format_json(report: Report) -> str:
     }
     human_readable: dict[str, Any] = {
         "parameters": human_readable_bytes(b.parameters),
+        "buffers": human_readable_bytes(b.buffers),
         "gradients": human_readable_bytes(b.gradients),
         "optimizer_states": human_readable_bytes(b.optimizer_states),
         "optimizer_intermediates": human_readable_bytes(b.optimizer_intermediates),

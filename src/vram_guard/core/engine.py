@@ -63,6 +63,22 @@ def parameter_memory(model: nn.Module, dtype: torch.dtype | None = None) -> int:
     return total
 
 
+def buffer_memory(model: nn.Module) -> int:
+    """Compute total memory occupied by model buffers in bytes.
+
+    Buffers (e.g. BatchNorm running statistics, RoPE frequency tables,
+    position embeddings registered via ``register_buffer``) are always-resident
+    static memory on the device. They are counted at their storage size.
+
+    Args:
+        model: A PyTorch module (typically on the ``meta`` device).
+
+    Returns:
+        Total buffer memory in bytes.
+    """
+    return sum(b.numel() * b.element_size() for b in model.buffers())
+
+
 def _parameter_gradient_bytes(
     param: nn.Parameter,
     name: str,
@@ -201,6 +217,7 @@ def memory_breakdown(
     mw = master_weights_memory(model) if master_weights else 0
     breakdown = MemoryBreakdown(
         parameters=params,
+        buffers=buffer_memory(model),
         gradients=grads,
         optimizer_states=opt,
         optimizer_intermediates=opt_inter,

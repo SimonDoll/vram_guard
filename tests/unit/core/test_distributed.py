@@ -114,6 +114,18 @@ def test_apply_sharding_fsdp_full_shard_adds_transient_overhead() -> None:
     assert result.optimizer_states == 600 // 4
 
 
+def test_apply_sharding_buffers_never_sharded() -> None:
+    bd = MemoryBreakdown(
+        parameters=1000,
+        buffers=40,
+        gradients=800,
+        optimizer_states=600,
+        activations_forward=200,
+    )
+    result = apply_sharding(bd, DistributedStrategy.FSDP_FULL_SHARD, world_size=4, max_layer_parameter_bytes=300)
+    assert result.buffers == 40  # buffers are per-rank, never sharded
+
+
 def test_apply_sharding_fsdp_shard_grad_op_parameters_replicated() -> None:
     bd = _simple_breakdown()
     result = apply_sharding(bd, DistributedStrategy.FSDP_SHARD_GRAD_OP, world_size=4)

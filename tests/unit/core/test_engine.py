@@ -133,6 +133,20 @@ def test_memory_breakdown_exact_values() -> None:
     assert bd.total == 880 + 880 + 1760 + 880 + 0
 
 
+def test_memory_breakdown_counts_buffers() -> None:
+    class BufferModel(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.linear = nn.Linear(10, 20)
+            self.register_buffer("running_var", torch.ones(10))
+
+    model = BufferModel()
+    bd = memory_breakdown(model)
+    assert bd.buffers == 40  # 10 float32 elements
+    assert bd.total == bd.parameters + bd.gradients + bd.optimizer_states + bd.optimizer_intermediates + bd.buffers
+    assert bd.peak_estimate >= bd.parameters + bd.buffers + bd.optimizer_states
+
+
 def test_optimizer_intermediates_vit_b8_scale_matches_measured() -> None:
     # ViTForImageClassification(ViTConfig(num_labels=1000)) has 86,464,512
     # trainable elements (GPU-measured: params ~330 MiB, grads ~346 MB). The
