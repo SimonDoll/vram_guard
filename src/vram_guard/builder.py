@@ -93,7 +93,8 @@ def build_model(factory_path: str, config_path: str | Path | None = None) -> nn.
         factory_func = getattr(module, func_name)
     except AttributeError as exc:
         raise ValueError(
-            f"Failed to resolve factory '{factory_path}': module '{module_name}' has no attribute '{func_name}' ({exc})."
+            f"Failed to resolve factory '{factory_path}': module '{module_name}' "
+            f"has no attribute '{func_name}' ({exc})."
         ) from exc
 
     model = _call_factory(factory_func, config_path)

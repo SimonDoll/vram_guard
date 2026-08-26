@@ -14,10 +14,6 @@ def test_package_has_version() -> None:
 
 
 def test_version_falls_back_in_source_tree(monkeypatch) -> None:
-    import importlib
-
-    import vram_guard
-
     def boom(name: str) -> str:
         raise importlib.metadata.PackageNotFoundError(name)
 
