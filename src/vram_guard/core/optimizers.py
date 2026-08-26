@@ -53,6 +53,13 @@ class UnsupportedOptimizerError(ValueError):
     """Raised when a requested optimizer is not supported."""
 
     def __init__(self, optimizer: str, supported: Iterable[str]) -> None:
+        """Initialize the error for an unsupported optimizer.
+
+        Args:
+            optimizer: The unsupported optimizer name that was requested.
+            supported: Iterable of supported optimizer names, used to build
+                the error message.
+        """
         self.optimizer = optimizer
         self.supported = tuple(supported)
         super().__init__(
@@ -119,7 +126,22 @@ _OPTIMIZER_SPECS: Final[dict[Optimizer, _OptimizerSpec]] = {
 
 
 def parse_optimizer(raw: str) -> Optimizer:
-    """Parse and normalize an optimizer name string."""
+    """Parse and normalize an optimizer name string.
+
+    Strips surrounding whitespace, lowercases, and treats ``-`` and ``_`` as
+    equivalent; ``8bit`` aliases (e.g., ``"8bit_adamw"``) map to
+    :attr:`Optimizer.ADAMW_8BIT`.
+
+    Args:
+        raw: The raw optimizer name (e.g., ``"AdamW"``, ``"adamw_8bit"``).
+
+    Returns:
+        The canonical :class:`Optimizer` enum member.
+
+    Raises:
+        UnsupportedOptimizerError: If *raw* does not name a supported
+            optimizer.
+    """
     normalized = raw.strip().lower().replace("-", "_")
     canonical = _OPTIMIZER_ALIASES.get(normalized, normalized)
     try:
@@ -129,13 +151,44 @@ def parse_optimizer(raw: str) -> Optimizer:
 
 
 def optimizer_memory(model: nn.Module, optimizer: str | Optimizer = Optimizer.ADAMW) -> int:
-    """Compute memory required for optimizer states in bytes."""
+    """Compute memory required for optimizer states in bytes.
+
+    Args:
+        model: A PyTorch module (typically on the ``meta`` device).
+        optimizer: Optimizer name or :class:`Optimizer` member; defaults to
+            ``Optimizer.ADAMW``.
+
+    Returns:
+        Optimizer state memory in bytes.
+
+    Raises:
+        UnsupportedOptimizerError: If *optimizer* is a string that does not
+            name a supported optimizer.
+    """
     parsed = optimizer if isinstance(optimizer, Optimizer) else parse_optimizer(optimizer)
     return _OPTIMIZER_SPECS[parsed].state_memory_fn(model)
 
 
 def optimizer_intermediate_memory(model: nn.Module, optimizer: str | Optimizer = Optimizer.ADAMW) -> int:
-    """Compute memory required for temporary optimizer intermediate buffers in bytes."""
+    """Compute memory required for temporary optimizer intermediate buffers in bytes.
+
+    These are the step-transient buffers allocated during the optimizer
+    update (e.g., the Adam update vector), not resident between steps; the
+    factors are calibrated from GPU measurement.
+
+    Args:
+        model: A PyTorch module (typically on the ``meta`` device).
+        optimizer: Optimizer name or :class:`Optimizer` member; defaults to
+            ``Optimizer.ADAMW``.
+
+    Returns:
+        Optimizer intermediate memory in bytes (``0`` for optimizers whose
+        step has no transient buffers, e.g., SGD and 8-bit AdamW).
+
+    Raises:
+        UnsupportedOptimizerError: If *optimizer* is a string that does not
+            name a supported optimizer.
+    """
     parsed = optimizer if isinstance(optimizer, Optimizer) else parse_optimizer(optimizer)
     factor = _OPTIMIZER_SPECS[parsed].intermediate_bytes_per_elem
     return factor * _num_trainable_elements(model) if factor else 0

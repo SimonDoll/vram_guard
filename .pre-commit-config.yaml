@@ -21,3 +21,8 @@ repos:
         entry: uv run pyright
         language: system
         pass_filenames: false
+      - id: docstring
+        name: docstring check (ruff pydocstyle, google convention)
+        entry: uv run ruff check src --select D
+        language: system
+        pass_filenames: false

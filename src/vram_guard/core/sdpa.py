@@ -27,7 +27,16 @@ _MAX_FUSED_WINDOW_OPS = 64
 
 
 def is_window_shape(tensor: torch.Tensor, q: int, k: int) -> bool:
-    """True when *tensor* has the ``[.., q, k]`` attention-matrix geometry."""
+    """True when *tensor* has the ``[.., q, k]`` attention-matrix geometry.
+
+    Args:
+        tensor: The tensor whose trailing geometry is checked.
+        q: The expected second-to-last dimension size.
+        k: The expected last dimension size.
+
+    Returns:
+        True when *tensor* is at least 2-D with trailing shape ``[q, k]``.
+    """
     return tensor.dim() >= 2 and tensor.shape[-2] == q and tensor.shape[-1] == k
 
 
@@ -42,6 +51,14 @@ def sdpa_op_recompute(base_name: str, args: tuple[Any, ...], no_flash_attn: bool
     the prediction target is a modern GPU whose fused kernel never saves the
     matrix.  ``no_flash_attn=True`` forces the conservative math-path counting
     (matrix counted as saved).
+
+    Args:
+        base_name: The op name with any namespace prefix stripped.
+        args: Positional arguments passed to the op.
+        no_flash_attn: When True, force conservative math-path counting.
+
+    Returns:
+        True when the op is modeled as recomputing the attention matrix.
     """
     if no_flash_attn:
         return False

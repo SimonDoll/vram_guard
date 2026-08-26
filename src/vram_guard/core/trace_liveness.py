@@ -251,6 +251,13 @@ class TraceLivenessTracker(TorchDispatchMode):
     """
 
     def __init__(self, no_flash_attn: bool = False) -> None:
+        """Initialize the tracker with the SDPA recompute policy.
+
+        Args:
+            no_flash_attn: When True, disable SDPA recompute modeling and
+                pseudo-fusion so every attention op is counted per-op
+                (math-path semantics).
+        """
         super().__init__()
         self._no_flash_attn = no_flash_attn
         self._peak_bytes: int = 0
@@ -288,7 +295,11 @@ class TraceLivenessTracker(TorchDispatchMode):
     # ------------------------------------------------------------------
 
     def attach(self, model: nn.Module) -> None:
-        """Push the dispatch mode and register forward hooks on *model*."""
+        """Push the dispatch mode and register forward hooks on *model*.
+
+        Args:
+            model: The module whose forward pass is to be tracked.
+        """
         self.detach()
         self.reset()
         self._model = model
@@ -357,24 +368,44 @@ class TraceLivenessTracker(TorchDispatchMode):
         self._collecting = False
 
     def get_activation_memory(self) -> int:
-        """Return the peak live activation memory observed, in bytes."""
+        """Return the peak live activation memory observed, in bytes.
+
+        Returns:
+            The peak live activation memory in bytes.
+        """
         return self._peak_bytes
 
     def per_layer_memory(self) -> dict[str, int]:
-        """Return the accumulated produced-output bytes per module."""
+        """Return the accumulated produced-output bytes per module.
+
+        Returns:
+            A mapping from module name to produced-output bytes.
+        """
         return dict(self._per_layer)
 
     def per_layer_live_at_peak(self) -> list[tuple[str, int]]:
-        """Return per-module live bytes at the forward peak, in execution order."""
+        """Return per-module live bytes at the forward peak, in execution order.
+
+        Returns:
+            A list of ``(module_name, bytes)`` pairs in execution order.
+        """
         return list(self._peak_live_by_module.items())
 
     def register_external_inputs(self, obj: object) -> None:
-        """Record storage keys of external inputs to exclude from saved-tensor pinning."""
+        """Record storage keys of external inputs to exclude from saved-tensor pinning.
+
+        Args:
+            obj: A tensor or nested structure of tensors to exclude.
+        """
         for tensor in iter_output_tensors(obj):
             self._external_storages.add(storage_key(tensor))
 
     def add_model_inputs(self, obj: object) -> None:
-        """Pin external model inputs into the live set so they count toward the peak."""
+        """Pin external model inputs into the live set so they count toward the peak.
+
+        Args:
+            obj: A tensor or nested structure of tensors to pin as model inputs.
+        """
         for tensor in iter_output_tensors(obj):
             key = storage_key(tensor)
             self._live[key] = max(self._live.get(key, 0), tensor_bytes(tensor))
@@ -384,41 +415,79 @@ class TraceLivenessTracker(TorchDispatchMode):
         self._refresh_peak()
 
     def mark_checkpointed(self, module: nn.Module) -> None:
-        """Record *module* as gradient-checkpointed."""
+        """Record *module* as gradient-checkpointed.
+
+        Args:
+            module: The module to mark as gradient-checkpointed.
+        """
         name = self._all_module_names.get(id(module))
         if name is not None:
             self._checkpointed.add(name)
 
     @property
     def checkpointed_modules(self) -> tuple[str, ...]:
-        """Return the names of gradient-checkpointed modules, sorted."""
+        """Return the names of gradient-checkpointed modules, sorted.
+
+        Returns:
+            A tuple of checkpointed module names in sorted order.
+        """
         return tuple(sorted(self._checkpointed))
 
     @property
     def used_conservative_fallback(self) -> bool:
-        """True when any uncertain/in-place op was handled conservatively."""
+        """True when any uncertain/in-place op was handled conservatively.
+
+        Returns:
+            True when any conservative handling decision was recorded.
+        """
         return bool(self._notes)
 
     @property
     def conservative_notes(self) -> tuple[str, ...]:
-        """Notes describing each conservative handling decision."""
+        """Notes describing each conservative handling decision.
+
+        Returns:
+            A tuple of notes describing each conservative decision.
+        """
         return tuple(self._notes)
 
     @property
     def used_sdpa_recompute(self) -> bool:
-        """True when any SDPA op ran in recompute mode (matrix not counted as saved)."""
+        """True when any SDPA op ran in recompute mode (matrix not counted as saved).
+
+        Returns:
+            True when any SDPA op ran in recompute mode.
+        """
         return self._used_sdpa_recompute
 
     @property
     def sdpa_notes(self) -> tuple[str, ...]:
-        """Notes naming the SDPA recompute assumption per affected op."""
+        """Notes naming the SDPA recompute assumption per affected op.
+
+        Returns:
+            A tuple of notes naming the SDPA recompute assumption per op.
+        """
         return tuple(self._sdpa_notes)
 
     @contextmanager
     def saved_tensors_context(self) -> Generator[None, None, None]:
-        """Pin autograd saved tensors into the live set (union semantics)."""
+        """Pin autograd saved tensors into the live set (union semantics).
+
+        Yields:
+            A context in which autograd saved tensors are pinned into the
+            live set.
+        """
 
         def pack(tensor: torch.Tensor) -> torch.Tensor:
+            """Pin a saved tensor into the live set unless it is static.
+
+            Args:
+                tensor: Tensor saved by autograd for the backward pass.
+
+            Returns:
+                The tensor unchanged (required by the saved-tensor hook
+                contract).
+            """
             key = storage_key(tensor)
             # SDPA attention matrices modeled as recomputed are not saved for
             # backward: the flash/mem-efficient kernel recomputes them, so they
@@ -432,6 +501,15 @@ class TraceLivenessTracker(TorchDispatchMode):
             return tensor
 
         def unpack(tensor: torch.Tensor) -> torch.Tensor:
+            """Return a saved tensor unchanged.
+
+            Args:
+                tensor: Tensor being unpacked for the backward pass.
+
+            Returns:
+                The tensor unchanged (required by the saved-tensor hook
+                contract).
+            """
             return tensor
 
         with torch.autograd.graph.saved_tensors_hooks(pack, unpack):
@@ -444,6 +522,23 @@ class TraceLivenessTracker(TorchDispatchMode):
     def __torch_dispatch__(
         self, func: Any, types: tuple[type, ...], args: tuple[Any, ...] = (), kwargs: dict[str, Any] | None = None
     ) -> Any:
+        """Intercept and record every ATen op dispatched while collecting.
+
+        When the tracker is collecting, the op is either recorded into the
+        trace or absorbed into an open SDPA pseudo-fusion window, and
+        ``_safe_softmax`` input/output storages are marked as recomputed so
+        their saved tensors are never pinned. Ops dispatched while not
+        collecting pass through to *func* unmodified.
+
+        Args:
+            func: The ATen op dispatched by the mode.
+            types: The specialized tensor types involved in this dispatch.
+            args: Positional arguments passed to *func*.
+            kwargs: Keyword arguments passed to *func*.
+
+        Returns:
+            The result of dispatching *func* with the given arguments.
+        """
         kwargs = kwargs or {}
         base_name = func.__name__.split(".", 1)[0]
         # Mark _safe_softmax input/output storages to skip saved-tensor packing
@@ -693,7 +788,12 @@ class TraceLivenessTracker(TorchDispatchMode):
         self._scope_stack.append(len(self._trace))
 
     def end_checkpoint_block(self, result: object) -> None:
-        """Close a checkpoint scope, releasing transient internals."""
+        """Close a checkpoint scope, releasing transient internals.
+
+        Args:
+            result: The output of the checkpointed block, whose tensors are
+                retained as the block boundary.
+        """
         if not self._scope_stack:
             return
         self._scope_stack.pop()

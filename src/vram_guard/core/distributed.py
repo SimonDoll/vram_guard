@@ -37,6 +37,13 @@ class UnsupportedDistributedStrategyError(ValueError):
     """Raised when a requested distributed strategy is not supported."""
 
     def __init__(self, strategy: str, supported: tuple[str, ...]) -> None:
+        """Initialize the error for an unsupported strategy.
+
+        Args:
+            strategy: The unsupported strategy name that was requested.
+            supported: The canonical names of the supported strategies,
+                used to build the error message.
+        """
         self.strategy = strategy
         self.supported = supported
         super().__init__(
@@ -144,7 +151,32 @@ def apply_sharding(
     world_size: int,
     max_layer_parameter_bytes: int = 0,
 ) -> MemoryBreakdown:
-    """Return a per-device :class:`MemoryBreakdown` after applying sharding."""
+    """Return a per-device :class:`MemoryBreakdown` after applying sharding.
+
+    Divides the always-resident components (parameters, gradients, optimizer
+    states, optimizer intermediates, master weights) by the world size
+    according to the strategy's sharding policy, and adds the per-strategy
+    communication buffer to the optimizer states. Strategies that shard
+    parameters transiently (FSDP full shard) add the largest leaf module's
+    parameters back as the transient re-materialization overhead.
+
+    Args:
+        breakdown: The unsharded (full-model) :class:`MemoryBreakdown`.
+        strategy: A :class:`DistributedStrategy` or its canonical string
+            name (e.g., ``"deepspeed_zero_3"``).
+        world_size: Number of data-parallel ranks. A world size of ``1``
+            (or a no-op strategy) returns *breakdown* unchanged.
+        max_layer_parameter_bytes: Size in bytes of the largest leaf
+            module's parameters, used when the strategy shards parameters
+            transiently (FSDP full shard).
+
+    Returns:
+        A new :class:`MemoryBreakdown` with per-device byte counts and the
+        world size set.
+
+    Raises:
+        ValueError: If *world_size* is less than 1.
+    """
     parsed = strategy if isinstance(strategy, DistributedStrategy) else parse_distributed_strategy(strategy)
     if world_size < 1:
         raise ValueError(f"world_size must be >= 1, got {world_size}")
@@ -189,7 +221,19 @@ def activation_shard_factors(
     strategy: DistributedStrategy | str | None,
     world_size: int,
 ) -> ActivationShardFactors:
-    """Return the per-rank sharding divisors for the measured activation terms."""
+    """Return the per-rank sharding divisors for the measured activation terms.
+
+    Args:
+        strategy: A :class:`DistributedStrategy`, its canonical string name,
+            or ``None`` for no strategy.
+        world_size: Number of data-parallel ranks.
+
+    Returns:
+        An :class:`ActivationShardFactors` with divisors for the measured
+        activations and per-layer gradients: the world size for terms the
+        strategy shards, ``1`` otherwise (and always ``1`` when no strategy
+        is set or the world size is 1).
+    """
     if strategy is None or world_size <= 1:
         return ActivationShardFactors(activation_divisor=1, gradient_divisor=1)
     parsed = strategy if isinstance(strategy, DistributedStrategy) else parse_distributed_strategy(strategy)

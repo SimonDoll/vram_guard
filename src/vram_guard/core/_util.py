@@ -23,7 +23,14 @@ import torch.nn as nn
 
 
 def tensor_bytes(t: torch.Tensor) -> int:
-    """Return the byte size of a tensor (``numel() * element_size()``)."""
+    """Return the byte size of a tensor (``numel() * element_size()``).
+
+    Args:
+        t: Tensor whose byte size is computed.
+
+    Returns:
+        The number of bytes occupied by *t*.
+    """
     return t.numel() * t.element_size()
 
 
@@ -35,12 +42,26 @@ def storage_key(t: torch.Tensor) -> int:
     two views of one storage produce the same key.  The caller must hold a
     strong reference to the storage (via the tracker's ``_live_refs``) for the
     key to remain unique while it is live.
+
+    Args:
+        t: Tensor whose storage identity is returned.
+
+    Returns:
+        The ``id`` of the cached ``untyped_storage()`` wrapper, stable across
+        devices and aliases.
     """
     return id(t.untyped_storage())
 
 
 def iter_output_tensors(output: Any) -> Iterator[torch.Tensor]:
-    """Yield every tensor leaf in *output*, skipping non-tensor values."""
+    """Yield every tensor leaf in *output*, skipping non-tensor values.
+
+    Args:
+        output: A tensor, dict, list, or tuple (possibly nested) to traverse.
+
+    Yields:
+        Every tensor leaf found in *output*, in traversal order.
+    """
     if isinstance(output, torch.Tensor):
         yield output
     elif isinstance(output, dict):
@@ -52,7 +73,21 @@ def iter_output_tensors(output: Any) -> Iterator[torch.Tensor]:
 
 
 def run_forward(model: nn.Module, inputs: Any) -> Any:
-    """Invoke *model* with *inputs* regardless of whether inputs is a tensor, list, tuple, or dict."""
+    """Invoke *model* with *inputs* regardless of the input container type.
+
+    Tensors are passed positionally; lists and tuples are unpacked as
+    positional arguments and dicts as keyword arguments.
+
+    Args:
+        model: The model to invoke.
+        inputs: A tensor, list, tuple, or dict of inputs for *model*.
+
+    Returns:
+        The model's output.
+
+    Raises:
+        TypeError: If *inputs* is not a tensor, list, tuple, or dict.
+    """
     if isinstance(inputs, torch.Tensor):
         return model(inputs)
     if isinstance(inputs, list):

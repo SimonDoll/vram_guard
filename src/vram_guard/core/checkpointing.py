@@ -32,6 +32,19 @@ def _wrap_checkpoint(original: Any) -> Any:
     """Wrap a checkpoint function with activation-tracker scope bracketing."""
 
     def patched(target: Any, *args: Any, **kwargs: Any) -> Any:
+        """Call *original* under activation-tracker scope bracketing.
+
+        Marks the target module as checkpointed and brackets the call with
+        checkpoint block begin/end when an active tracker is present, and
+        forces ``use_reentrant=False`` unless the caller already set it.
+
+        Args:
+            target: The function or module passed to the checkpoint call.
+            *args: Positional arguments forwarded to the original checkpoint
+                function.
+            **kwargs: Keyword arguments forwarded to the original checkpoint
+                function.
+        """
         tracker = _active_tracker.get()
         module = _function_to_module(target)
         if tracker is not None and module is not None:
@@ -76,6 +89,13 @@ class GradientCheckpointingContext:
         self._token: contextvars.Token[Any] | None = None
 
     def __enter__(self) -> None:
+        """Enter the context, activating the tracker and patching checkpoint functions.
+
+        Sets the tracker contextvar and replaces the
+        ``torch.utils.checkpoint`` functions with patched wrappers that
+        bracket checkpoint segments. If patching fails partway, the
+        contextvar is rolled back and the error is re-raised.
+        """
         self._token = _active_tracker.set(self.tracker)
         try:
             torch.utils.checkpoint.checkpoint = _make_patched_checkpoint(self._original_checkpoint)
@@ -90,6 +110,7 @@ class GradientCheckpointingContext:
             raise
 
     def __exit__(self, *args: object) -> None:
+        """Exit the context, restoring the original checkpoint functions."""
         self._restore()
 
     def _restore(self) -> None:

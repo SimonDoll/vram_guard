@@ -5,6 +5,27 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.1] - 2026-08-26
+
+Docstring-only release: every docstring in the package now follows Google style,
+and a CI gate keeps it that way. No runtime behavior changes.
+
+### Added
+
+- Docstring style gate in CI: `uv run ruff check src --select D` (ruff pydocstyle
+  rules with the Google convention) runs in `ci.sh`, the GitHub Actions CI
+  workflow, the release workflow, and the pre-commit hooks.
+
+### Changed
+
+- All docstrings unified to Google style: remaining reST-style docstrings
+  converted, missing public API docstrings created, and public dataclass field
+  comments folded into `Attributes:` sections. Sphinx cross-reference roles are
+  preserved.
+- `[tool.ruff.lint.pydocstyle] convention = "google"` added to `pyproject.toml`,
+  used by the CI docstring gate.
+- Version bumped to 0.3.1.
+
 ## [0.3.0] - 2026-08-25
 **Clean-break rewrite of activation liveness with fused-kernel-aware forward
 accounting.** Replaces the FX consumer graph and `ActivationTracker` with a
@@ -153,6 +174,7 @@ validation, and agent-friendly usage.
 - Trimmed redundant tests; moved `.codegraph` exclusion to the root
   `.gitignore` ([#35]).
 
+[0.3.1]: https://github.com/SimonDoll/vram_guard/releases/tag/v0.3.1
 [0.2.0]: https://github.com/SimonDoll/vram_guard/releases/tag/v0.2.0
 [0.3.0]: https://github.com/SimonDoll/vram_guard/releases/tag/v0.3.0
 [#50]: https://github.com/SimonDoll/vram_guard/pull/50

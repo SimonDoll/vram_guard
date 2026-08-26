@@ -154,9 +154,13 @@ class _SavedTensorCollector:
     def pack(self, tensor: torch.Tensor) -> int:
         """Record *tensor* if it is a new, non-static, non-recomputed save.
 
-        Returns the byte size when the tensor was newly counted, 0 when it was
-        skipped (already seen, a parameter/buffer storage, or an SDPA-recompute
-        matrix).
+        Args:
+            tensor: Tensor saved by an autograd ``pack_hook`` during forward.
+
+        Returns:
+            The byte size when the tensor was newly counted, 0 when it was
+            skipped (already seen, a parameter/buffer storage, or an
+            SDPA-recompute matrix).
         """
         key = storage_key(tensor)
         if self.sdpa_recompute_storages is not None and key in self.sdpa_recompute_storages:
@@ -296,6 +300,15 @@ def estimate_saved_tensors(
     saved_tensors: list[torch.Tensor] = []
 
     def pack_hook(tensor: torch.Tensor) -> torch.Tensor:
+        """Record a saved tensor with the collector and accumulate its size.
+
+        Args:
+            tensor: Tensor saved by autograd for the backward pass.
+
+        Returns:
+            The tensor unchanged (required by the saved-tensor hook
+            contract).
+        """
         nonlocal total_bytes
         size = collector.pack(tensor)
         if mode == "meta":
@@ -305,6 +318,15 @@ def estimate_saved_tensors(
         return tensor
 
     def unpack_hook(tensor: torch.Tensor) -> torch.Tensor:
+        """Return a saved tensor unchanged.
+
+        Args:
+            tensor: Tensor being unpacked for the backward pass.
+
+        Returns:
+            The tensor unchanged (required by the saved-tensor hook
+            contract).
+        """
         return tensor
 
     try:

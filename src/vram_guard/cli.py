@@ -206,7 +206,60 @@ def profile_command(
     platform_overhead: str | None,
     max_peak: str | None,
 ) -> None:
-    """Profile a model's VRAM usage for a given batch configuration."""
+    """Profile a model's VRAM usage for a given batch configuration.
+
+    All parameters map to the ``profile`` command's options and override the
+    profiler config file when provided.
+
+    Args:
+        ctx: The Click invocation context (used for parameter-source
+            inspection and error exits).
+        factory: Factory path to instantiate the model (e.g.,
+            ``mymod:build_model``). Required without ``--profile-config``.
+        profile_config: Path to a profiler YAML config file.
+        model_config: Optional model config file passed to the factory.
+        mode: Input mode: ``"schema"`` (JSON batch schema) or ``"sample"``
+            (pickled input).
+        input_path: Path to the input file for the selected mode.
+        shape: Input tensor shape as comma-separated integers (e.g.,
+            ``"4,512"``); overrides the config file's batch schema when
+            ``--profile-config`` is given.
+        input_dtype: Input tensor dtype for ``--shape`` (default
+            ``"float32"``).
+        optimizer: Optimizer name (default ``"adamw"``).
+        mixed_precision: Mixed-precision dtype: bf16/bfloat16, fp16/float16,
+            or fp32/float32.
+        master_weights: Store parameters at the mixed-precision dtype with an
+            fp32 master copy (requires ``--mixed-precision``).
+        distributed_strategy: Distributed strategy: deepspeed_zero_1/2/3,
+            fsdp_full_shard, fsdp_shard_grad_op.
+        world_size: Number of data-parallel ranks (default 1).
+        no_checkpoint_detection: Disable gradient-checkpointing detection:
+            account checkpoint segments as if the model did not checkpoint.
+        backward_mode: Backward saved-tensor estimation: ``"meta"`` (default,
+            heuristic) or ``"cpu"`` (real forward+backward).
+        per_layer: Include a per-layer activation memory breakdown in the
+            report.
+        include_input_in_peak: Count the model's input tensors (the batch) in
+            the forward activation peak.
+        no_flash_attn: Force conservative SDPA accounting: count the
+            [B,H,N,N] attention-probability matrix of
+            scaled_dot_product_attention as saved for backward (math-path
+            semantics); by default the flash/mem-efficient kernel assumption
+            models it as recomputed.
+        output_format: Output format: ``"markdown"`` or ``"json"`` (default
+            ``"markdown"``).
+        output: Write output to this path instead of stdout.
+        platform_overhead: Padding added to the realistic peak for the
+            always-resident per-device platform workspace (CUDA context,
+            kernel workspaces), e.g. ``"256MiB"`` or ``"0"`` to disable.
+        max_peak: Fail (exit 1) if the estimated realistic peak VRAM exceeds
+            this threshold, e.g. ``"6GB"`` or raw bytes.
+
+    Raises:
+        click.exceptions.Exit: With code ``1`` when usage errors occur or the
+            estimated peak exceeds ``--max-peak``.
+    """
     if profile_config is None and factory is None:
         click.echo("Error: --factory is required when --profile-config is not provided.", err=True)
         raise click.exceptions.Exit(1)

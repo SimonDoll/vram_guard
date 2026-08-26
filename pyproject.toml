@@ -1,6 +1,6 @@
 [project]
 name = "vram_guard"
-version = "0.3.0"
+version = "0.3.1"
 description = "PyTorch VRAM profiler — estimate training memory on CPU via meta device"
 readme = "README.md"
 license = "Apache-2.0"
@@ -108,6 +108,9 @@ fixable = ["ALL"]
 [tool.ruff.lint.isort]
 known-first-party = ["vram_guard"]
 extra-standard-library = []
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
 
 [tool.ruff.format]
 quote-style = "double"
