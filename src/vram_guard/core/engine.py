@@ -18,17 +18,11 @@ from vram_guard.core.quantization import QuantizationFormat, detect_format, is_p
 def _dtype_bytes(dtype: torch.dtype) -> int:
     """Return the element size of a PyTorch dtype in bytes.
 
-    Uses :func:`torch.finfo` for floating-point dtypes,
-    :func:`torch.iinfo` for integer dtypes, ``itemsize`` for complex
-    dtypes, and 1 for ``torch.bool``.
+    ``dtype.itemsize`` is authoritative for every dtype, including bool (1),
+    complex (16 for complex128), and float8 (1) — no finfo/iinfo fallback
+    needed.
     """
-    if dtype is torch.bool:
-        return 1
-    if dtype.is_complex:
-        return dtype.itemsize
-    if dtype.is_floating_point:
-        return torch.finfo(dtype).bits // 8
-    return torch.iinfo(dtype).bits // 8
+    return dtype.itemsize
 
 
 def parameter_memory(model: nn.Module, dtype: torch.dtype | None = None) -> int:

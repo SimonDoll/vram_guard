@@ -240,23 +240,29 @@ def _assemble_notes(
 # ------------------------------------------------------------------
 
 
-def _parse_dtype(dtype_str: str) -> torch.dtype:
-    """Parse a dtype string into a :class:`torch.dtype`.
+def _parse_dtype(dtype_str: str | torch.dtype) -> torch.dtype:
+    """Parse a dtype string or dtype into a :class:`torch.dtype`.
 
-    Handles both ``"torch.float32"`` (as produced by ``str(dtype)``)
-    and bare ``"float32"`` forms.
+    Handles ``"torch.float32"`` (as produced by ``str(dtype)``), bare
+    ``"float32"`` forms, and already-constructed :class:`torch.dtype`
+    instances (returned unchanged).
 
     Args:
-        dtype_str: Dtype string from a batch schema.
+        dtype_str: Dtype string from a batch schema, or a torch.dtype.
 
     Returns:
         The corresponding :class:`torch.dtype`.
 
     Raises:
-        AttributeError: If the dtype name does not match any PyTorch
-            dtype attribute.
+        TypeError: If *dtype_str* is neither a string nor a torch.dtype.
+        AttributeError: If the dtype name does not match any PyTorch dtype
+            attribute.
     """
-    name = dtype_str.removeprefix("torch.") if isinstance(dtype_str, str) else dtype_str
+    if isinstance(dtype_str, torch.dtype):
+        return dtype_str
+    if not isinstance(dtype_str, str):
+        raise TypeError(f"dtype must be a torch.dtype or str, got {type(dtype_str).__name__}")
+    name = dtype_str.removeprefix("torch.")
     return getattr(torch, name)
 
 

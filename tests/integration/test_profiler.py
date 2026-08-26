@@ -17,7 +17,7 @@ import vram_guard.core.profiler as profiler_module
 from vram_guard._types import BatchSchema, ProfileConfig, Report, primitive_marker
 from vram_guard.capture import capture_batch_schema, create_batch_schema, save_sample_input
 from vram_guard.core.backward import SavedTensorEstimate
-from vram_guard.core.profiler import _reconstruct_inputs, _simulate_backward_peak, profile
+from vram_guard.core.profiler import _parse_dtype, _reconstruct_inputs, _simulate_backward_peak, profile
 from vram_guard.core.trace_liveness import TraceLivenessTracker
 
 
@@ -950,6 +950,7 @@ class TestProfileNoFlashAttn:
         assert report.formatted_output is not None
 
 
+<<<<<<< HEAD
 def test_schema_reconstruction_uses_shared_marker_keys() -> None:
     schema = {"x": {"shape": [2, 3], "dtype": "torch.float32"}, "label": primitive_marker(5)}
     reconstructed = _reconstruct_inputs(schema, device="meta")
@@ -988,3 +989,11 @@ def test_simulate_backward_peak_interleaves_gradient_only_layers(
     monkeypatch.setattr(profiler_module, "compute_backward_peak", fake_compute_backward_peak)
     _simulate_backward_peak(estimate, grads, 1, model)
     assert captured[0] == [("0", 160), ("1", 0), ("2", 80)]
+
+
+def test_parse_dtype_accepts_dtype_and_string() -> None:
+    assert _parse_dtype(torch.float32) is torch.float32
+    assert _parse_dtype("torch.int64") is torch.int64
+    assert _parse_dtype("int64") is torch.int64
+    with pytest.raises(TypeError, match="dtype must be a torch.dtype or str"):
+        _parse_dtype(123)  # type: ignore[arg-type]

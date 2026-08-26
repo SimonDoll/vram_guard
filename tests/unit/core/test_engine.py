@@ -363,3 +363,13 @@ def test_max_layer_parameter_bytes_uses_non_leaf_wrapping_units() -> None:
     # Largest leaf Linear(20,20) = 420 elems (1680 B); the Sequential subtree
     # is 220 + 420 = 640 elems (2560 B) — the FSDP wrap unit size.
     assert _max_layer_parameter_bytes(model) == 2560
+
+
+def test_dtype_bytes_matches_itemsize() -> None:
+    from vram_guard.core.engine import _dtype_bytes
+
+    assert _dtype_bytes(torch.bool) == 1
+    assert _dtype_bytes(torch.float32) == 4
+    assert _dtype_bytes(torch.bfloat16) == 2
+    assert _dtype_bytes(torch.complex128) == 16
+    assert _dtype_bytes(torch.float8_e4m3fn) == 1
