@@ -70,9 +70,7 @@ class TestProfileJson:
 
 class TestProfileHtml:
     def test_html_format_exit_zero(self, script_runner: ScriptRunner) -> None:
-        result = script_runner.run(
-            ["vguard", "profile", "--factory", _FACTORY, "--shape", "2,10", "--format", "html"]
-        )
+        result = script_runner.run(["vguard", "profile", "--factory", _FACTORY, "--shape", "2,10", "--format", "html"])
         assert result.returncode == 0  # type: ignore[union-attr]
         assert "<table>" in result.stdout  # type: ignore[union-attr]
 
