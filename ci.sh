@@ -19,6 +19,9 @@ uv run ruff format .
 echo "==> Re-running ruff check after format"
 uv run ruff check .
 
+echo "==> Running docstring check (ruff pydocstyle, google convention)"
+uv run ruff check src --select D
+
 echo "==> Running pyright"
 uv run pyright
 

@@ -8,13 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.3.1] - 2026-08-26
 
 Docstring-only release: every docstring in the package now follows Google style,
-and a standalone checker keeps it that way. No runtime behavior changes.
+and a CI gate keeps it that way. No runtime behavior changes.
 
 ### Added
 
-- `scripts/check_docstrings.sh`, a standalone gate that runs ruff's pydocstyle
-  rules with the Google convention over `src/` (`uv run ruff check src --select D`).
-  It is not wired into CI yet.
+- Docstring style gate in CI: `uv run ruff check src --select D` (ruff pydocstyle
+  rules with the Google convention) runs in `ci.sh`, the GitHub Actions CI
+  workflow, and the release workflow.
 
 ### Changed
 
@@ -22,8 +22,8 @@ and a standalone checker keeps it that way. No runtime behavior changes.
   converted, missing public API docstrings created, and public dataclass field
   comments folded into `Attributes:` sections. Sphinx cross-reference roles are
   preserved.
-- `[tool.ruff.lint.pydocstyle] convention = "google"` added to `pyproject.toml`
-  (inert until the `D` rules are selected).
+- `[tool.ruff.lint.pydocstyle] convention = "google"` added to `pyproject.toml`,
+  used by the CI docstring gate.
 - Version bumped to 0.3.1.
 
 ## [0.3.0] - 2026-08-25

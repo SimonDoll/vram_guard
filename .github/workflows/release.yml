@@ -60,6 +60,9 @@ jobs:
       - name: Run ruff format check
         run: uv run ruff format . --check
 
+      - name: Run docstring check
+        run: uv run ruff check src --select D
+
       - name: Run pyright
         run: uv run pyright
 

@@ -177,7 +177,7 @@ uv run pytest
 ./ci.sh
 ```
 
-`./ci.sh` runs ruff (fix mode), pyright, and the unit/integration/CLI tests.
+`./ci.sh` runs ruff (fix mode), pyright, the unit/integration/CLI tests, and a docstring gate (`uv run ruff check src --select D`, ruff pydocstyle with the Google convention).
 Commits use conventional-commit style: `feat(cli): ...`, `docs(...): ...`.
 
 ## 9. Links
