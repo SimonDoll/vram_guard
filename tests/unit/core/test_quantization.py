@@ -16,12 +16,19 @@ from vram_guard.core.quantization import (
 )
 
 
-class Params4bit(nn.Module):
-    """A stand-in for bitsandbytes ``Params4bit``: already 2x-packed uint8 storage."""
+class Params4bit(torch.nn.Parameter):
+    """Stand-in for bitsandbytes Params4bit (a Parameter subclass, packed uint8)."""
+
+    def __new__(cls, packed_elements: int) -> "Params4bit":
+        return super().__new__(cls, torch.empty(packed_elements, dtype=torch.uint8), requires_grad=False)
+
+
+class Linear4bit(nn.Module):
+    """Stand-in for bnb Linear4bit: weight IS a Params4bit parameter."""
 
     def __init__(self, original_elements: int) -> None:
         super().__init__()
-        self.weight_4bit = nn.Parameter(torch.empty(original_elements // 2, dtype=torch.uint8), requires_grad=False)
+        self.weight = Params4bit(original_elements // 2)
 
 
 def test_bits_per_element() -> None:
@@ -78,6 +85,16 @@ def test_detect_format_name_heuristic_int4() -> None:
     assert detect_format("layer.weight_4bit", torch.uint8) is QuantizationFormat.INT4
 
 
+def test_detect_format_bnb_int8_is_int8() -> None:
+    # A bnb int8 parameter whose name contains "bnb" is INT8, not INT4.
+    assert detect_format("layer.weight_bnb", torch.int8) is QuantizationFormat.INT8
+
+
+def test_detect_format_bnb_uint8_is_int4() -> None:
+    # bnb uint8 (packed 4-bit) parameters still map to INT4.
+    assert detect_format("layer.weight_bnb", torch.uint8) is QuantizationFormat.INT4
+
+
 def test_parameter_memory_auto_detect_quantization() -> None:
     class QuantizedModel(nn.Module):
         def __init__(self) -> None:
@@ -111,10 +128,12 @@ def test_parameter_memory_int4_name_heuristic() -> None:
 
 def test_parameter_memory_packed_bnb_4bit() -> None:
     # bnb Params4bit stores 1024 original elements in 512 packed uint8 bytes.
-    model = Params4bit(original_elements=1024)
-    assert is_packed_4bit(model) is True
+    model = Linear4bit(original_elements=1024)
+    assert is_packed_4bit(model.weight) is True
     # The engine must double the packed numel to recover the original count:
     # ceil(1024 / 2) = 512 data bytes + 8 blocks * 4 = 32 scale = 544.
+    # The param is named "weight" with uint8 dtype and no 4-bit marker, so this
+    # proves the authoritative param-type check fixes the real-world bnb case.
     assert parameter_memory(model) == 544
 
 
@@ -126,6 +145,7 @@ def test_parameter_memory_unpacked_4bit() -> None:
             self.weight_4bit = nn.Parameter(torch.empty(512, dtype=torch.uint8), requires_grad=False)
 
     model = Unpacked4Bit()
+    assert is_packed_4bit(model.weight_4bit) is False
     # ceil(512 / 2) = 256 data bytes + 4 blocks * 4 = 16 scale = 272.
     assert parameter_memory(model) == 272
 

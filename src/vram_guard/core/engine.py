@@ -31,14 +31,6 @@ def _dtype_bytes(dtype: torch.dtype) -> int:
     return torch.iinfo(dtype).bits // 8
 
 
-def _owning_module(model: nn.Module, name: str) -> nn.Module:
-    """Return the module that directly owns the parameter named *name*."""
-    if "." in name:
-        module_name, _ = name.rsplit(".", 1)
-        return model.get_submodule(module_name)
-    return model
-
-
 def parameter_memory(model: nn.Module, dtype: torch.dtype | None = None) -> int:
     """Compute total memory occupied by model parameters in bytes.
 
@@ -55,7 +47,8 @@ def parameter_memory(model: nn.Module, dtype: torch.dtype | None = None) -> int:
     """
     total = 0
     for name, p in model.named_parameters():
-        fmt = detect_format(name, p.dtype)
+        packed = is_packed_4bit(p)
+        fmt = QuantizationFormat.INT4 if packed else detect_format(name, p.dtype)
         if fmt is None:
             # Non-quantized parameter: standard path (dtype override, then element size).
             if dtype is not None:
@@ -63,11 +56,9 @@ def parameter_memory(model: nn.Module, dtype: torch.dtype | None = None) -> int:
             else:
                 total += p.numel() * p.element_size()
             continue
-        num_elements = p.numel()
-        if fmt is QuantizationFormat.INT4 and is_packed_4bit(_owning_module(model, name)):
-            # bnb Params4bit tensors are already 2x-packed: numel is half the
-            # original element count.
-            num_elements *= 2
+        # bnb Params4bit tensors are already 2x-packed: numel is half the
+        # original element count.
+        num_elements = p.numel() * 2 if packed else p.numel()
         total += quantized_parameter_bytes(num_elements, fmt)
     return total
 
@@ -75,18 +66,16 @@ def parameter_memory(model: nn.Module, dtype: torch.dtype | None = None) -> int:
 def _parameter_gradient_bytes(
     param: nn.Parameter,
     name: str,
-    owner: nn.Module,
     dtype: torch.dtype | None = None,
 ) -> int:
     """Return the gradient memory in bytes for a single parameter."""
     if dtype is not None:
         return param.numel() * _dtype_bytes(dtype)
-    fmt = detect_format(name, param.dtype)
+    packed = is_packed_4bit(param)
+    fmt = QuantizationFormat.INT4 if packed else detect_format(name, param.dtype)
     if fmt is None:
         return param.numel() * param.element_size()
-    num_elements = param.numel()
-    if fmt is QuantizationFormat.INT4 and is_packed_4bit(owner):
-        num_elements *= 2
+    num_elements = param.numel() * 2 if packed else param.numel()
     return num_elements * 4
 
 
@@ -109,8 +98,7 @@ def per_layer_gradient_memory(model: nn.Module, dtype: torch.dtype | None = None
         if not p.requires_grad:
             continue
         owner_name = name.rsplit(".", 1)[0] if "." in name else ""
-        owner_mod = model.get_submodule(owner_name) if owner_name else model
-        bytes_ = _parameter_gradient_bytes(p, name=name, owner=owner_mod, dtype=dtype)
+        bytes_ = _parameter_gradient_bytes(p, name=name, dtype=dtype)
         per_layer[owner_name] = per_layer.get(owner_name, 0) + bytes_
     return per_layer
 
