@@ -36,6 +36,7 @@ from vram_guard.core.config import (
 from vram_guard.core.devices import ensure_model_on_meta, init_meta_weights
 from vram_guard.core.distributed import activation_shard_factors
 from vram_guard.core.engine import memory_breakdown, per_layer_gradient_memory
+from vram_guard.core.quantization import detect_format, is_packed_4bit
 from vram_guard.core.trace_liveness import TraceLivenessTracker
 from vram_guard.report import format_report
 
@@ -47,6 +48,29 @@ _PEAK_TOLERANCE_PCT_BY_MODE = {
     "meta": 20,
     "cpu": 25,
 }
+
+
+def _cast_stored_precision(model: nn.Module, dtype: torch.dtype) -> None:
+    """Cast non-quantized floating-point parameters and buffers in place to *dtype*."""
+    with torch.no_grad():
+        for name, param in model.named_parameters():
+            if not param.is_floating_point():
+                continue
+            if is_packed_4bit(param) or detect_format(name, param.dtype) is not None:
+                continue
+            if param.dtype != dtype:
+                param.data = param.data.to(dtype)
+        converted_buffers: dict[int, torch.Tensor] = {}
+        for module in model.modules():
+            for key, buf in module._buffers.items():
+                if buf is None or not buf.is_floating_point() or buf.dtype == dtype:
+                    continue
+                buf_id = id(buf)
+                converted = converted_buffers.get(buf_id)
+                if converted is None:
+                    converted = buf.to(dtype)
+                    converted_buffers[buf_id] = converted
+                module._buffers[key] = converted
 
 
 def _run_forward(model: torch.nn.Module, inputs: Any, dtype: torch.dtype | None = None) -> None:
@@ -222,7 +246,7 @@ def _assemble_notes(
         )
 
     notes = [note for note in (flops_note, backward_note, checkpoint_note, sdpa_note) if note]
-    if config.input_mode == "sample":
+    if config.input_mode == "sample" and config.input_sample is None:
         notes.append(
             "Sample input loaded from a pickle file; pickle can execute arbitrary code — only use trusted inputs."
         )
@@ -284,7 +308,7 @@ def _reconstruct_inputs(
         schema: A :class:`BatchSchema` — a recursive dict / list of
             tensor descriptors and primitive markers.
         dtype: Optional mixed-precision dtype. When provided, it overrides the
-            schema descriptor dtype for tensor leaves.
+            schema descriptor dtype for floating-point tensor leaves.
         device: Device for the reconstructed tensors (``"meta"`` by default;
             use ``"cpu"`` for real forward/backward estimation).
 
@@ -302,7 +326,7 @@ def _reconstruct_inputs(
         shape: list[int] = schema["shape"]
         dtype_str: str = schema["dtype"]
         leaf_dtype = _parse_dtype(dtype_str)
-        if dtype is not None:
+        if dtype is not None and leaf_dtype.is_floating_point:
             leaf_dtype = dtype
         return torch.zeros(*shape, dtype=leaf_dtype, device=device)
     if isinstance(schema, dict) and _PRIMITIVE_MARKER_KEY in schema:
@@ -330,14 +354,15 @@ def _resolve_inputs(
 ) -> Any:
     """Resolve and validate the profiling inputs based on *config.input_mode*.
 
-    Schema mode reconstructs the batch schema as tensors; sample mode loads
-    the sample input from disk and moves its tensors to *device*.
+    Schema mode reconstructs the batch schema as tensors; sample mode uses
+    the in-memory ``input_sample`` or loads the sample input from disk and
+    moves its tensors to *device*.
 
     Args:
         config: A frozen :class:`ProfileConfig`.
-        dtype: Optional mixed-precision dtype. When provided, schema inputs
-            are reconstructed with this dtype and sample inputs are cast to
-            it.
+        dtype: Optional mixed-precision dtype. When provided, floating-point
+            schema inputs are reconstructed with this dtype and floating-point
+            sample inputs are cast to it.
         device: Device for reconstructed tensors (``"meta"`` by default;
             use ``"cpu"`` for real forward/backward estimation).
 
@@ -355,14 +380,18 @@ def _resolve_inputs(
         return _reconstruct_inputs(config.batch_schema, dtype=dtype, device=device)
 
     if config.input_mode == "sample":
-        if config.input_path is None:
-            raise ValueError("input_path is required when input_mode='sample'.")
         sample = config.input_sample
         if sample is None:
+            if config.input_path is None:
+                raise ValueError("input_path or input_sample is required when input_mode='sample'.")
             sample = load_sample_input(Path(config.input_path))
         return tree_map_only(
             torch.Tensor,
-            lambda t: t.to(torch.device(device), dtype=dtype),
+            lambda t: (
+                t.to(torch.device(device), dtype=dtype)
+                if (dtype is not None and t.is_floating_point())
+                else t.to(torch.device(device))
+            ),
             sample,
         )
 
@@ -422,13 +451,16 @@ def profile(config: ProfileConfig) -> Report:
 
     Raises:
         ValueError: If *config* combines invalid precision modes (e.g.,
-            ``master_weights`` without a mixed-precision dtype), uses an
-            unknown input mode, or requests an unsupported backward mode.
+            ``master_weights`` without a mixed-precision dtype), specifies a
+            ``world_size`` less than 1, uses an unknown input mode, or requests
+            an unsupported backward mode.
     """
     # 1. Validate configuration and determine precision modes.
     validate_output_format(config.output_format)
     validate_backward_mode(config.backward_mode)
     validate_platform_overhead(config.platform_overhead_bytes)
+    if config.world_size < 1:
+        raise ValueError(f"world_size must be >= 1, got {config.world_size}")
     mp_dtype = _parse_mixed_precision(config.mixed_precision)
     if config.master_weights and mp_dtype is None:
         raise ValueError("master_weights=True requires mixed_precision (e.g. 'bf16' or 'fp16')")
@@ -437,10 +469,24 @@ def profile(config: ProfileConfig) -> Report:
     input_dtype = mp_dtype if stored_mode else None
     inputs = _resolve_inputs(config, dtype=input_dtype)
 
-    # 2. Build model and run forward pass on meta device.
+    # 2. Build model on meta device, compute pre-cast breakdown/gradients,
+    #    then cast non-quantized params/buffers when stored_mode is active.
     with init_meta_weights():
         model = build_model(config.model_factory, config.config_path)
         ensure_model_on_meta(model)
+
+        breakdown = memory_breakdown(
+            model,
+            optimizer=config.optimizer,
+            dtype=param_dtype,
+            master_weights=config.master_weights,
+            distributed_strategy=config.distributed_strategy,
+            world_size=config.world_size,
+        )
+        per_layer_grads = per_layer_gradient_memory(model, dtype=None)
+
+        if stored_mode and mp_dtype is not None:
+            _cast_stored_precision(model, mp_dtype)
 
         tracker = TraceLivenessTracker(no_flash_attn=config.no_flash_attn)
         tracker.attach(model)
@@ -464,7 +510,7 @@ def profile(config: ProfileConfig) -> Report:
         # and directly captures tensors autograd saved during real execution.
         cpu_model = build_model(config.model_factory, config.config_path)
         if stored_mode and mp_dtype is not None:
-            cpu_model = cpu_model.to(mp_dtype)
+            _cast_stored_precision(cpu_model, mp_dtype)
         cpu_inputs = _resolve_inputs(config, dtype=input_dtype, device="cpu")
         estimate, backward_error = _estimate_saved_tensors_or_analytic(
             cpu_model,
@@ -482,16 +528,7 @@ def profile(config: ProfileConfig) -> Report:
     else:
         backward_note = _backward_fallback_note(backward_error)
 
-    # 4. Compute memory breakdown and simulate backward peak.
-    breakdown = memory_breakdown(
-        model,
-        optimizer=config.optimizer,
-        dtype=param_dtype,
-        master_weights=config.master_weights,
-        distributed_strategy=config.distributed_strategy,
-        world_size=config.world_size,
-    )
-    per_layer_grads = per_layer_gradient_memory(model, dtype=None)
+    # 4. Apply activation/gradient sharding and simulate backward peak.
     act_factors = activation_shard_factors(config.distributed_strategy, config.world_size)
     sharded_per_layer_grads = {name: bytes_ // act_factors.gradient_divisor for name, bytes_ in per_layer_grads.items()}
 

@@ -5,6 +5,31 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+## [1.0.0] - 2026-12-02
+
+### Added
+
+- `SECURITY.md` with vulnerability reporting instructions.
+
+### Changed
+
+- **Packaging and PyTorch requirement:** Cleaned up package metadata, bumped package version to `1.0.0`, and raised the minimum supported PyTorch version to `>= 2.1`.
+- **CI hardening:** Hardened GitHub Actions workflows for public repository execution.
+- **Docker and devcontainer cleanup:** Removed Bun, OpenCode CLI, and `~/.netrc` auth bootstrapping from the dev image and devcontainer setup, and restored executable permissions on `ci.sh`, `.githooks/pre-commit`, and `docker/build_docker.sh`.
+- **Documentation and examples alignment:** Updated `README.md` and `AGENTS.md` installation instructions for `1.0.0` prebuilt wheels (`--torch-backend` vs. existing PyTorch environments) and PyTorch `2.1+`, refreshed `README.md` example output tables, documented `buffers` in `docs/vram-computation.md`, updated `docs/docker.md` with numeric `video`/`render` GIDs and cleaned-up devcontainer instructions, and re-executed all example notebooks in `examples/`.
+
+### Fixed
+
+- **Mixed-precision stored mode:** Fixed input and parameter dtype handling in stored mixed-precision mode (and preserved input dtype in `examples/model_detr_style.py` positional embeddings).
+- **Standalone `input_sample`:** Fixed profiling with an in-memory `ProfileConfig.input_sample` without requiring `input_path`.
+- **`world_size` validation:** Added validation for `world_size` (`>= 1`).
+- **Quantization-aware FSDP wrap unit sizing:** Accounted for quantized parameter storage sizes when computing FSDP transient wrap-unit overhead.
+- **ATen `_SAFE_OPS` cleanup:** Cleaned up the forward liveness tracker's `_SAFE_OPS` op table.
+- **Model factory import errors:** Fixed missing dotted module `ImportError` handling and clarified import/install diagnostics in `builder.py`.
+- **CLI `--help` and validation:** Fixed CLI `--help` descriptions and option/argument validation edge cases.
+
 ## [0.3.1] - 2026-08-26
 
 Docstring overhaul plus new GPU comparison examples and release-based install
@@ -228,6 +253,8 @@ validation, and agent-friendly usage.
 - Trimmed redundant tests; moved `.codegraph` exclusion to the root
   `.gitignore` ([#35]).
 
+[Unreleased]: https://github.com/SimonDoll/vram_guard/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/SimonDoll/vram_guard/releases/tag/v1.0.0
 [0.3.1]: https://github.com/SimonDoll/vram_guard/releases/tag/v0.3.1
 [0.2.0]: https://github.com/SimonDoll/vram_guard/releases/tag/v0.2.0
 [0.3.0]: https://github.com/SimonDoll/vram_guard/releases/tag/v0.3.0

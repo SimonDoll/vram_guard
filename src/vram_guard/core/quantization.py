@@ -32,6 +32,12 @@ class QuantizationFormat(str, Enum):
     FP8_E5M2 = "fp8_e5m2"
 
 
+def _format_name(fmt: QuantizationFormat | str) -> str:
+    """Extract the lowercased canonical string name from a format enum or string."""
+    raw = fmt.value if isinstance(fmt, QuantizationFormat) else fmt
+    return str(raw).lower()
+
+
 def bits_per_element(fmt: QuantizationFormat | str) -> float:
     """Return effective bits per element for a quantization format.
 
@@ -45,7 +51,7 @@ def bits_per_element(fmt: QuantizationFormat | str) -> float:
     Raises:
         ValueError: If *fmt* is not a recognized quantization format.
     """
-    normalized = str(fmt).lower()
+    normalized = _format_name(fmt)
     if "int4" in normalized:
         return 4.0
     if "int8" in normalized:
@@ -133,7 +139,7 @@ def quantized_parameter_bytes(num_elements: int, fmt: QuantizationFormat | str) 
     # Block scale overhead: 4 bytes per 128 elements block. Native FP8
     # (float8_e4m3fn / float8_e5m2) is a real 1-byte dtype with no block-scale
     # metadata, so the scale overhead applies only to INT4 and INT8.
-    if "fp8" in str(fmt).lower():
+    if "fp8" in _format_name(fmt):
         return raw_bytes
     scale_blocks = (num_elements + 127) // 128
     return raw_bytes + (scale_blocks * 4)

@@ -15,7 +15,13 @@ from vram_guard.core.engine import (
     parameter_memory,
     per_layer_gradient_memory,
 )
-from vram_guard.core.optimizers import optimizer_intermediate_memory, optimizer_memory
+from vram_guard.core.optimizers import (
+    SUPPORTED_OPTIMIZERS,
+    Optimizer,
+    optimizer_intermediate_memory,
+    optimizer_memory,
+)
+from vram_guard.core.quantization import QuantizationFormat, quantized_parameter_bytes
 
 # ---------------------------------------------------------------------------
 # nn.Linear(10, 20) — float32
@@ -403,3 +409,68 @@ def test_dtype_bytes_matches_itemsize() -> None:
     assert _dtype_bytes(torch.bfloat16) == 2
     assert _dtype_bytes(torch.complex128) == 16
     assert _dtype_bytes(torch.float8_e4m3fn) == 1
+
+
+def test_supported_optimizers_are_plain_strings() -> None:
+    assert SUPPORTED_OPTIMIZERS == tuple(m.value for m in Optimizer)
+    assert all(type(opt) is str and not isinstance(opt, Optimizer) for opt in SUPPORTED_OPTIMIZERS)
+
+
+@pytest.mark.parametrize("bad_world_size", [0, -1])
+@pytest.mark.parametrize("strategy", [None, "deepspeed_zero_3"])
+def test_memory_breakdown_invalid_world_size_raises(bad_world_size: int, strategy: str | None) -> None:
+    with init_meta_weights():
+        model = nn.Linear(10, 20)
+    with pytest.raises(ValueError, match="world_size must be >= 1"):
+        memory_breakdown(model, distributed_strategy=strategy, world_size=bad_world_size)
+
+
+class Params4bit(nn.Parameter):
+    """Local stand-in for bitsandbytes Params4bit (packed uint8 Parameter subclass)."""
+
+    def __new__(cls, packed_elements: int) -> Params4bit:
+        return super().__new__(cls, torch.empty(packed_elements, dtype=torch.uint8), requires_grad=False)
+
+    def __init__(self, packed_elements: int) -> None:
+        del packed_elements
+
+
+def test_max_layer_parameter_bytes_handles_quantized_and_dtype_override() -> None:
+    class QuantizedBlock(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.packed_w = Params4bit(512)  # 1024 original 4-bit elements -> 544 B
+            self.fp8_w = nn.Parameter(torch.empty(256, dtype=torch.float8_e4m3fn), requires_grad=False)  # 256 B
+            self.fp32_proj = nn.Linear(16, 16, bias=False)  # 256 elems: 1024 B fp32, 512 B bf16
+
+    class QuantizedModel(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.small = nn.Linear(4, 4, bias=False)  # 16 elems = 64 B fp32
+            self.block = QuantizedBlock()
+
+    with init_meta_weights():
+        model = QuantizedModel()
+
+    expected_fp32 = (
+        quantized_parameter_bytes(1024, QuantizationFormat.INT4)
+        + quantized_parameter_bytes(256, QuantizationFormat.FP8_E4M3)
+        + 256 * 4
+    )
+    expected_bf16 = (
+        quantized_parameter_bytes(1024, QuantizationFormat.INT4)
+        + quantized_parameter_bytes(256, QuantizationFormat.FP8_E4M3)
+        + 256 * 2
+    )
+    assert _max_layer_parameter_bytes(model) == expected_fp32
+    assert _max_layer_parameter_bytes(model, dtype=torch.bfloat16) == expected_bf16
+    assert expected_bf16 < expected_fp32
+
+    bd = memory_breakdown(
+        model,
+        dtype=torch.bfloat16,
+        master_weights=True,
+        distributed_strategy="fsdp_full_shard",
+        world_size=2,
+    )
+    assert bd.parameters == parameter_memory(model, dtype=torch.bfloat16) // 2 + expected_bf16

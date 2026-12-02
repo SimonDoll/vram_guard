@@ -100,6 +100,11 @@ def test_missing_module_raises_value_error_with_install_hint() -> None:
         build_model("nonexistent_module_xyz:factory")
 
 
+def test_missing_dotted_module_raises_value_error_with_install_hint() -> None:
+    with pytest.raises(ValueError, match="vram_guard\\[cpu\\]"):
+        build_model("nonexistent_pkg_xyz.submod:factory")
+
+
 def test_missing_function_raises_value_error_with_install_hint() -> None:
     with pytest.raises(ValueError, match="has no attribute 'does_not_exist'"):
         build_model("tests._fixtures:does_not_exist")
@@ -114,6 +119,16 @@ def test_factory_module_internal_import_error_propagates(tmp_path, monkeypatch) 
     monkeypatch.syspath_prepend(str(mod_dir))
     with pytest.raises(ImportError, match="totally_missing_pkg_xyz"):
         build_model("broken_factory:factory")
+
+
+def test_packaged_factory_module_internal_import_error_propagates(tmp_path, monkeypatch) -> None:
+    pkg_dir = tmp_path / "broken_pkg_xyz"
+    pkg_dir.mkdir()
+    (pkg_dir / "__init__.py").write_text("")
+    (pkg_dir / "submod.py").write_text("import totally_missing_dep_xyz\n\ndef factory():\n    return None\n")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    with pytest.raises(ImportError, match="totally_missing_dep_xyz"):
+        build_model("broken_pkg_xyz.submod:factory")
 
 
 def test_factory_returning_non_module_raises_value_error() -> None:

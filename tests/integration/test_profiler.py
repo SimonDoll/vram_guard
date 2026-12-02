@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 import torch
+from examples.model_vit_style import build_model as build_vit_model
 
 import vram_guard.core.profiler as profiler_module
 from vram_guard._types import BatchSchema, ProfileConfig, Report, primitive_marker
@@ -429,6 +430,57 @@ class TestProfileErrorPaths:
         with pytest.raises(ValueError, match="Unsupported mixed_precision"):
             profile(config)
 
+    @pytest.mark.parametrize("bad_world_size", [0, -1])
+    def test_invalid_world_size_raises_value_error(
+        self, simple_model_batch_schema: BatchSchema, bad_world_size: int
+    ) -> None:
+        config = ProfileConfig(
+            model_factory="tests._fixtures:build_simple_model",
+            batch_schema=simple_model_batch_schema,
+            world_size=bad_world_size,
+        )
+        with pytest.raises(ValueError, match="world_size must be >= 1"):
+            profile(config)
+
+
+class _EmbeddingModel(torch.nn.Module):
+    """Small model combining an int64 Embedding lookup with a Linear projection."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.embed = torch.nn.Embedding(32, 16)
+        self.proj = torch.nn.Linear(16, 4)
+
+    def forward(self, input_ids: torch.Tensor, attention_mask: torch.Tensor) -> torch.Tensor:
+        hidden = self.embed(input_ids) * attention_mask.unsqueeze(-1)
+        return self.proj(hidden)
+
+
+def build_embedding_model(config_path: str | None = None) -> torch.nn.Module:
+    """Factory returning :class:`_EmbeddingModel` for mixed-precision integration tests."""
+    del config_path
+    return _EmbeddingModel()
+
+
+class _Fp8PlusLinearModel(torch.nn.Module):
+    """Model mixing an fp8 parameter with a standard float32 linear layer."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.fp8_weight = torch.nn.Parameter(torch.empty(16, 16, dtype=torch.float8_e4m3fn), requires_grad=False)
+        self.linear = torch.nn.Linear(16, 8)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        # Use fp8_weight shape only so meta forward stays valid while keeping
+        # the fp8 parameter attached to the module graph.
+        return self.linear(x) + x.new_zeros(x.shape[0], 8) + (self.fp8_weight.shape[0] * 0)
+
+
+def build_fp8_plus_linear_model(config_path: str | None = None) -> torch.nn.Module:
+    """Factory returning :class:`_Fp8PlusLinearModel` for stored-precision fp8 tests."""
+    del config_path
+    return _Fp8PlusLinearModel()
+
 
 class TestProfileMixedPrecision:
     """End-to-end mixed-precision profiling."""
@@ -490,6 +542,73 @@ class TestProfileMixedPrecision:
         with pytest.raises(ValueError, match="master_weights=True requires"):
             profile(config)
 
+    @pytest.mark.parametrize("backward_mode", ["meta", "cpu"])
+    def test_bf16_master_weights_preserves_int64_embedding_inputs(self, backward_mode: str) -> None:
+        schema = create_batch_schema(
+            input_ids=([2, 8], "int64"),
+            attention_mask=([2, 8], "float32"),
+        )
+        config = ProfileConfig(
+            model_factory="tests.integration.test_profiler:build_embedding_model",
+            batch_schema=schema,
+            mixed_precision="bf16",
+            master_weights=True,
+            backward_mode=backward_mode,
+            platform_overhead_bytes=0,
+        )
+        report = profile(config)
+        # Embedding (32*16=512) + Linear (16*4+4=68) = 580 params:
+        # bf16 parameters = 1160 B, fp32 master weights & gradients = 2320 B.
+        assert report.breakdown.parameters == 580 * 2
+        assert report.breakdown.gradients == 580 * 4
+        assert report.breakdown.master_weights == 580 * 4
+        assert report.breakdown.activations_backward > 0
+        assert not any("Backward saved-tensor estimation failed" in note for note in report.notes)
+
+    def test_bf16_master_weights_vit_style_classifier(self) -> None:
+        config = ProfileConfig(
+            model_factory="examples.model_vit_style:build_model",
+            batch_schema=create_batch_schema(shape=[1, 3, 224, 224], dtype="float32"),
+            mixed_precision="bf16",
+            master_weights=True,
+            platform_overhead_bytes=0,
+        )
+        report = profile(config)
+        assert report.breakdown.parameters > 0
+        assert report.breakdown.gradients == report.breakdown.parameters * 2
+        assert report.breakdown.master_weights == report.breakdown.gradients
+        assert report.breakdown.activations_backward > 0
+        assert not any("Backward saved-tensor estimation failed" in note for note in report.notes)
+
+    def test_bf16_master_weights_detr_style_detector(self) -> None:
+        config = ProfileConfig(
+            model_factory="examples.model_detr_style:build_model",
+            batch_schema=create_batch_schema(shape=[1, 3, 96, 96], dtype="float32"),
+            mixed_precision="bf16",
+            master_weights=True,
+            platform_overhead_bytes=0,
+        )
+        report = profile(config)
+        assert report.breakdown.parameters > 0
+        assert report.breakdown.gradients == report.breakdown.parameters * 2
+        assert report.breakdown.master_weights == report.breakdown.gradients
+        assert report.breakdown.activations_backward > 0
+        assert not any("Backward saved-tensor estimation failed" in note for note in report.notes)
+
+    def test_bf16_master_weights_preserves_quantized_fp8_weights(self) -> None:
+        config = ProfileConfig(
+            model_factory="tests.integration.test_profiler:build_fp8_plus_linear_model",
+            batch_schema=create_batch_schema(shape=[2, 16], dtype="float32"),
+            mixed_precision="bf16",
+            master_weights=True,
+            platform_overhead_bytes=0,
+        )
+        report = profile(config)
+        # fp8_weight (256 * 1 B = 256) + linear (136 * 2 B = 272) = 528 B.
+        assert report.breakdown.parameters == 256 + 136 * 2
+        # Only linear requires grad: 136 * 4 B = 544 B.
+        assert report.breakdown.gradients == 136 * 4
+
 
 class TestProfileSampleMode:
     def test_sample_mode_profiles_successfully(self, tmp_path: Path) -> None:
@@ -519,6 +638,44 @@ class TestProfileSampleMode:
         )
         report = profile(config)
         assert any("pickle" in note for note in report.notes)
+
+    def test_in_memory_input_sample_profiles_without_input_path_or_pickle_note(self) -> None:
+        config = ProfileConfig(
+            model_factory="tests._fixtures:build_simple_model",
+            input_mode="sample",
+            input_sample=torch.randn(2, 10),
+        )
+        report = profile(config)
+        assert report.breakdown.total > 0
+        assert report.breakdown.activations_forward > 0
+        assert not any("pickle" in note for note in report.notes)
+
+    def test_in_memory_input_sample_preserves_int64_under_bf16_master_weights(self) -> None:
+        sample = {
+            "input_ids": torch.zeros(2, 8, dtype=torch.int64),
+            "attention_mask": torch.ones(2, 8, dtype=torch.float32),
+        }
+        config = ProfileConfig(
+            model_factory="tests.integration.test_profiler:build_embedding_model",
+            input_mode="sample",
+            input_sample=sample,
+            mixed_precision="bf16",
+            master_weights=True,
+            backward_mode="cpu",
+            platform_overhead_bytes=0,
+        )
+        report = profile(config)
+        assert report.breakdown.parameters == 580 * 2
+        assert report.breakdown.activations_backward > 0
+        assert not any("pickle" in note for note in report.notes)
+
+    def test_sample_mode_without_path_or_sample_raises_value_error(self) -> None:
+        config = ProfileConfig(
+            model_factory="tests._fixtures:build_simple_model",
+            input_mode="sample",
+        )
+        with pytest.raises(ValueError, match="input_path or input_sample is required"):
+            profile(config)
 
 
 class TestProfileGradientCheckpointing:
@@ -996,3 +1153,44 @@ def test_parse_dtype_accepts_dtype_and_string() -> None:
     assert _parse_dtype("int64") is torch.int64
     with pytest.raises(TypeError, match="dtype must be a torch.dtype or str"):
         _parse_dtype(123)  # type: ignore[arg-type]
+
+
+def test_vit_style_classifier_emits_no_false_uncertain_dispatch_notes() -> None:
+    config = ProfileConfig(
+        model_factory="examples.model_vit_style:build_model",
+        batch_schema=create_batch_schema(shape=[1, 3, 224, 224], dtype="float32"),
+        platform_overhead_bytes=0,
+    )
+    report = profile(config)
+    assert not any("uncertain dispatch" in note for note in report.notes)
+
+    with torch.device("meta"):
+        model = build_vit_model()
+    tracker = TraceLivenessTracker()
+    tracker.attach(model)
+    model(torch.empty(1, 3, 224, 224, device="meta"))
+    assert tracker.used_conservative_fallback is False
+    assert tracker.conservative_notes == ()
+    tracker.detach()
+
+
+def test_trace_liveness_tracker_deduplicates_notes_preserving_order() -> None:
+    class _RepeatedInplaceModel(torch.nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.first = torch.nn.ReLU(inplace=True)
+            self.second = torch.nn.ReLU(inplace=True)
+
+        def forward(self, x: torch.Tensor) -> torch.Tensor:
+            # Call `first` twice, then `second`, then `first` again.
+            x = self.first(x)
+            x = self.first(x)
+            x = self.second(x)
+            return self.first(x)
+
+    model = _RepeatedInplaceModel().to("meta")
+    tracker = TraceLivenessTracker()
+    tracker.attach(model)
+    model(torch.empty(2, 4, device="meta"))
+    assert tracker.conservative_notes == ("in-place mutation: first", "in-place mutation: second")
+    tracker.detach()

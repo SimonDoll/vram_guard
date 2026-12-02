@@ -25,7 +25,7 @@ def cli() -> None:
     """PyTorch VRAM profiler — estimate training memory on CPU via meta device."""
 
 
-@cli.command("profile")
+@cli.command("profile", help="Profile a model's VRAM usage for a given batch configuration.")
 @click.option(
     "--factory",
     required=False,
@@ -96,7 +96,10 @@ def cli() -> None:
     default=None,
     type=click.Choice(SUPPORTED_DISTRIBUTED_STRATEGIES, case_sensitive=False),
     metavar="STRATEGY",
-    help="Distributed strategy: deepspeed_zero_1/2/3, fsdp_full_shard, fsdp_shard_grad_op.",
+    help=(
+        "Distributed strategy: none, deepspeed_zero_1/2/3, fsdp_full_shard, "
+        "fsdp_shard_grad_op, tensor_parallelism, pipeline_parallelism."
+    ),
 )
 @click.option(
     "--world-size",
@@ -148,7 +151,7 @@ def cli() -> None:
         "Force conservative SDPA accounting: count the [B,H,N,N] attention-probability "
         "matrix of scaled_dot_product_attention as saved for backward (math-path "
         "semantics). By default the flash/mem-efficient kernel assumption models it as "
-        "recomputed. Only meaningful with --backward-mode meta."
+        "recomputed."
     ),
 )
 @click.option(
@@ -231,8 +234,9 @@ def profile_command(
             or fp32/float32.
         master_weights: Store parameters at the mixed-precision dtype with an
             fp32 master copy (requires ``--mixed-precision``).
-        distributed_strategy: Distributed strategy: deepspeed_zero_1/2/3,
-            fsdp_full_shard, fsdp_shard_grad_op.
+        distributed_strategy: Distributed strategy: none, deepspeed_zero_1/2/3,
+            fsdp_full_shard, fsdp_shard_grad_op, tensor_parallelism,
+            pipeline_parallelism.
         world_size: Number of data-parallel ranks (default 1).
         no_checkpoint_detection: Disable gradient-checkpointing detection:
             account checkpoint segments as if the model did not checkpoint.
@@ -308,6 +312,10 @@ def profile_command(
             click.echo(f"Error: {exc}", err=True)
             raise click.exceptions.Exit(1)
 
+    if world_size is not None and world_size < 1:
+        click.echo(f"Error: --world-size must be >= 1, got {world_size}.", err=True)
+        raise click.exceptions.Exit(1)
+
     cli_overrides: dict[str, Any] = {
         key: value
         for key, value in {
@@ -364,12 +372,20 @@ def profile_command(
             raise click.exceptions.Exit(1)
         except Exception as exc:  # noqa: BLE001
             message = f"Error loading schema file from '{config_obj.input_path}': {exc}"
-            with open(config_obj.input_path, "rb") as f:
-                is_pickle = f.read(2).startswith(b"\x80")
+            is_pickle = False
+            try:
+                with open(config_obj.input_path, "rb") as f:
+                    is_pickle = f.read(2).startswith(b"\x80")
+            except OSError:
+                pass
             if is_pickle:
                 message += " If this is a pickled sample input, use --mode sample."
             click.echo(message, err=True)
             raise click.exceptions.Exit(1)
+
+    if config_obj.world_size < 1:
+        click.echo(f"Error: world_size must be >= 1, got {config_obj.world_size}.", err=True)
+        raise click.exceptions.Exit(1)
 
     try:
         fmt = validate_output_format(config_obj.output_format)
@@ -380,7 +396,7 @@ def profile_command(
 
     config_obj = replace(config_obj, output_format=fmt, optimizer=parsed_optimizer)
 
-    if config_obj.input_mode == "sample":
+    if config_obj.input_mode == "sample" and config_obj.input_sample is None:
         click.echo(
             "Warning: --mode sample deserializes a pickle file, which can execute arbitrary code. "
             "Only use trusted .pkl files.",

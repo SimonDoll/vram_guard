@@ -25,6 +25,21 @@ def _dtype_bytes(dtype: torch.dtype) -> int:
     return dtype.itemsize
 
 
+def _parameter_bytes(param: nn.Parameter, name: str, dtype: torch.dtype | None = None) -> int:
+    """Return parameter memory in bytes, delegating quantized parameters."""
+    packed = is_packed_4bit(param)
+    fmt = QuantizationFormat.INT4 if packed else detect_format(name, param.dtype)
+    if fmt is None:
+        # Non-quantized parameter: standard path (dtype override, then element size).
+        if dtype is not None:
+            return param.numel() * _dtype_bytes(dtype)
+        return param.numel() * param.element_size()
+    # bnb Params4bit tensors are already 2x-packed: numel is half the
+    # original element count.
+    num_elements = param.numel() * 2 if packed else param.numel()
+    return quantized_parameter_bytes(num_elements, fmt)
+
+
 def parameter_memory(model: nn.Module, dtype: torch.dtype | None = None) -> int:
     """Compute total memory occupied by model parameters in bytes.
 
@@ -39,22 +54,7 @@ def parameter_memory(model: nn.Module, dtype: torch.dtype | None = None) -> int:
     Returns:
         Total parameter memory in bytes.
     """
-    total = 0
-    for name, p in model.named_parameters():
-        packed = is_packed_4bit(p)
-        fmt = QuantizationFormat.INT4 if packed else detect_format(name, p.dtype)
-        if fmt is None:
-            # Non-quantized parameter: standard path (dtype override, then element size).
-            if dtype is not None:
-                total += p.numel() * _dtype_bytes(dtype)
-            else:
-                total += p.numel() * p.element_size()
-            continue
-        # bnb Params4bit tensors are already 2x-packed: numel is half the
-        # original element count.
-        num_elements = p.numel() * 2 if packed else p.numel()
-        total += quantized_parameter_bytes(num_elements, fmt)
-    return total
+    return sum(_parameter_bytes(p, name, dtype=dtype) for name, p in model.named_parameters())
 
 
 def buffer_memory(model: nn.Module) -> int:
@@ -154,13 +154,11 @@ def _max_layer_parameter_bytes(model: nn.Module, dtype: torch.dtype | None = Non
     When no non-root module owns parameters (a single-unit model), the root
     itself is the wrapping unit and its bytes are returned.
     """
+    param_sizes = {id(p): _parameter_bytes(p, name, dtype=dtype) for name, p in model.named_parameters()}
 
     def unit_bytes(module: nn.Module) -> int:
-        def param_bytes(param: nn.Parameter) -> int:
-            return param.numel() * (param.element_size() if dtype is None else _dtype_bytes(dtype))
-
-        return sum(param_bytes(p) for p in module.parameters(recurse=False)) + sum(
-            param_bytes(p) for child in module.children() for p in child.parameters(recurse=False)
+        return sum(param_sizes[id(p)] for p in module.parameters(recurse=False)) + sum(
+            param_sizes[id(p)] for child in module.children() for p in child.parameters(recurse=False)
         )
 
     return max(
@@ -217,8 +215,11 @@ def memory_breakdown(
 
     Raises:
         ValueError: If ``master_weights=True`` without a stored-precision
-            dtype (``None`` or ``torch.float32``).
+            dtype (``None`` or ``torch.float32``), or if *world_size* is less
+            than 1.
     """
+    if world_size < 1:
+        raise ValueError(f"world_size must be >= 1, got {world_size}")
     effective_dtype = dtype if (dtype is not None and dtype != torch.float32 and master_weights) else None
     if master_weights and effective_dtype is None:
         raise ValueError(

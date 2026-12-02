@@ -171,7 +171,7 @@ class _PositionEmbeddingSine(nn.Module):
             (pos_y[:, None, :].expand(h, w, -1), pos_x[None, :, :].expand(h, w, -1)),
             dim=2,
         )
-        return pos.permute(2, 0, 1).unsqueeze(0).repeat(batch_size, 1, 1, 1)
+        return pos.permute(2, 0, 1).unsqueeze(0).repeat(batch_size, 1, 1, 1).to(x.dtype)
 
 
 class DetrStyleDetector(nn.Module):

@@ -284,3 +284,17 @@ def test_activation_shard_factors_accepts_string_names() -> None:
 def test_activation_shard_factors_none_or_single_rank_are_identity() -> None:
     assert activation_shard_factors(None, 4) == ActivationShardFactors(1, 1)
     assert activation_shard_factors("deepspeed_zero_3", 1) == ActivationShardFactors(1, 1)
+
+
+def test_supported_distributed_strategies_are_plain_strings() -> None:
+    assert SUPPORTED_DISTRIBUTED_STRATEGIES == tuple(m.value for m in DistributedStrategy)
+    assert all(type(s) is str and not isinstance(s, DistributedStrategy) for s in SUPPORTED_DISTRIBUTED_STRATEGIES)
+
+
+@pytest.mark.parametrize("bad_world_size", [0, -1])
+@pytest.mark.parametrize("strategy", [None, DistributedStrategy.DEEPSPEED_ZERO_3])
+def test_activation_shard_factors_invalid_world_size_raises(
+    bad_world_size: int, strategy: DistributedStrategy | None
+) -> None:
+    with pytest.raises(ValueError, match="world_size must be >= 1"):
+        activation_shard_factors(strategy, bad_world_size)
