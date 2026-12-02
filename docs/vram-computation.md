@@ -80,6 +80,18 @@ sum(p.numel() * p.element_size() for p in model.parameters())
 - **Int4 / 4-bit Packing**: Accounts for 2 elements per container byte ($0.5\text{ B / element}$).
 - **Quantization Metadata**: Adds per-block scales (e.g., 4 B float32 scale per 128 elements).
 
+### Buffers
+
+$$\text{Memory}_{\text{buffers}} = \sum_{b \in \text{buffers}} \text{numel}(b) \times \text{element\_size}(b)$$
+
+```python
+sum(b.numel() * b.element_size() for b in model.buffers())
+```
+
+- Covers persistent non-parameter tensors registered via `register_buffer` (e.g., BatchNorm running statistics, RoPE frequency tables, fixed position embeddings).
+- Counted at storage size as always-resident static memory on the device.
+- Per-rank and **never sharded** by any distributed strategy.
+
 ### Gradients
 
 $$\text{Memory}_{\text{grads}} = \sum_{p \in \text{trainable}} \text{numel}(p) \times \text{element\_size}(p)$$
@@ -179,16 +191,18 @@ $$\text{Backward Peak} = \max_i (\text{Memory}_i)$$
 ```python
 total = (
     parameters
+    + buffers
     + gradients
     + optimizer_states
-    + master_weights
+    + optimizer_intermediates
     + activations_forward
     + activations_backward
-    + optimizer_intermediates
+    + master_weights
 )
 
 peak_estimate = (
     parameters
+    + buffers
     + master_weights
     + optimizer_states
     + max(

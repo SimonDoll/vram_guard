@@ -197,6 +197,21 @@ _SAFE_OPS: frozenset[str] = frozenset(
         "floor_divide",
         "remainder",
         "fmod",
+        "convolution",
+        "native_layer_norm",
+        "native_batch_norm",
+        "_native_batch_norm_legit",
+        "_native_batch_norm_legit_no_stats",
+        "native_dropout",
+        "mul",
+        "mul_",
+        "cos",
+        "sin",
+        "max_pool2d_with_indices",
+        "split_with_sizes",
+        "_unsafe_view",
+        "bernoulli_",
+        "div_",
     }
 )
 
@@ -276,6 +291,7 @@ class TraceLivenessTracker(TorchDispatchMode):
         self._param_storages: set[int] = set()
         self._checkpointed: set[str] = set()
         self._notes: list[str] = []
+        self._seen_notes: set[str] = set()
         self._sdpa_recompute_storages: set[int] = set()  # attention matrices modeled as recomputed
         self._used_sdpa_recompute: bool = False
         self._sdpa_notes: list[str] = []
@@ -349,6 +365,7 @@ class TraceLivenessTracker(TorchDispatchMode):
         self._external_storages.clear()
         self._checkpointed.clear()
         self._notes.clear()
+        self._seen_notes.clear()
         self._sdpa_recompute_storages.clear()
         self._used_sdpa_recompute = False
         self._sdpa_notes.clear()
@@ -774,6 +791,12 @@ class TraceLivenessTracker(TorchDispatchMode):
         self._fused_records.extend(state.suppressed)
         self._fused = None
 
+    def _append_note(self, note: str) -> None:
+        """Record a conservative-handling note once while preserving insertion order."""
+        if note not in self._seen_notes:
+            self._seen_notes.add(note)
+            self._notes.append(note)
+
     def _abort_fused_window(self, reason: str) -> None:
         """Flush the window's records back into the trace verbatim (conservative)."""
         state = self._fused
@@ -781,7 +804,7 @@ class TraceLivenessTracker(TorchDispatchMode):
             return
         self._trace.extend(state.suppressed)
         self._fused = None
-        self._notes.append(reason)
+        self._append_note(reason)
 
     def begin_checkpoint_block(self) -> None:
         """Open a checkpoint scope: the boundary input is retained, internals transient."""
@@ -898,9 +921,9 @@ class TraceLivenessTracker(TorchDispatchMode):
             self._per_layer[module] = self._per_layer.get(module, 0) + bytes_
 
         if rec.uncertain:
-            self._notes.append(f"uncertain dispatch: {module}")
+            self._append_note(f"uncertain dispatch: {module}")
         if rec.inplace:
-            self._notes.append(f"in-place mutation: {module}")
+            self._append_note(f"in-place mutation: {module}")
 
     def _pin_outputs(self, output: Any) -> None:
         """Pin returned tensors in the live set until forward finalization."""

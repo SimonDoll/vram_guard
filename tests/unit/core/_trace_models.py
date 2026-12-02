@@ -188,7 +188,7 @@ class _CustomFn(torch.autograd.Function):
 
     @staticmethod
     def forward(ctx: object, x: torch.Tensor) -> torch.Tensor:
-        return x * 2
+        return torch.erf(x)
 
     @staticmethod
     def backward(ctx: object, *grad_outputs: torch.Tensor) -> torch.Tensor:

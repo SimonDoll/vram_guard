@@ -31,7 +31,7 @@ class Optimizer(str, Enum):
     ADAMW_8BIT = "adamw_8bit"
 
 
-SUPPORTED_OPTIMIZERS: tuple[str, ...] = tuple(Optimizer)
+SUPPORTED_OPTIMIZERS: tuple[str, ...] = tuple(m.value for m in Optimizer)
 """Canonical string names accepted for the ``--optimizer`` option."""
 
 _OPTIMIZER_ALIASES: Final[dict[str, str]] = {

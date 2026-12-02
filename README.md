@@ -32,25 +32,39 @@ CPU via `torch.device("meta")` with near-zero real RAM usage.
 
 ## Installation
 
-Requires Python 3.10+ and PyTorch 2.0+. vram_guard is distributed as a GitHub
-release artifact (not yet on PyPI). Install the prebuilt wheel from the latest
-release, picking the extra that matches your torch build:
+Requires Python 3.10+ and PyTorch 2.1+. vram_guard is distributed as a GitHub
+release artifact (not yet on PyPI). Prebuilt wheels do not embed
+`[tool.uv.sources]`, so pick the install command matching your environment:
+
+Into an environment that already has PyTorch installed (the typical case for
+training projects), install the base wheel without extras:
 
 ```bash
-uv pip install 'vram_guard[cpu] @ https://github.com/SimonDoll/vram_guard/releases/latest/download/vram_guard-0.3.1-py3-none-any.whl'
-uv pip install 'vram_guard[gpu_nvidia] @ https://github.com/SimonDoll/vram_guard/releases/latest/download/vram_guard-0.3.1-py3-none-any.whl'  # CUDA torch (cu126 wheels)
-uv pip install 'vram_guard[gpu_amd] @ https://github.com/SimonDoll/vram_guard/releases/latest/download/vram_guard-0.3.1-py3-none-any.whl'  # ROCm torch (rocm7.1 wheels)
+uv pip install 'vram_guard @ https://github.com/SimonDoll/vram_guard/releases/latest/download/vram_guard-1.0.0-py3-none-any.whl'
 ```
 
-or use latest `main`:
+Into a fresh venv without PyTorch, pick the extra and pass `--torch-backend` so
+`uv` resolves PyTorch from the matching wheel index instead of PyPI:
 
 ```bash
-uv pip install 'vram_guard[cpu] @ git+https://github.com/SimonDoll/vram_guard.git'
+uv pip install --torch-backend=cpu 'vram_guard[cpu] @ https://github.com/SimonDoll/vram_guard/releases/latest/download/vram_guard-1.0.0-py3-none-any.whl'
+uv pip install --torch-backend=cu126 'vram_guard[gpu_nvidia] @ https://github.com/SimonDoll/vram_guard/releases/latest/download/vram_guard-1.0.0-py3-none-any.whl'  # CUDA torch (cu126 wheels)
+uv pip install --torch-backend=rocm7.1 'vram_guard[gpu_amd] @ https://github.com/SimonDoll/vram_guard/releases/latest/download/vram_guard-1.0.0-py3-none-any.whl'  # ROCm torch (rocm7.1 wheels)
+```
+
+or install latest `main` from source (`uv pip` also needs `--torch-backend`
+unless PyTorch is already installed):
+
+```bash
+uv pip install --torch-backend=cpu 'vram_guard[cpu] @ git+https://github.com/SimonDoll/vram_guard.git'
 ```
 
 For a development setup (local or docker) see [CONTRIBUTING.md](CONTRIBUTING.md)
 
 ## Quick Start
+
+`mymodule` must be importable in the active Python environment (e.g., install
+your project with `uv pip install -e .` or run `PYTHONPATH=. vguard ...`).
 
 ### Single-tensor input
 
@@ -72,6 +86,9 @@ budget in CI.
 
 ### Example output (tiny model)
 
+`TinyMLP` (`examples.model_simple:build_tiny_mlp`) at batch shape `4,10` with
+`--platform-overhead 0`:
+
 ```
 | Component | VRAM |
 |---|---|
@@ -83,27 +100,29 @@ budget in CI.
 | Activations (Backward) | 672 B (672.00 B) |
 | Backward Peak | 1,936 B (1.89 KB) |
 | FLOPs | 3,584 (3.58 KFLOPs) |
-| **Total** | 11,376 B (11.11 KB) |
+| **Total (worst-case sum)** | 11,376 B (11.11 KB) |
 | **Realistic Peak** | 9,680 B (9.45 KB) ±20% |
 ```
 
 ### Example output (real-world model)
 
-A DETR-style detector (about 109 MB of parameters) at a `1,3,800,800` batch:
+A DETR-style detector (`examples.model_detr_style:build_model`, about 109 MB of
+parameters) at a `1,3,800,800` batch with `--platform-overhead 0`:
 
 ```
 | Component | VRAM |
 |---|---|
 | Parameters | 114,296,448 B (109.00 MB) |
+| Buffers | 36,480 B (35.62 KB) |
 | Gradients | 114,296,448 B (109.00 MB) |
 | Optimizer States | 228,592,896 B (218.00 MB) |
 | Optimizer Intermediates | 114,296,448 B (109.00 MB) |
 | Activations (Forward) | 372,444,552 B (355.19 MB) |
 | Activations (Backward) | 364,764,552 B (347.87 MB) |
-| Backward Peak | 439,500,264 B (419.14 MB) |
+| Backward Peak | 376,175,064 B (358.75 MB) |
 | FLOPs | 50,025,625,600 (50.03 GFLOPs) |
-| **Total** | 1,308,691,344 B (1.22 GB) |
-| **Realistic Peak** | 782,389,608 B (746.14 MB) ±20% |
+| **Total (worst-case sum)** | 1,308,727,824 B (1.22 GB) |
+| **Realistic Peak** | 719,100,888 B (685.79 MB) ±20% |
 ```
 
 Use `--format json` for machine-readable output and `--output report.json` to

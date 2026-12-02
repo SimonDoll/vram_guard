@@ -29,7 +29,7 @@ class DistributedStrategy(str, Enum):
     PIPELINE_PARALLELISM = "pipeline_parallelism"
 
 
-SUPPORTED_DISTRIBUTED_STRATEGIES: tuple[str, ...] = tuple(DistributedStrategy)
+SUPPORTED_DISTRIBUTED_STRATEGIES: tuple[str, ...] = tuple(m.value for m in DistributedStrategy)
 """Canonical string names accepted for the ``--distributed-strategy`` option."""
 
 
@@ -235,8 +235,13 @@ def activation_shard_factors(
         activations and per-layer gradients: the world size for terms the
         strategy shards, ``1`` otherwise (and always ``1`` when no strategy
         is set or the world size is 1).
+
+    Raises:
+        ValueError: If *world_size* is less than 1.
     """
-    if strategy is None or world_size <= 1:
+    if world_size < 1:
+        raise ValueError(f"world_size must be >= 1, got {world_size}")
+    if strategy is None or world_size == 1:
         return ActivationShardFactors(activation_divisor=1, gradient_divisor=1)
     parsed = strategy if isinstance(strategy, DistributedStrategy) else parse_distributed_strategy(strategy)
     policy = _SHARDING_POLICIES[parsed]

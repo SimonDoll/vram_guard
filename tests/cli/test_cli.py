@@ -226,6 +226,12 @@ class TestInvalidInputs:
         assert result.returncode != 0
         assert "unrecognized" in result.stderr.lower() or "error" in result.stderr.lower()
 
+    def test_input_directory_fails_cleanly(self, script_runner: ScriptRunner, tmp_path: Path) -> None:
+        result = _run_profile(script_runner, "schema", tmp_path)
+        assert result.returncode == 1  # type: ignore[union-attr]
+        assert "Error loading schema file" in result.stderr  # type: ignore[union-attr]
+        assert "Traceback" not in result.stderr  # type: ignore[union-attr]
+
 
 class TestProfileMixedPrecision:
     def test_mixed_precision_bf16_exit_code_zero(self, script_runner: ScriptRunner) -> None:
@@ -334,6 +340,13 @@ class TestProfileDistributed:
             "megatron",
         )
         assert result.returncode != 0  # type: ignore[union-attr]
+
+    def test_world_size_zero_is_rejected(self, script_runner: ScriptRunner) -> None:
+        result = _run_profile(script_runner, "schema", _BATCH_JSON, "--world-size", "0")
+        assert result.returncode == 1  # type: ignore[union-attr]
+        stderr = result.stderr.lower()  # type: ignore[union-attr]
+        assert "world-size" in stderr or "world_size" in stderr
+        assert "Traceback" not in result.stderr  # type: ignore[union-attr]
 
     def test_fsdp_full_shard_per_device_between_total_and_total_over_world_size(
         self, script_runner: ScriptRunner
@@ -686,3 +699,16 @@ class TestProfilePlatformOverhead:
         result = _run_profile(script_runner, "schema", _BATCH_JSON, "--platform-overhead", "notabytes")
         assert result.returncode != 0  # type: ignore[union-attr]
         assert "Invalid byte size" in result.stderr  # type: ignore[union-attr]
+
+
+class TestProfileHelp:
+    def test_profile_help_hides_docstring_sections_and_lists_all_options(self, script_runner: ScriptRunner) -> None:
+        result = script_runner.run(["vguard", "profile", "--help"])
+        assert result.returncode == 0  # type: ignore[union-attr]
+        stdout = result.stdout  # type: ignore[union-attr]
+        assert "Args:" not in stdout
+        assert "Raises:" not in stdout
+        assert "ctx:" not in stdout
+        assert "tensor_parallelism" in stdout
+        assert "pipeline_parallelism" in stdout
+        assert "Only meaningful with --backward-mode meta" not in stdout

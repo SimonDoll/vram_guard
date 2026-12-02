@@ -54,6 +54,10 @@ def test_quantized_parameter_bytes() -> None:
     assert quantized_parameter_bytes(1024, QuantizationFormat.INT4) == 544
     # 1024 elements of int8: 1024 * 1 = 1024 bytes + 32 bytes scale = 1056 bytes
     assert quantized_parameter_bytes(1024, QuantizationFormat.INT8) == 1056
+    # Native FP8 has 1 byte/element and no block-scale metadata overhead.
+    assert quantized_parameter_bytes(1024, QuantizationFormat.FP8_E4M3) == 1024
+    assert quantized_parameter_bytes(1024, QuantizationFormat.FP8_E5M2) == 1024
+    assert quantized_parameter_bytes(1024, "fp8_e4m3") == 1024
 
 
 def test_quantized_parameter_bytes_int4_odd_elements_rounds_up() -> None:

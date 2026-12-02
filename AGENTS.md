@@ -19,31 +19,49 @@ No GPU is needed to run it.
 
 vram_guard is distributed as a GitHub release artifact, not on PyPI. Install
 the prebuilt wheel from the latest release into the venv where `train.model`
-is already importable and runnable, then run `vguard`. torch is NOT a base
-dependency, so pick the extra that matches the target environment (or none
-when torch is already installed):
+is already importable and runnable, then run `vguard`.
+
+Prebuilt wheels do NOT embed `[tool.uv.sources]`, so `torch` resolution depends
+on whether the target environment already has PyTorch:
+
+- **Target venv already has `torch` (normal case for training projects):**
+  install without extras (add `nvidia-ml-py` or `amdsmi` separately only if
+  needed):
 
 ```bash
 # Latest release wheel (recommended). Bump the version in the URL on each release.
-uv pip install 'vram_guard[cpu] @ https://github.com/SimonDoll/vram_guard/releases/latest/download/vram_guard-0.3.1-py3-none-any.whl'
-uv pip install 'vram_guard[gpu_nvidia] @ https://github.com/SimonDoll/vram_guard/releases/latest/download/vram_guard-0.3.1-py3-none-any.whl'  # CUDA torch (cu126 wheels)
-uv pip install 'vram_guard[gpu_amd] @ https://github.com/SimonDoll/vram_guard/releases/latest/download/vram_guard-0.3.1-py3-none-any.whl'  # ROCm torch (rocm7.1 wheels)
-
-# Or the bleeding-edge git checkout, for development:
-uv pip install 'vram_guard[cpu] @ git+https://github.com/SimonDoll/vram_guard.git'
+uv pip install 'vram_guard @ https://github.com/SimonDoll/vram_guard/releases/latest/download/vram_guard-1.0.0-py3-none-any.whl'
 ```
 
-Or declare it in the project's `pyproject.toml` and let `uv sync` handle it:
+- **Fresh venv without `torch`:** pick the matching extra and pass
+  `--torch-backend` so `uv` uses the corresponding PyTorch wheel index instead
+  of pulling default CUDA wheels from PyPI:
+
+```bash
+uv pip install --torch-backend=cpu 'vram_guard[cpu] @ https://github.com/SimonDoll/vram_guard/releases/latest/download/vram_guard-1.0.0-py3-none-any.whl'
+uv pip install --torch-backend=cu126 'vram_guard[gpu_nvidia] @ https://github.com/SimonDoll/vram_guard/releases/latest/download/vram_guard-1.0.0-py3-none-any.whl'  # CUDA torch (cu126 wheels)
+uv pip install --torch-backend=rocm7.1 'vram_guard[gpu_amd] @ https://github.com/SimonDoll/vram_guard/releases/latest/download/vram_guard-1.0.0-py3-none-any.whl'  # ROCm torch (rocm7.1 wheels)
+
+# Or the bleeding-edge git checkout, for development:
+uv pip install --torch-backend=cpu 'vram_guard[cpu] @ git+https://github.com/SimonDoll/vram_guard.git'
+```
+
+Or declare it in the project's `pyproject.toml` and let `uv sync` handle it.
+For projects that already depend on `torch`, omit `[cpu]` so `uv` does not pull
+PyPI CUDA `torch`:
 
 ```toml
 [project]
 dependencies = [
-    "vram_guard[cpu] @ https://github.com/SimonDoll/vram_guard/releases/latest/download/vram_guard-0.3.1-py3-none-any.whl",
+    "vram_guard @ https://github.com/SimonDoll/vram_guard/releases/latest/download/vram_guard-1.0.0-py3-none-any.whl",
 ]
 ```
 
-The extras are mutually exclusive; install exactly one. Requires Python >= 3.10
-and PyTorch >= 2.0.
+If the project does not already declare `torch`, either use `"vram_guard[cpu] @ ..."`
+with a PyTorch `[[tool.uv.index]]` / `[tool.uv.sources]` entry (or `--index`
+on `uv sync`), or install into the venv with `uv pip install --torch-backend=cpu`.
+The extras are mutually exclusive; install at most one. Requires Python >= 3.10
+and PyTorch >= 2.1.
 
 ## 3. The factory pattern
 
@@ -157,8 +175,11 @@ report.json` still writes the report file. `--max-peak` accepts binary sizes
 
 ## 7. Common pitfalls
 
-- torch is not a base dependency: installs without an extra have no torch and
-  fail at import. Always use `vram_guard[cpu]` (or a GPU extra).
+- torch is not a base dependency, and prebuilt wheels do not embed
+  `[tool.uv.sources]`: `[cpu]` / `[gpu_*]` extras pull `torch` from PyPI unless
+  `--torch-backend` (with `uv pip install`) or a custom `uv` index is used.
+  Projects that already depend on `torch` can install bare `vram_guard` without
+  extras.
 - Meta-device constraints: forward must not do real compute or data-dependent
   shapes (no `.item()`, `.cpu()`, branching on tensor values).
 - HF-style models need a schema dict (`--input batch_schema.json`), not

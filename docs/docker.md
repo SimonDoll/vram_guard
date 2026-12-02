@@ -49,12 +49,13 @@ CPU backend:
 docker run --rm -it -v "$(pwd):/workspace" -u dev vram_guard:dev bash
 ```
 
-`gpu_amd` backend — pass `/dev/kfd`, `/dev/dri`, and add the `video`/`render` groups:
+`gpu_amd` backend — pass `/dev/kfd`, `/dev/dri`, and add the host's numeric `video` and `render` group IDs (the `render` GID inside Ubuntu/ROCm images often differs from the host's):
 
 ```bash
 docker run --rm -it -v "$(pwd):/workspace" -u dev \
   --device=/dev/kfd --device=/dev/dri \
-  --group-add video --group-add render \
+  --group-add "$(getent group video | cut -d: -f3)" \
+  --group-add "$(getent group render | cut -d: -f3)" \
   vram_guard:dev bash
 ```
 
@@ -82,11 +83,10 @@ Open the repository in VS Code via **Dev Containers: Reopen in Container**. VS C
 
 The three variants are standalone configs differing only in image tag, GPU device forwarding, and the torch extra they sync. Build the matching image first (`GPU_BACKEND=gpu_amd docker/build_docker.sh`), then reopen in the corresponding container.
 
-Host prerequisites mirror the plain `docker run` commands above: the NVIDIA container toolkit for `gpu_nvidia`; access to `/dev/kfd` + `/dev/dri` (member of the host `video`/`render` groups) for `gpu_amd`.
+Host prerequisites mirror the plain `docker run` commands above: the NVIDIA container toolkit for `gpu_nvidia`; access to `/dev/kfd` + `/dev/dri` (member of the host `video`/`render` groups) for `gpu_amd`. If `torch.cuda.is_available()` is `False` in the `gpu-amd` devcontainer because the host `render` GID differs from the container's, replace `--group-add=render` in `.devcontainer/gpu-amd/devcontainer.json` with `--group-add=<host-render-gid>` (`getent group render`).
 
 Highlights:
 - **User mapping**: Maps host UID/GID to container user `dev`.
 - **Cache sharing**: Host `~/.cache/uv` bind-mounted to `/opt/uv-cache` for fast dependency caching.
-- **Tooling**: Includes git, GitHub CLI (`gh`), Node.js, Bun, OpenCode CLI (`opencode-ai`), and pre-installed extensions (Ruff, Even Better TOML, Python).
+- **Tooling**: Includes `git`, GitHub CLI (`gh`), `ripgrep`, `vim`, `htop`, and pre-installed VS Code extensions (Ruff, Even Better TOML, Python, Jupyter).
 - **Git hooks**: Configured to run `uv run pre-commit` with pyright and ruff.
-- **Authentication**: `gh` auth bootstraps from host `~/.netrc`. OpenCode auth is configured directly inside the container via `opencode auth`.

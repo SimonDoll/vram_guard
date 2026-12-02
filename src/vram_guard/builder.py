@@ -78,14 +78,14 @@ def build_model(factory_path: str, config_path: str | Path | None = None) -> nn.
     try:
         module = importlib.import_module(module_name)
     except ImportError as exc:
-        if exc.name is not None and exc.name != module_name:
+        if exc.name is not None and exc.name != module_name and not module_name.startswith(f"{exc.name}."):
             # The factory module's own body failed to import something else
             # (e.g. `import transformers`): surface the REAL error, do not mask it.
             raise
         message = (
             f"Failed to resolve factory '{factory_path}': {exc}. "
-            "If PyTorch is not installed, install it with: "
-            "uv pip install 'vram_guard[cpu]' (or gpu_nvidia / gpu_amd)."
+            "Ensure the module is importable (e.g. on PYTHONPATH) and, if PyTorch is missing, "
+            "install the 'vram_guard[cpu]' (or gpu_nvidia / gpu_amd) GitHub release wheel."
         )
         raise ValueError(message) from exc
 
